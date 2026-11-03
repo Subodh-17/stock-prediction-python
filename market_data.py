@@ -33,6 +33,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Callable, Dict, List, Optional
 
 import config
+import market_session
 import perf
 import security
 
@@ -127,7 +128,10 @@ class Quote:
     prev_close: Optional[float] = None
     volume: Optional[float] = None
     source_ts: Optional[str] = None        # when the PROVIDER says the price was produced (UTC ISO)
+    provider_ts: Optional[str] = None      # when the PROVIDER received/updated the feed (UTC ISO)
+    exchange_ts: Optional[str] = None      # exchange observation time (UTC ISO)
     retrieved_ts: Optional[str] = None     # when THIS app received it (UTC ISO)
+    app_refresh_ts: Optional[str] = None   # when the workstation UI rendered it (UTC ISO)
     timezone: Optional[str] = None
     session: Optional[str] = None          # regular / pre / post / closed / None (unknown)
     data_type: str = "unknown"             # realtime | delayed | eod | unknown  (provider's own claim)
@@ -174,7 +178,8 @@ def _parse_ts(value) -> Optional[datetime]:
 
 
 def classify_freshness(*, price, source_ts, data_type: str, delay_seconds: Optional[float],
-                       supplies_realtime: bool, now: Optional[datetime] = None) -> dict:
+                       supplies_realtime: bool, session: Optional[str] = None,
+                       now: Optional[datetime] = None) -> dict:
     """
     The one place freshness is decided. Pure function -> unit-testable.
     Returns {freshness, age_seconds, is_stale, realtime_eligible, flags}.
@@ -195,6 +200,10 @@ def classify_freshness(*, price, source_ts, data_type: str, delay_seconds: Optio
                 "realtime_eligible": False, "flags": flags}
     age = max(age, 0.0)
 
+    # When the exchange session is closed (e.g. overnight or weekend), trades stop.
+    # The last recorded quote represents the settled session close, not a failing/stale feed.
+    is_market_closed = session in ("closed", "post")
+
     if data_type == "realtime" and supplies_realtime:
         if age <= config.LIVE_MAX_AGE_SECONDS:
             return {"freshness": FRESHNESS_LIVE, "age_seconds": age, "is_stale": False,
@@ -204,6 +213,10 @@ def classify_freshness(*, price, source_ts, data_type: str, delay_seconds: Optio
                 "realtime_eligible": False, "flags": flags}
     if data_type == "delayed" or (delay_seconds is not None and delay_seconds > 0):
         limit = (delay_seconds or 0) + config.DELAYED_STALE_AFTER_SECONDS
+        if is_market_closed and age <= 4 * 86400:
+            flags.append("market_closed_last_close")
+            return {"freshness": FRESHNESS_DELAYED, "age_seconds": age,
+                    "is_stale": False, "realtime_eligible": False, "flags": flags}
         stale = age > limit
         if stale:
             flags.append("older_than_expected_delay")
@@ -436,13 +449,22 @@ class YahooProvider(QuoteProvider):
             state = str(info.get("marketState", "")).upper()
             session = {"REGULAR": "regular", "PRE": "pre", "POST": "post", "POSTPOST": "post",
                        "PREPRE": "pre", "CLOSED": "closed"}.get(state)
+            if not session:
+                from market_session import get_exchange_session
+                session = get_exchange_session(inst)
+            parsed_ts = _parse_ts(ts)
+            iso_ts = parsed_ts.isoformat() if parsed_ts else None
             return {
                 "price": float(price), "open": info.get("regularMarketOpen") or info.get("open"),
                 "high": info.get("regularMarketDayHigh") or info.get("dayHigh"),
                 "low": info.get("regularMarketDayLow") or info.get("dayLow"),
                 "prev_close": info.get("regularMarketPreviousClose") or info.get("previousClose"),
                 "volume": info.get("regularMarketVolume") or info.get("volume"),
-                "currency": info.get("currency") or inst.currency_hint, "source_ts": ts, "session": session,
+                "currency": info.get("currency") or inst.currency_hint,
+                "source_ts": iso_ts,
+                "exchange_ts": iso_ts,
+                "provider_ts": iso_ts,
+                "session": session,
                 "data_type": "delayed" if (delay or 0) > 0 else "unknown",
                 "delay_seconds": float(delay) * 60 if delay else (0.0 if delay == 0 else None),
                 "timezone": info.get("exchangeTimezoneName") or inst.timezone,
@@ -460,12 +482,20 @@ class YahooProvider(QuoteProvider):
                     f_vol = getattr(fast, "last_volume", None) or (fast.get("last_volume") if isinstance(fast, dict) else None)
                     f_cur = getattr(fast, "currency", None) or (fast.get("currency") if isinstance(fast, dict) else None) or inst.currency_hint
                     f_tz = getattr(fast, "timezone", None) or (fast.get("timezone") if isinstance(fast, dict) else None) or inst.timezone
+                    fast_ts_val = getattr(fast, "last_trade_time", None) or (fast.get("last_trade_time") if isinstance(fast, dict) else None)
+                    f_ts = _parse_ts(fast_ts_val) or _parse_ts(ts)
+                    from market_session import get_exchange_session
+                    f_session = get_exchange_session(inst)
+                    iso_f_ts = f_ts.isoformat() if f_ts else None
                     return {
                         "price": float(f_price), "open": float(f_open) if f_open else None,
                         "high": float(f_high) if f_high else None, "low": float(f_low) if f_low else None,
                         "prev_close": float(f_prev) if f_prev else None, "volume": float(f_vol) if f_vol else None,
-                        "currency": f_cur, "source_ts": ts or datetime.now(timezone.utc).isoformat(),
-                        "session": "closed" if not ts else None,
+                        "currency": f_cur,
+                        "source_ts": iso_f_ts,
+                        "exchange_ts": iso_f_ts,
+                        "provider_ts": iso_f_ts,
+                        "session": f_session,
                         "data_type": "delayed" if (delay or 0) > 0 else "unknown",
                         "delay_seconds": float(delay) * 60 if delay else None,
                         "timezone": f_tz,
@@ -477,11 +507,18 @@ class YahooProvider(QuoteProvider):
             h = t.history(period="1d", interval="1m")
             if h is not None and not h.empty:
                 last = h.iloc[-1]
+                b_ts = h.index[-1].to_pydatetime()
+                parsed_ts = _parse_ts(b_ts)
+                iso_ts = parsed_ts.isoformat() if parsed_ts else None
+                from market_session import get_exchange_session
                 return {
                     "price": float(last["Close"]), "open": float(h.iloc[0]["Open"]),
                     "high": float(h["High"].max()), "low": float(h["Low"].min()), "prev_close": None,
                     "volume": float(h["Volume"].sum()), "currency": inst.currency_hint,
-                    "source_ts": h.index[-1].to_pydatetime(), "session": None,
+                    "source_ts": iso_ts,
+                    "exchange_ts": iso_ts,
+                    "provider_ts": iso_ts,
+                    "session": get_exchange_session(inst),
                     "data_type": "unknown", "delay_seconds": None, "timezone": str(h.index.tz) if h.index.tz else inst.timezone,
                 }
         except Exception:
@@ -492,12 +529,19 @@ class YahooProvider(QuoteProvider):
             if h_daily is not None and not h_daily.empty:
                 last = h_daily.iloc[-1]
                 prev = h_daily.iloc[-2]["Close"] if len(h_daily) >= 2 else None
+                b_ts = h_daily.index[-1].to_pydatetime()
+                parsed_ts = _parse_ts(b_ts)
+                iso_ts = parsed_ts.isoformat() if parsed_ts else None
+                from market_session import get_exchange_session
                 return {
                     "price": float(last["Close"]), "open": float(last["Open"]),
                     "high": float(last["High"]), "low": float(last["Low"]),
                     "prev_close": float(prev) if prev is not None else None,
                     "volume": float(last["Volume"]), "currency": inst.currency_hint,
-                    "source_ts": h_daily.index[-1].to_pydatetime(), "session": "closed",
+                    "source_ts": iso_ts,
+                    "exchange_ts": iso_ts,
+                    "provider_ts": iso_ts,
+                    "session": "closed",
                     "data_type": "eod", "delay_seconds": None,
                     "timezone": str(h_daily.index.tz) if h_daily.index.tz else inst.timezone,
                 }
@@ -615,11 +659,22 @@ class MarketDataService:
             raw = call_with_backoff(lambda: p.fetch_raw(inst), retries=2)
         latency = (time.perf_counter() - t0) * 1000
         perf.record(f"quote.upstream.{p.name}", latency)
+
+        session = raw.get("session")
+        if not session:
+            try:
+                from market_session import get_exchange_session
+                session = get_exchange_session(inst)
+            except Exception:
+                session = None
+
         cls = classify_freshness(price=_num(raw.get("price")), source_ts=raw.get("source_ts"),
                                  data_type=raw.get("data_type", "unknown"), delay_seconds=raw.get("delay_seconds"),
-                                 supplies_realtime=p.supplies_realtime)
+                                 supplies_realtime=p.supplies_realtime, session=session)
         flags = list(cls["flags"])
         src = _parse_ts(raw.get("source_ts"))
+        prov_ts = _parse_ts(raw.get("provider_ts")) or src
+        exch_ts = _parse_ts(raw.get("exchange_ts")) or src
         o, h, l, px = (_num(raw.get(k)) for k in ("open", "high", "low", "price"))
         if None not in (o, h, l, px) and (h < max(o, px, l) - 1e-9 or l > min(o, px, h) + 1e-9):
             flags.append("invalid_ohlc_relationship")
@@ -627,8 +682,10 @@ class MarketDataService:
             provider=p.name, symbol=inst.symbol, exchange=inst.exchange, currency=raw.get("currency") or inst.currency_hint,
             price=_num(raw.get("price")), open=o, high=h, low=l, prev_close=_num(raw.get("prev_close")),
             volume=_num(raw.get("volume")), source_ts=src.isoformat() if src else None,
+            provider_ts=prov_ts.isoformat() if prov_ts else None,
+            exchange_ts=exch_ts.isoformat() if exch_ts else None,
             retrieved_ts=datetime.now(timezone.utc).isoformat(), timezone=raw.get("timezone"),
-            session=raw.get("session"), data_type=raw.get("data_type", "unknown"),
+            session=session, data_type=raw.get("data_type", "unknown"),
             provider_entitled_realtime=bool(p.supplies_realtime),
             delay_seconds=raw.get("delay_seconds"), freshness=cls["freshness"], age_seconds=cls["age_seconds"],
             is_stale=cls["is_stale"], realtime_eligible=cls["realtime_eligible"], quality_flags=flags,
@@ -804,7 +861,8 @@ def _as_cached(q: Quote, age: float) -> Quote:
     c.cache_age_seconds = round(age, 1)
     if c.source_ts:   # age since the SOURCE produced it keeps growing while cached
         classified = classify_freshness(price=c.price, source_ts=c.source_ts, data_type=c.data_type,
-                                        delay_seconds=c.delay_seconds, supplies_realtime=c.provider_entitled_realtime)
+                                        delay_seconds=c.delay_seconds, supplies_realtime=c.provider_entitled_realtime,
+                                        session=c.session)
         c.freshness, c.age_seconds = classified["freshness"], classified["age_seconds"]
         c.is_stale, c.realtime_eligible = classified["is_stale"], classified["realtime_eligible"]
     return c

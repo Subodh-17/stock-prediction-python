@@ -26,7 +26,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
                   source: str = None, skip_llm: bool = False, verbose: bool = True,
                   walk_forward: bool = False, ensemble_weighting_mode: str = None,
                   seed: int = None, checkpoint_name: str = None, retrain: bool = False,
-                  for_backtest: bool = False, df=None) -> dict:
+                  for_backtest: bool = False, df=None, include_calibrated_ensemble: bool = True) -> dict:
     """
     Runs the full prediction pipeline for `ticker` and returns everything
     downstream consumers need:
@@ -372,6 +372,24 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
         log(f"      Approximate price range (not a statistical CI): "
             f"{r['low']:.2f} - {r['high']:.2f}")
 
+    # --- Calibrated Gated Conviction Ensemble (Phase P1.7) ---
+    calibrated_ensemble_result = None
+    if include_calibrated_ensemble:
+        try:
+            from models.calibrated_pipeline import run_calibrated_ensemble_pipeline
+            cal_res = run_calibrated_ensemble_pipeline(df=df, ticker=resolved_ticker)
+            calibrated_ensemble_result = cal_res["forecast"]
+            calibrated_ensemble_result["oos_metrics"] = cal_res["oos_metrics"]
+            if verbose:
+                sig_txt = calibrated_ensemble_result["signal_label"]
+                conv = calibrated_ensemble_result["conviction_score"]
+                log(f"      Calibrated Ensemble -> {sig_txt} (conviction: {conv:.2%})")
+        except Exception as e:
+            calibrated_ensemble_result = {
+                "available": False,
+                "reason": f"Calibrated ensemble unavailable: {e}",
+            }
+
     return {
         "ticker": ticker,
         "df": df,
@@ -394,4 +412,5 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
         "walk_forward_lr": wf_lr_dict,
         "walk_forward_lstm": wf_lstm_dict,
         "confidence": confidence_summary,
+        "calibrated_ensemble": calibrated_ensemble_result,
     }

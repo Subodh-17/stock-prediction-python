@@ -40,9 +40,12 @@ import threading
 import time
 import uuid
 
+import datetime
 from flask import g, Flask, render_template, request, redirect, url_for, session, Response, jsonify
+from werkzeug.security import check_password_hash, generate_password_hash
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
 
 import config
 import logging_utils
@@ -74,6 +77,8 @@ app.secret_key = os.getenv("WEBAPP_SECRET_KEY") or secrets.token_hex(32)
 # https://, so a Secure-flagged cookie would just never be sent at all.
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = bool(getattr(config, "WEBAPP_COOKIE_SECURE", False))
+app.permanent_session_lifetime = datetime.timedelta(seconds=int(getattr(config, "WEBAPP_SESSION_LIFETIME_SECONDS", 43200)))
 
 # Request-size cap. Every route here takes a short form post or a small JSON
 # body -- nothing legitimately exceeds a few kilobytes. Without a cap, a
@@ -84,6 +89,13 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 # that this stays true (tests/test_hardening.py), so adding an upload route
 # later trips it and forces proper extension/size/traversal handling.
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("WEBAPP_MAX_CONTENT_LENGTH_BYTES", 256 * 1024))
+
+try:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    if os.getenv("FLASK_ENV") == "production" or os.getenv("RENDER"):
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+except Exception:
+    pass
 
 
 @app.after_request
@@ -164,7 +176,63 @@ def _inject_csrf_token():
     return {"csrf_token": _get_csrf_token}
 
 
-_CSRF_EXEMPT_PREFIXES = ("/api/",)
+def _has_valid_api_key() -> bool:
+    api_key = request.headers.get("X-API-Key")
+    if not api_key:
+        auth_hdr = request.headers.get("Authorization", "")
+        if auth_hdr.startswith("Bearer "):
+            api_key = auth_hdr[7:].strip()
+    cfg_key = getattr(config, "WEBAPP_API_KEY", "") or os.getenv("WEBAPP_API_KEY", "")
+    if cfg_key and api_key and secrets.compare_digest(api_key, cfg_key):
+        return True
+    return False
+
+
+def _verify_admin_password(candidate_password: str) -> bool:
+    pwd_hash = getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", "")
+    if pwd_hash:
+        try:
+            return check_password_hash(pwd_hash, candidate_password)
+        except Exception:
+            return False
+    plain = getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", "")
+    if plain:
+        return secrets.compare_digest(candidate_password, plain)
+    return False
+
+
+def _is_auth_enabled() -> bool:
+    return bool(getattr(config, "WEBAPP_AUTH_ENABLED", False) or os.getenv("WEBAPP_AUTH_ENABLED", "false").lower() in ("true", "1", "yes"))
+
+
+def _is_authenticated() -> bool:
+    if not _is_auth_enabled():
+        return True
+    if _has_valid_api_key():
+        return True
+    return bool(session.get("authenticated"))
+
+
+def _extract_csrf_token() -> str:
+    hdr = request.headers.get("X-CSRF-Token") or request.headers.get("X-CSRFToken")
+    if hdr:
+        return hdr
+    if request.form and "csrf_token" in request.form:
+        return request.form.get("csrf_token")
+    json_data = request.get_json(silent=True)
+    if isinstance(json_data, dict) and "csrf_token" in json_data:
+        return json_data.get("csrf_token")
+    return ""
+
+
+_AUTH_EXEMPT_ROUTES = (
+    "/login",
+    "/logout",
+    "/api/v2/auth/login",
+    "/api/v2/auth/logout",
+    "/api/v2/auth/status",
+    "/api/health",
+)
 
 
 @app.before_request
@@ -191,20 +259,102 @@ def _throttle_expensive_legacy():
     return None
 
 
+def is_origin_allowed(origin: str, host: str) -> bool:
+    if not origin:
+        return True
+    origin_host = origin.split("://", 1)[-1].split(":", 1)[0].rstrip("/")
+    target_host = host.split(":", 1)[0].rstrip("/")
+    if origin_host == target_host:
+        return True
+    allowed = os.getenv("CORS_ALLOWED_ORIGINS", "")
+    if allowed:
+        for pattern in allowed.split(","):
+            p = pattern.strip()
+            if not p:
+                continue
+            if p == "*":
+                return True
+            p_clean = p.split("://", 1)[-1].split(":", 1)[0].rstrip("/")
+            if origin_host == p_clean:
+                return True
+            if p_clean.startswith("*.") and (origin_host.endswith(p_clean[1:]) or origin_host == p_clean[2:]):
+                return True
+            if "vercel.app" in p_clean and origin_host.endswith(".vercel.app"):
+                return True
+    return False
+
+
+@app.before_request
+def _handle_cors_preflight():
+    if request.method == "OPTIONS":
+        origin = request.headers.get("Origin")
+        if origin and is_origin_allowed(origin, request.host):
+            res = Response(status=204)
+            res.headers["Access-Control-Allow-Origin"] = origin
+            res.headers["Access-Control-Allow-Credentials"] = "true"
+            res.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token, X-CSRFToken, Authorization"
+            res.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            res.headers["Access-Control-Max-Age"] = "86400"
+            return res
+
+
+@app.after_request
+def _add_cors_headers(response):
+    origin = request.headers.get("Origin")
+    if origin and is_origin_allowed(origin, request.host):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token, X-CSRFToken, Authorization"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    return response
+
+
 @app.before_request
 def _enforce_csrf():
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
-    if request.path.startswith(_CSRF_EXEMPT_PREFIXES):
+    # Cross-origin protection: reject mismatching Origin on state-changing requests
+    origin = request.headers.get("Origin")
+    if origin and not is_origin_allowed(origin, request.host):
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"error": "csrf", "message": "Cross-origin request refused."}), 403
+        return render_template("error.html", message="Cross-origin request refused."), 403
+
+    # Programmatic API client using a valid API key has no ambient browser session to exploit
+    if _has_valid_api_key():
         return None
-    submitted = request.form.get("csrf_token", "")
+
+    # Legacy stateless compute API called without any session cookie / ambient state
+    if request.path in ("/api/predict", "/api/signal", "/api/backtest"):
+        if not session.get("csrf_token") and not session.get("authenticated"):
+            return None
+
+    submitted = _extract_csrf_token()
     if not _csrf_token_valid(submitted):
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"error": "csrf", "message": "Missing or invalid CSRF token."}), 403
         return render_template(
             "error.html",
             message="Your session expired or this form was submitted from somewhere "
                     "unexpected, so it was rejected for your protection. Go back and "
                     "resubmit the form.",
         ), 403
+    return None
+
+
+@app.before_request
+def _enforce_auth():
+    if not _is_auth_enabled():
+        return None
+    if request.path.startswith("/static/"):
+        return None
+    if request.path in _AUTH_EXEMPT_ROUTES:
+        return None
+
+    if not _is_authenticated():
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"error": "unauthorized", "message": "Authentication required. Please log in or provide a valid API key."}), 401
+        return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
     return None
 
 
@@ -409,6 +559,67 @@ def _fig_to_base64(plot_fn, *args, **kwargs) -> str:
 app.register_blueprint(api_v2_bp)
 
 
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        if _is_authenticated() and session.get("authenticated"):
+            next_url = request.args.get("next") or url_for("index")
+            return redirect(next_url)
+        return render_template(
+            "login.html",
+            default_user=getattr(config, "WEBAPP_ADMIN_USERNAME", "admin"),
+            next_url=request.args.get("next", ""),
+        )
+
+    from webapp.api_v2 import check_rate
+    rate_resp = check_rate("auth:login")
+    if rate_resp:
+        return rate_resp
+
+    username = (request.form.get("username") or "").strip()
+    password = request.form.get("password") or ""
+    next_url = request.form.get("next") or request.args.get("next") or url_for("index")
+
+    configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
+    has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))
+    has_plain = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", ""))
+
+    if not (has_hash or has_plain):
+        error_msg = (
+            "Authentication is enabled, but no administrator password or password hash "
+            "has been configured. Server access is locked (fail-closed)."
+        )
+        if request.is_json:
+            return jsonify({"error": "misconfigured", "message": error_msg}), 503
+        return render_template("login.html", error=error_msg, default_user=username, next_url=next_url), 503
+
+    if username == configured_user and _verify_admin_password(password):
+        session.clear()
+        session["authenticated"] = True
+        session["user"] = username
+        session.permanent = True
+        session["csrf_token"] = secrets.token_hex(32)
+
+        if request.is_json:
+            return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": session["csrf_token"]})
+        if next_url.startswith("/") and not next_url.startswith("//"):
+            return redirect(next_url)
+        return redirect(url_for("index"))
+
+    error_msg = "Invalid username or password."
+    if request.is_json:
+        return jsonify({"error": "unauthorized", "message": error_msg}), 401
+    return render_template("login.html", error=error_msg, default_user=username, next_url=next_url), 401
+
+
+@app.route("/logout", methods=["GET", "POST"])
+def logout():
+    session.clear()
+    if request.is_json or request.path.startswith("/api/"):
+        return jsonify({"status": "ok", "authenticated": False})
+    return redirect(url_for("login"))
+
+
 @app.route("/", methods=["GET"])
 def index():
     return render_template(
@@ -468,6 +679,14 @@ def _compute_legacy_predict(p: dict) -> str:
     final_signal = generate_signal(result["final_ensemble"])
     export_rows = _build_export_rows(result)
 
+    evaluation_data = None
+    try:
+        import evaluation
+        ev = evaluation.build_evaluation(result)
+        evaluation_data = {k: v for k, v in ev.items() if k != "_frame"}
+    except Exception as e:
+        log.warning("Could not build out-of-sample baseline evaluation: %s", e)
+
     payload = {
         "created_at": time.time(),
         "ticker": ticker,
@@ -480,6 +699,7 @@ def _compute_legacy_predict(p: dict) -> str:
         "lstm_eval": {k: v for k, v in result["lstm_eval"].items()
                       if k not in ("predictions", "predictions_scaled", "actual",
                                    "actual_return", "predicted_return")},
+        "evaluation": evaluation_data,
         "llm_results": result["llm_results"],
         "llm_panel_summary": result["llm_panel_summary"],
         "walk_forward_lr": result.get("walk_forward_lr"),

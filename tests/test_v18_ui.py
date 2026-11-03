@@ -59,6 +59,6 @@ def test_direction_is_never_conveyed_by_colour_alone():
 
 
 def test_all_form_controls_in_the_template_are_labelled():
-    html = open(os.path.join(ROOT, "webapp/templates/workstation.html")).read()
+    html = open(os.path.join(ROOT, "webapp/templates/workstation.html"), encoding="utf-8").read()
     for ident in re.findall(r'<(?:input|select)[^>]*\sid="([\w-]+)"', html):
         assert f'for="{ident}"' in html, ident

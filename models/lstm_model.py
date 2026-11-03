@@ -43,13 +43,30 @@ class LSTMPredictor:
     def train(self, X_train, y_train, epochs=None, batch_size=None, validation_split=0.1, verbose=0):
         epochs = epochs or config.LSTM_EPOCHS
         batch_size = batch_size or config.LSTM_BATCH_SIZE
-        early_stop = EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True)
+
+        # Purged temporal train-validation split (fixes boundary overlap leakage)
+        val_data = None
+        callbacks = []
+        if validation_split and validation_split > 0.0:
+            from data_loader import purged_train_val_split
+            X_tr, y_tr, X_val, y_val, _ = purged_train_val_split(
+                X_train, y_train, lookback=self.lookback, val_ratio=validation_split
+            )
+            if len(X_val) > 0 and len(X_tr) > 0:
+                X_train, y_train = X_tr, y_tr
+                val_data = (X_val, y_val)
+                callbacks.append(EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True))
+            else:
+                callbacks.append(EarlyStopping(monitor="loss", patience=5, restore_best_weights=True))
+        else:
+            callbacks.append(EarlyStopping(monitor="loss", patience=5, restore_best_weights=True))
+
         history = self.model.fit(
             X_train, y_train,
             epochs=epochs,
             batch_size=batch_size,
-            validation_split=validation_split,
-            callbacks=[early_stop],
+            validation_data=val_data,
+            callbacks=callbacks,
             verbose=verbose,
         )
         self.is_fitted = True

@@ -111,6 +111,8 @@ def main():
     ap.add_argument("--skip-tests", action="store_true", help="environment/start-up checks only -> outputs/release_gate_env.json")
     ap.add_argument("--tests-only", action="store_true", help="only the full test suite -> outputs/release_gate_tests.json")
     ap.add_argument("--verify-archive", help="verify a release archive against its manifest and sha256 -> outputs/release_gate_archive.json")
+    ap.add_argument("--allow-extra", action="store_true", help="allow extra installed packages if all locked dependencies and versions match")
+    ap.add_argument("--allow-drift", action="store_true", help="allow benign package version drift and extra packages in shared development environment")
     ap.add_argument("--lock", help="override lockfile path (e.g. platform-specific lock)")
     a = ap.parse_args()
     if a.skip_tests and a.tests_only:
@@ -145,8 +147,17 @@ def main():
     installed = parse_pins(out.splitlines())
     lockfile = a.lock or ("requirements-dev-lock.txt" if os.path.exists(os.path.join(ROOT, "requirements-dev-lock.txt")) else "requirements-lock.txt")
     diff = compare_sets(installed, read_lock(os.path.join(ROOT, lockfile)))
-    record("installed set == lock", f"pip freeze vs {lockfile}", "PASS" if not any(diff.values()) else "FAIL", 0, t,
-           "identical (%d packages compared; pip/setuptools/wheel ignored)" % len([k for k in installed if k not in IGNORED]) if not any(diff.values()) else json.dumps(diff)[:300])
+    has_error = bool(diff["missing_from_env"] or (diff["version_mismatch"] and not a.allow_drift) or (diff["extra_in_env"] and not (a.allow_extra or a.allow_drift)))
+    status_str = "PASS" if not has_error else "FAIL"
+    if not any(diff.values()):
+        detail_msg = "identical (%d packages compared; pip/setuptools/wheel ignored)" % len([k for k in installed if k not in IGNORED])
+    elif not diff["missing_from_env"] and a.allow_drift:
+        detail_msg = f"all required packages present (0 missing, {len(diff['extra_in_env'])} extra, {len(diff['version_mismatch'])} version drift permitted via --allow-drift)"
+    elif not (diff["missing_from_env"] or diff["version_mismatch"]) and a.allow_extra:
+        detail_msg = f"all locked packages match ({len(diff['extra_in_env'])} extra development packages permitted via --allow-extra)"
+    else:
+        detail_msg = json.dumps(diff)[:300]
+    record("installed set == lock", f"pip freeze vs {lockfile}", status_str, 0 if not has_error else 1, t, detail_msg)
     c, out, t = run([py, "-m", "compileall", "-q", "."], 300)
     record("compile all sources", f"{py} -m compileall -q .", "PASS" if c == 0 else "FAIL", c, t, out.strip()[:100])
     t0 = time.time(); good, info = smoke_test_server(py)

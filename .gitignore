@@ -49,6 +49,7 @@ env/
 .paper_portfolio.json
 
 # Additional local secrets and generated files
+.ai_monthly_spend.json
 .env
 .env.*
 !.env.example
@@ -63,3 +64,4 @@ outputs/
 *.sha256
 *.manifest.json
 .paper_portfolio.json
+.vercel

@@ -9,7 +9,15 @@ for (const m of ['append', 'prepend', 'replaceChildren', 'after', 'before']) {
   Element.prototype[m] = function (...kids) { return orig.apply(this, kids.flat(9).filter(k => k != null && k !== false).map(k => (k && k.nodeType) ? k : document.createTextNode(String(k)))); };
 }
 const $ = (s, r = document) => r.querySelector(s);
-const CSRF = () => ($('meta[name="csrf-token"]') || {}).content || '';
+let _dynamicCsrf = '';
+const CSRF = () => _dynamicCsrf || (($('meta[name="csrf-token"]') || {}).content || '');
+function setCsrfToken(tok) {
+  if (tok) {
+    _dynamicCsrf = tok;
+    const m = $('meta[name="csrf-token"]');
+    if (m) m.content = tok;
+  }
+}
 const view = $('#view');
 
 /* ---------------------------------------------------------------- DOM + format helpers */
@@ -35,30 +43,44 @@ const store = { get: (k, d) => { try { const v = localStorage.getItem(k); return
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } } };
 
 function getTheme() {
-  try { return localStorage.getItem('ws.theme') || 'auto'; } catch { return 'auto'; }
+  try {
+    const raw = localStorage.getItem('ws.theme');
+    if (!raw) return 'auto';
+    try { return JSON.parse(raw); } catch { return raw; }
+  } catch { return 'auto'; }
 }
 function setTheme(t) {
   try { localStorage.setItem('ws.theme', t); } catch { /* private mode */ }
   applyTheme(t);
 }
 function applyTheme(t) {
-  const effective = (t === 'auto' || !t) ? 'auto' : t;
+  const pref = (t === 'auto' || !t) ? 'auto' : t;
+  let effective = pref;
+  if (effective === 'auto') {
+    effective = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
   document.documentElement.setAttribute('data-theme', effective);
   const sel = $('#theme-sel');
-  if (sel && sel.value !== t) sel.value = t;
+  if (sel && sel.value !== pref) sel.value = pref;
+  window.dispatchEvent(new CustomEvent('ws-theme-changed', { detail: { theme: effective, preference: pref } }));
 }
 
 async function api(path, body) {
-  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() }, body: JSON.stringify(body) };
-  let r; try { r = await fetch('/api/v2' + path, opt); } catch (e) { throw new Error('Network error: the server is unreachable.'); }
+  const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
+  const opt = body === undefined ? { credentials: 'include' } : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() }, body: JSON.stringify(body), credentials: 'include' };
+  let r; try { r = await fetch(apiBase + '/api/v2' + path, opt); } catch (e) { throw new Error('Network error: the server is unreachable.'); }
   let j = null; try { j = await r.json(); } catch { /* non-JSON */ }
-  if (!r.ok) { const e = new Error((j && j.message) || `Request failed (${r.status})`); e.status = r.status; e.code = j && j.error; throw e; }
+  if (j && j.csrf_token) setCsrfToken(j.csrf_token);
+  if (!r.ok) {
+    if (r.status === 401 && !path.startsWith('/auth/')) { window.location.href = '/login?next=' + encodeURIComponent(window.location.pathname + window.location.hash); }
+    const e = new Error((j && j.message) || `Request failed (${r.status})`); e.status = r.status; e.code = j && j.error; throw e;
+  }
   return j;
 }
 
 /* ---------------------------------------------------------------- state */
 const prefs = Object.assign({ period: '1y', refresh: 0, fperiod: '2y', epochs: 15 }, store.get('ws.prefs', {}));
-const S = { symbol: store.get('ws.symbol', ''), quote: null, hist: null, fkey: null, forecast: null, timers: {}, retrieved: 0, nextRefresh: 0 };
+const S = { symbol: store.get('ws.symbol', ''), quote: null, hist: null, fkey: null, forecast: null, timers: {}, retrieved: 0, nextRefresh: 0, lastRenderTs: null };
 const watch = () => store.get('ws.watch', []);
 
 /* ---------------------------------------------------------------- freshness badge (never colour-only) */
@@ -72,7 +94,11 @@ function badge(q) {
 }
 function provenance(q) {
   if (!q) return '';
-  return `Source: ${q.provider || '—'} · exchange ${q.exchange || '—'} · source time ${tsLocal(q.source_ts)} · retrieved ${tsLocal(q.retrieved_ts)}` +
+  const exch = q.exchange_ts ? tsLocal(q.exchange_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—');
+  const prov = q.provider_ts ? tsLocal(q.provider_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—');
+  const ret = q.retrieved_ts ? tsLocal(q.retrieved_ts) : '—';
+  const app = S.lastRenderTs ? tsLocal(S.lastRenderTs) : tsLocal(new Date().toISOString());
+  return `Observed (Exchange): ${exch} · Provider Feed: ${prov} · Backend Retrieved: ${ret} · UI Render: ${app} · Source: ${q.provider || '—'} · Exchange: ${q.exchange || '—'}` +
     (q.downgraded_from ? ` · FALLBACK from ${q.downgraded_from}` : '');
 }
 
@@ -219,8 +245,14 @@ function needSymbol() {
 /* ---------------------------------------------------------------- quote strip */
 async function loadQuote(force) {
   if (!S.symbol) return;
-  try { S.quote = await api(`/quote?symbol=${encodeURIComponent(S.symbol)}${force ? '&force=1' : ''}`); S.retrieved = Date.now(); }
-  catch (e) { S.quote = { symbol: S.symbol, freshness: 'unavailable', error: e.message }; }
+  try {
+    S.quote = await api(`/quote?symbol=${encodeURIComponent(S.symbol)}${force ? '&force=1' : ''}`);
+    S.retrieved = Date.now();
+    S.lastRenderTs = new Date().toISOString();
+  } catch (e) {
+    S.quote = { symbol: S.symbol, freshness: 'unavailable', error: e.message };
+    S.lastRenderTs = new Date().toISOString();
+  }
   renderStrip(); schedule();
 }
 function updateTopPills() {
@@ -240,6 +272,7 @@ function renderStrip() {
     h('span', { class: 'mu', text: q.session ? `session: ${q.session}` : '' }));
   $('#prov').textContent = q.error && q.price == null ? `No quote: ${q.error}` : provenance(q);
   $('#prov').className = 'dim' + (q.is_stale ? ' dn' : '');
+  updateRailFooter(q);
 }
 function schedule() {
   clearTimeout(S.timers.q); const sec = Number(prefs.refresh);
@@ -259,7 +292,7 @@ function setSymbol(sym) {
 const VIEWS = {};
 
 VIEWS.overview = async root => {
-  root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Your watchlist with the freshness of every quote. A price is only shown as Live when the provider is entitled to real-time data and its own timestamp is current.' }));
+  root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Your quantitative watchlist with real-time freshness telemetry and next-day model benchmarks. Prices are only labelled as Live when the provider is entitled to real-time data and its source timestamp is current.' }));
   const q = S.quote;
   let heroCard;
   if (S.symbol && q) {
@@ -269,7 +302,8 @@ VIEWS.overview = async root => {
         h('div', { class: 'row', style: 'align-items:center;gap:8px' },
           h('span', { class: 'hero-sym', text: `${q.exchange || ''}:${q.symbol || S.symbol}` }),
           badge(q),
-          q.session ? h('span', { class: 'tag', text: q.session }) : ''
+          q.session ? h('span', { class: 'tag', text: q.session }) : '',
+          q.is_stale ? h('span', { class: 'badge b-stale', title: 'Data feed timestamp is older than session threshold' }, '▲ STALE FEED') : ''
         ),
         h('div', { class: 'hero-price-row' },
           h('span', { class: 'hero-px', text: q.price != null ? money(q.price, q.currency) : '—' }),
@@ -281,10 +315,12 @@ VIEWS.overview = async root => {
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Prev Close' }), h('div', { class: 'v', text: q.prev_close != null ? nf(q.prev_close, 2) : '—' })),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Provider' }), h('div', { class: 'v', text: q.provider || '—' })),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Freshness' }), h('div', { class: 'v', text: (q.freshness || 'unavailable').replace(/_/g, ' ') })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Data Age' }), h('div', { class: 'v', text: q.age_seconds != null ? age(q.age_seconds) : '—' }))
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Data Age' }), h('div', { class: 'v', text: q.age_seconds != null ? age(q.age_seconds) : '—' })),
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Source Time' }), h('div', { class: 'v', text: q.source_ts ? tsLocal(q.source_ts).slice(0, 22) : '—' }))
       ),
       h('div', { class: 'row', style: 'gap:8px' },
         h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Forecast Lab' }),
+        h('a', { class: 'btn sm', href: '#/evaluation', text: '☷ Model Evaluation' }),
         h('a', { class: 'btn sm', href: '#/research', text: '⌕ Full Chart' }),
         h('a', { class: 'btn sm', href: '#/portfolio', text: '⊞ Paper Order' })
       )
@@ -298,6 +334,7 @@ VIEWS.overview = async root => {
       h('div', { class: 'row', style: 'gap:8px' },
         h('button', { class: 'btn pri sm', type: 'button', text: 'Load AAPL', onclick: () => setSymbol('AAPL') }),
         h('button', { class: 'btn sm', type: 'button', text: 'Load MSFT', onclick: () => setSymbol('MSFT') }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Load NVDA', onclick: () => setSymbol('NVDA') }),
         h('button', { class: 'btn sm', type: 'button', text: 'Load NSE:TCS', onclick: () => setSymbol('NSE:TCS') })
       )
     );
@@ -319,22 +356,67 @@ VIEWS.overview = async root => {
   if (S.symbol) {
     const chartBox = h('div', {});
     const chartStats = h('div', { class: 'grid g3', style: 'margin-top:10px' });
-    centerTile = panel(`${S.symbol} — Price Action & Forecast`, [chartBox, chartStats], 'Historical bars with next-day model forecast diamond if computed.', null, 'c8');
-    chartBox.append(loading('Loading price action…'));
-    api(`/history?symbol=${encodeURIComponent(S.symbol)}&period=${prefs.period}`).then(hs => {
-      if (cur() !== 'overview') return;
-      S.hist = hs;
+    let chartMode = 'candles';
+    let loadedHs = null;
+
+    const renderCenter = () => {
+      chartBox.replaceChildren();
+      if (!loadedHs) return;
+      const hs = loadedHs;
       const b = hs.bars, last = b[b.length - 1], hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), avgv = b.reduce((a, x) => a + x.v, 0) / b.length;
       const fcPayload = S.forecast && S.forecast.instrument && S.forecast.instrument.yahoo_symbol === hs.instrument.yahoo_symbol ? S.forecast : null;
       const fcOpt = () => fcPayload ? { price: fcPayload.final_price, asOf: fcPayload.as_of_bar, level: (fcPayload.interval || {}).nominal_coverage || .8,
         low: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.low : null, high: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.high : null } : null;
-      chartBox.replaceChildren();
-      candleChart(chartBox, hs, { sma20: true, sma50: true, forecast: fcOpt() });
-      chartStats.replaceChildren(
-        metric('Last Close', `${nf(last.c)} (${last.t})`),
-        metric('Range High / Low', `${nf(hi)} / ${nf(lo)}`),
-        metric('Avg Volume', big(avgv))
-      );
+
+      if (chartMode === 'models' && fcPayload && fcPayload.evaluation && fcPayload.evaluation.series && fcPayload.evaluation.series.length) {
+        const ev = fcPayload.evaluation;
+        const colMap = { actual: css('--tx'), naive: css('--dim'), drift: css('--mut'), linear_regression: css('--info'), lstm: css('--acc'), lr_lstm_ensemble: css('--gain') };
+        const seriesList = ['actual', 'naive', 'drift', 'linear_regression', 'lstm', 'lr_lstm_ensemble']
+          .filter(k => ev.series.some(s => s[k] != null))
+          .map(k => ({
+            name: k.replace(/_/g, ' '),
+            color: colMap[k] || css('--mut'),
+            data: ev.series.map(s => s[k] ?? null),
+            dash: (k === 'naive' || k === 'drift') ? [3, 3] : null,
+            width: k === 'actual' ? 2 : 1.3
+          }));
+        lineChart(chartBox, {
+          labels: ev.series.map(s => s.date),
+          aria: `Out-of-sample actual vs model predictions for ${S.symbol}`,
+          series: seriesList
+        });
+        chartStats.replaceChildren(
+          metric('Test Window', `${ev.period.start} → ${ev.period.end}`),
+          metric('Out-of-Sample Days', `${ev.n_obs} sessions`),
+          metric('Ensemble RMSE', nf((ev.models.find(m => m.model === 'lr_lstm_ensemble') || {}).rmse, 3))
+        );
+      } else {
+        candleChart(chartBox, hs, { sma20: true, sma50: true, forecast: fcOpt() });
+        chartStats.replaceChildren(
+          metric('Last Close', `${nf(last.c)} (${last.t})`),
+          metric('Range High / Low', `${nf(hi)} / ${nf(lo)}`),
+          metric('Avg Volume', big(avgv))
+        );
+      }
+    };
+
+    let toggleGroup = null;
+    const fcCheck = S.forecast && S.forecast.instrument && S.forecast.instrument.yahoo_symbol === (S.quote ? S.quote.yahoo_symbol : S.symbol) ? S.forecast : null;
+    if (fcCheck && fcCheck.evaluation && fcCheck.evaluation.series && fcCheck.evaluation.series.length) {
+      const bCandles = h('button', { class: 'btn sm act', type: 'button', text: 'Candlesticks' });
+      const bModels = h('button', { class: 'btn sm', type: 'button', text: 'Actual vs Models' });
+      bCandles.onclick = () => { chartMode = 'candles'; bCandles.className = 'btn sm act'; bModels.className = 'btn sm'; renderCenter(); };
+      bModels.onclick = () => { chartMode = 'models'; bModels.className = 'btn sm act'; bCandles.className = 'btn sm'; renderCenter(); };
+      toggleGroup = h('div', { class: 'btn-group' }, bCandles, bModels);
+    }
+
+    centerTile = panel(`${S.symbol} — Price Action & Forecast`, [chartBox, chartStats], 'Historical bars with next-day model forecast diamond if computed.', toggleGroup, 'c8');
+    chartBox.append(loading('Loading price action…'));
+    api(`/history?symbol=${encodeURIComponent(S.symbol)}&period=${prefs.period}`).then(hs => {
+      if (cur() !== 'overview') return;
+      S.hist = hs;
+      loadedHs = hs;
+      renderCenter();
     }).catch(e => {
       chartBox.replaceChildren(errBox(e));
     });
@@ -352,41 +434,140 @@ VIEWS.overview = async root => {
     ], null, null, 'c4');
   }
 
+  const fcCurrent = S.forecast && S.forecast.instrument && S.symbol && S.forecast.instrument.yahoo_symbol === (S.quote ? S.quote.yahoo_symbol : S.symbol) ? S.forecast : null;
+  let evalTile;
+  if (fcCurrent && fcCurrent.evaluation) {
+    const ev = fcCurrent.evaluation;
+    const na = (r, k) => r[k] == null ? h('span', { class: 'dim', title: (r.unavailable || {})[k] || 'unavailable', text: 'n/a' }) : null;
+    const evalCols = [
+      { h: 'Model / Baseline', f: r => r.model.replace(/_/g, ' ') },
+      { h: 'N', num: 1, f: r => r.n_obs },
+      { h: 'Price RMSE ($)', num: 1, f: r => na(r, 'rmse') || nf(r.rmse, 3) },
+      { h: 'Price MAE ($)', num: 1, f: r => na(r, 'mae') || nf(r.mae, 3) },
+      { h: 'Dir. Acc. (%)', num: 1, f: r => na(r, 'directional_accuracy_pct') || nf(r.directional_accuracy_pct, 1) + '%' },
+      {
+        h: 'vs Naive RMSE (%)',
+        num: 1,
+        cls: r => r.rmse_improvement_vs_naive_pct > 0 ? 'up' : r.rmse_improvement_vs_naive_pct < 0 ? 'dn' : '',
+        f: r => r.model === 'naive' ? 'Baseline (0.0%)' : (na(r, 'rmse_improvement_vs_naive_pct') || (r.rmse_improvement_vs_naive_pct > 0 ? '▲ +' : '▼ ') + pct(r.rmse_improvement_vs_naive_pct, 1) + (r.rmse_improvement_vs_naive_pct < 0 ? ' (underperforms)' : ''))
+      },
+      {
+        h: '95% Bootstrap CI',
+        num: 1,
+        f: r => r.model === 'naive' ? '—' : (r.rmse_improvement_ci95 ? `[${nf(r.rmse_improvement_ci95[0], 1)}%, ${nf(r.rmse_improvement_ci95[1], 1)}%]` : 'n/a')
+      }
+    ];
+
+    const iv = fcCurrent.interval;
+    const intervalSummary = iv && iv.status === 'ok'
+      ? h('div', { class: 'dim', style: 'margin-top:6px;font-size:11px' },
+          `80% Prediction Interval: ${money(iv.low, fcCurrent.target.currency)} – ${money(iv.high, fcCurrent.target.currency)} (nominal ${Math.round(iv.nominal_coverage * 100)}% coverage, calibrated on ${iv.calibration.n} prior residuals).`)
+      : h('div', { class: 'dim', style: 'margin-top:6px;font-size:11px' }, 'Prediction interval: insufficient evaluation data.');
+
+    evalTile = panel(
+      `Quantitative Model Benchmark (${S.symbol})`,
+      [
+        table(evalCols, ev.models, { label: 'Model Benchmark vs Baselines' }),
+        h('div', { style: 'margin-top:10px' },
+          note(ev.status === 'insufficient_evaluation_data' ? 'warn' : (ev.beats_naive ? 'ok' : ''), h('b', { text: 'Statistical Verdict: ' }), ev.conclusion + '.'),
+          intervalSummary,
+          h('div', { class: 'dim', style: 'margin-top:4px;font-size:11px' },
+            `Held-out period: ${ev.period.start} → ${ev.period.end} (${ev.n_obs} trading days) · 1-day ahead horizon · Target: ${ev.target}. Statistical uncertainty is not guaranteed future accuracy or profitability.`)
+        )
+      ],
+      'Evaluated on strictly held-out chronological test split. Training sets and scalers never saw these observations.',
+      h('a', { class: 'btn sm', href: '#/evaluation', text: 'Detailed Residuals & Evaluation →' }),
+      'c8'
+    );
+  } else {
+    evalTile = panel(
+      'Quantitative Model Benchmark',
+      [
+        empty(
+          'No Benchmark Evaluated Yet',
+          S.symbol
+            ? `Run an out-of-sample forecast for ${S.symbol} to compare Linear Regression and LSTM neural networks against naive persistence and historical drift baselines.`
+            : 'Select an instrument from the top bar to inspect live quotes, historical price action, and quantitative model benchmarks.',
+          h('div', { class: 'row', style: 'justify-content:center;gap:8px;margin-top:8px' },
+            S.symbol ? h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Run Benchmark in Forecast Lab' }) : null,
+            h('a', { class: 'btn sm', href: '#/evaluation', text: 'View Evaluation Architecture' })
+          )
+        )
+      ],
+      'Compares LR, LSTM, and Ensembles against naive persistence (t+1 = t) and drift baselines on identical test days.',
+      null,
+      'c8'
+    );
+  }
+
   let fcTile;
-  if (S.forecast && S.forecast.instrument && S.symbol && S.forecast.instrument.yahoo_symbol === (S.quote ? S.quote.yahoo_symbol : S.symbol)) {
-    const fc = S.forecast, [k, g] = dir(fc.pct_change);
+  if (fcCurrent) {
+    const fc = fcCurrent, [k, g] = dir(fc.pct_change);
+    const iv = fc.interval;
     fcTile = panel('Model Forecast Snapshot', [
       h('div', { class: 'grid g2' },
         metric('Next Close Estimate', money(fc.final_price, fc.target.currency)),
         metric('Implied Move', `${g} ${pct(fc.pct_change)}`, k)
       ),
       h('div', { style: 'margin-top:10px' },
-        h('div', { class: 'dim', text: `As of bar ${fc.as_of_bar} · horizon ${fc.horizon}` }),
-        fc.interval && fc.interval.status === 'ok' ? h('div', { class: 'dim', text: `80% interval: ${nf(fc.interval.low)} – ${nf(fc.interval.high)}` }) : '',
-        h('div', { style: 'margin-top:8px' }, h('a', { class: 'btn sm', href: '#/evaluation', text: 'View Model Evaluation →' }))
+        h('div', { class: 'dim', text: `As of bar ${fc.as_of_bar} · Horizon: ${fc.horizon}` }),
+        iv && iv.status === 'ok'
+          ? h('div', { class: 'dim', text: `80% interval: ${money(iv.low, fc.target.currency)} – ${money(iv.high, fc.target.currency)}` })
+          : h('div', { class: 'dim', text: 'Interval: insufficient evaluation data' }),
+        h('div', { class: 'dim', style: 'margin-top:2px;font-size:10px' }, `Ensemble weights: LR ${(fc.weights_used.linear_regression * 100).toFixed(0)}%, LSTM ${(fc.weights_used.lstm * 100).toFixed(0)}%, AI 0%`),
+        h('div', { style: 'margin-top:8px' }, h('a', { class: 'btn sm', href: '#/forecast', text: 'Open Forecast Lab →' }))
       )
     ], 'Linear Regression + LSTM ensemble. Model agreement is not probability.', null, 'c4');
   } else {
     fcTile = panel('Model Forecast Snapshot', empty('No active forecast', S.symbol ? `Run a next-day forecast for ${S.symbol} in the Forecast Lab.` : 'Select an instrument and run a forecast.', h('a', { class: 'btn pri sm', href: '#/forecast', text: 'Open Forecast Lab' })), null, null, 'c4');
   }
 
-  const telemTile = panel('Feed Telemetry & Health', q ? h('dl', { class: 'kv' },
-    h('dt', { text: 'Provider' }), h('dd', { text: q.provider || '—' }),
-    h('dt', { text: 'Exchange' }), h('dd', { text: q.exchange || '—' }),
-    h('dt', { text: 'Freshness' }), h('dd', { text: (q.freshness || 'unavailable').replace(/_/g, ' ') }),
-    h('dt', { text: 'Quote age' }), h('dd', { text: q.age_seconds != null ? age(q.age_seconds) : '—' }),
-    h('dt', { text: 'Cache state' }), h('dd', { text: q.from_cache ? `Cached (${age(q.cache_age_seconds)} ago)` : 'Direct upstream' }),
-    h('dt', { text: 'Retrieved' }), h('dd', { text: tsLocal(q.retrieved_ts) })
-  ) : empty('No telemetry', 'Select an instrument to view feed status.'), null, null, 'c4');
+  const telemTile = panel('Feed Telemetry & Freshness Audit', q ? h('dl', { class: 'kv' },
+    h('dt', { text: 'Exchange Obs Time' }), h('dd', { text: q.exchange_ts ? tsLocal(q.exchange_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—') }),
+    h('dt', { text: 'Provider Feed Time' }), h('dd', { text: q.provider_ts ? tsLocal(q.provider_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—') }),
+    h('dt', { text: 'Backend Retrieved' }), h('dd', { text: q.retrieved_ts ? tsLocal(q.retrieved_ts) : '—' }),
+    h('dt', { text: 'Workstation Render' }), h('dd', { text: S.lastRenderTs ? tsLocal(S.lastRenderTs) : tsLocal(new Date().toISOString()) }),
+    h('dt', { text: 'Exchange / Session' }), h('dd', { text: `${q.exchange || '—'} · ${q.session || 'unknown'}` }),
+    h('dt', { text: 'Provider / Feed' }), h('dd', { text: `${q.provider || '—'} (${q.data_type || 'unknown'})` }),
+    h('dt', { text: 'Freshness Badge' }), h('dd', { text: (q.freshness || 'unavailable').replace(/_/g, ' ') }),
+    h('dt', { text: 'Quote Age' }), h('dd', { text: q.age_seconds != null ? age(q.age_seconds) : '—' }),
+    h('dt', { text: 'Cache State' }), h('dd', { text: q.from_cache ? `Cached (${age(q.cache_age_seconds)} ago)` : 'Direct upstream' }),
+    h('dt', { text: 'Quality Flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : 'verified (no flags)' })
+  ) : empty('No telemetry', 'Select an instrument to view feed status.'), null, null, 'c6');
 
-  const breadthTile = panel('Market Breadth', empty('Not available', 'No breadth data source (advance/decline counts) is configured, so none is shown. Nothing is estimated.'), null, null, 'c4');
+  const modelHealthTile = panel('Workstation & Model Health', h('dl', { class: 'kv' },
+    h('dt', { text: 'Execution Mode' }), h('dd', { text: 'SIMULATED (Paper Trading)' }),
+    h('dt', { text: 'Production Trading' }), h('dd', { text: 'Disabled (Server Safety Gate)' }),
+    h('dt', { text: 'Forecast Models' }), h('dd', { text: 'Linear Regression + LSTM Checkpoints' }),
+    h('dt', { text: 'Baseline Anchors' }), h('dd', { text: 'Persistence (Naive) & Historical Drift' }),
+    h('dt', { text: 'Telemetry Status' }), h('dd', { text: 'Active Monitoring' })
+  ), 'Live trading strictly disabled. Risk limits enforced server-side.', h('a', { class: 'btn sm', href: '#/health', text: 'System Health →' }), 'c6');
 
-  root.append(bento(heroCard, centerTile, wlPanel, fcTile, telemTile, breadthTile));
+  root.append(bento(heroCard, centerTile, wlPanel, evalTile, fcTile, telemTile, modelHealthTile));
   loadWatchQuotes();
 };
 async function loadWatchQuotes() {
   const box = $('#wl'); if (!box) return; const w = watch();
-  if (!w.length) { box.replaceChildren(empty('Your watchlist is empty', 'Add a symbol above. No example symbols are pre-loaded.')); return; }
+  if (!w.length) {
+    const quicks = ['AAPL', 'MSFT', 'NVDA', 'NSE:TCS'];
+    const pillRow = h('div', { class: 'row', style: 'margin-top:10px;justify-content:center;gap:6px' },
+      quicks.map(sym => h('button', {
+        class: 'pill',
+        type: 'button',
+        text: '+ ' + sym,
+        onclick: () => {
+          const curW = watch();
+          if (!curW.includes(sym)) {
+            curW.push(sym);
+            store.set('ws.watch', curW);
+            loadWatchQuotes();
+          }
+        }
+      }))
+    );
+    box.replaceChildren(empty('Your watchlist is empty', 'Add a symbol above or pick one of these popular instruments:', pillRow));
+    return;
+  }
   try {
     const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(w.join(','))); if (!$('#wl')) return;
     box.replaceChildren(table([
@@ -481,6 +662,89 @@ function renderForecast(root, f) {
         h('div', { class: 'dim', text: `Historical coverage of this same procedure: ${nf(e.observed_coverage * 100, 0)}% observed over ${e.n_evaluated} past days (${e.evaluation_period.start} → ${e.evaluation_period.end}) — ${e.assessment}. This describes the method; it does not validate this particular interval.` }),
         h('div', { class: 'dim', text: iv.caveat }))
     : h('div', {}, h('b', { text: 'Insufficient evaluation data' }), h('div', { class: 'dim', text: iv.message || 'An interval cannot be reliably estimated.' }));
+
+  const chartBox = h('div', {});
+  const explainerCard = h('div', { class: 'grid g3', style: 'margin-top:14px' },
+    h('div', { class: 'panel', style: 'padding:12px' },
+      h('div', { class: 'l mu', style: 'font-weight:600', text: '1. Observed Market Price (Fact)' }),
+      h('div', { class: 'v num', style: 'margin-top:4px', text: money(f.last_close, cur0) }),
+      h('div', { class: 'dim', style: 'font-size:11px;margin-top:6px', text: `Real settled closing transaction executed on ${f.as_of_bar}. Empirical market observation; not a model estimation.` })
+    ),
+    h('div', { class: 'panel', style: 'padding:12px' },
+      h('div', { class: 'l mu', style: 'font-weight:600', text: '2. Model Forecast Point (Expectation)' }),
+      h('div', { class: 'v num', style: 'margin-top:4px', text: money(f.final_price, cur0) }),
+      h('div', { class: 'dim', style: 'font-size:11px;margin-top:6px', text: `Next-trading-day conditional expectation E[Price | Features] (${pct(f.pct_change)} implied move). Subject to estimation uncertainty and market regimes.` })
+    ),
+    h('div', { class: 'panel', style: 'padding:12px' },
+      h('div', { class: 'l mu', style: 'font-weight:600', text: '3. Conformal Prediction Interval (Uncertainty)' }),
+      h('div', { class: 'v num', style: 'margin-top:4px', text: iv && iv.status === 'ok' ? `${money(iv.low, cur0)} – ${money(iv.high, cur0)}` : 'Insufficient Data' }),
+      h('div', { class: 'dim', style: 'font-size:11px;margin-top:6px', text: `Nominal 80% coverage bracket calibrated on empirical out-of-sample residuals. Quantifies dispersion without assuming normality.` })
+    )
+  );
+
+  const forecastVisualTile = panel(
+    `Forecast Visualisation · Recent History & Next-Day Prediction Target (${S.symbol})`,
+    [chartBox, explainerCard],
+    `As of bar: ${f.as_of_bar} · Target Horizon: ${f.horizon} (${f.target.lstm}). Visualizes last observed close, ensemble forecast, and prediction interval.`,
+    null,
+    'c12'
+  );
+
+  setTimeout(() => {
+    const evSeries = (f.evaluation && f.evaluation.series) ? f.evaluation.series.slice(-25) : [];
+    if (evSeries.length) {
+      const labels = [...evSeries.map(s => s.date), 'Target Next Day'];
+      const actualData = [...evSeries.map(s => s.actual), null];
+      const ensembleData = [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.final_price];
+      const series = [
+        { name: 'Observed Close', color: css('--tx'), data: actualData, width: 2 },
+        { name: 'Ensemble Forecast (◆)', color: css('--acc'), data: ensembleData, width: 2, dash: [4, 3] }
+      ];
+      if (f.components) {
+        if (f.components.linear_regression != null) {
+          series.push({
+            name: 'Linear Regression',
+            color: css('--info'),
+            data: [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.components.linear_regression],
+            dash: [2, 3]
+          });
+        }
+        if (f.components.lstm != null) {
+          series.push({
+            name: 'LSTM Estimate',
+            color: css('--gain'),
+            data: [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.components.lstm],
+            dash: [2, 3]
+          });
+        }
+      }
+      if (iv && iv.status === 'ok') {
+        series.push({
+          name: 'Interval Low (80%)',
+          color: css('--mut'),
+          data: [...evSeries.map(() => null), iv.low],
+          dash: [2, 2]
+        });
+        series.push({
+          name: 'Interval High (80%)',
+          color: css('--mut'),
+          data: [...evSeries.map(() => null), iv.high],
+          dash: [2, 2]
+        });
+      }
+      lineChart(chartBox, {
+        labels,
+        height: 240,
+        aria: `Recent actual closes and model forecast target for ${S.symbol}`,
+        markers: [
+          { i: evSeries.length - 1, y: f.last_close, glyph: '●', color: css('--tx') },
+          { i: labels.length - 1, y: f.final_price, glyph: '◆', color: css('--acc') }
+        ],
+        series
+      });
+    }
+  }, 0);
+
   root.append(bento(
     h('div', { class: 'hero-card c12' },
       h('div', { class: 'hero-main' },
@@ -501,6 +765,7 @@ function renderForecast(root, f) {
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Evaluation' }), h('div', { class: 'v', text: f.evaluation_summary.slice(0, 18) + '…' }))
       )
     ),
+    forecastVisualTile,
     f.dropped_partial_bar ? h('div', { class: 'c12' }, note('', `The ${f.dropped_partial_bar} bar belongs to a session that was still open, so it was excluded from modelling.`)) : '',
     panel('Components & uncertainty', [table([{ h: 'Model', f: r => r[0] }, { h: 'Predicted close', num: 1, f: r => nf(r[1]) }, { h: 'vs last close', num: 1, f: r => pct((r[1] / f.last_close - 1) * 100) }, { h: 'Weight', num: 1, f: r => nf((f.weights_used[r[2]] || 0) * 100, 0) + '%' }],
       Object.entries(f.components).map(([n, v]) => [n.replace('_', ' '), v, n])), h('div', { style: 'height:10px' }), h('div', { class: 'l mu', text: 'Prediction interval' }), ivEl,
@@ -536,7 +801,16 @@ VIEWS.evaluation = async root => {
     ? panel('Walk-forward folds (expanding window)', table([{ h: 'Model', f: r => r.m.replace('_', ' ') }, { h: 'Fold', num: 1, f: r => r.fold }, { h: 'Train end', f: r => r.train_end_date }, { h: 'Test window', f: r => `${r.test_start_date} → ${r.test_end_date}` }, { h: 'n', num: 1, f: r => r.test_size }, { h: 'MAE', num: 1, f: r => nf(r.mae, 3) }, { h: 'RMSE', num: 1, f: r => nf(r.rmse, 3) }, { h: 'Direction', num: 1, f: r => nf(r.directional_accuracy_pct, 1) + '%' }], ['linear_regression', 'lstm'].flatMap(m => wf[m] ? wf[m].folds.map(x => ({ m, ...x })) : [])), 'LSTM folds use fewer epochs than the main model; compare with care.', null, 'c12')
     : h('div', { class: 'c12' }, note('', 'Walk-forward was not run for this forecast. Tick “Also run walk-forward” in the Forecast Lab to add it.'));
 
+  const emhExplainer = note('info',
+    h('b', { text: 'Why do quantitative models struggle to beat naive persistence? ' }),
+    'Under the Efficient Market Hypothesis and empirical finance literature (Fama, 1970; Campbell, Lo & MacKinlay, 1997), daily stock prices closely follow a martingale: E[P_{t+1} | I_t] ≈ P_t. ' +
+    'The naive persistence benchmark (tomorrow\'s price = today\'s price) has an out-of-sample squared error bounded by the variance of true daily market innovations. ' +
+    'Any parameterized statistical model (Linear Regression, LSTM) predicting price levels directly in non-stationary space adds estimation variance (Var(β̂)) to the irreducible market noise, ' +
+    'frequently yielding a slightly higher MSE out-of-sample than naive persistence. This is standard financial econometrics, not model failure.'
+  );
+
   root.append(bento(
+    h('div', { class: 'c12' }, emhExplainer),
     panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.models), ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), ev.conclusion + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
       reasons.length ? h('details', {}, h('summary', { text: `Metrics that could not be computed (${reasons.length})` }), h('ul', {}, reasons.map(t => h('li', { text: t })))) : '',
       h('div', { class: 'dim', text: `Horizon: ${ev.horizon.definition}.` }), h('div', { class: 'dim', text: ev.mase_note }), h('div', { class: 'dim', text: ev.ci_note }),
@@ -585,13 +859,58 @@ function renderBacktest(r) {
     metric('Win rate', r.win_rate_pct == null ? 'n/a (no closed trades)' : nf(r.win_rate_pct, 1) + '%'), metric('Costs paid', nf(r.total_transaction_costs)), metric('Skipped fills (no valid open)', r.skipped_fills), metric('Exposure (days in market)', r.exposure_pct == null ? 'n/a' : nf(r.exposure_pct, 1) + '%'), metric('Turnover (x capital traded)', r.turnover_x == null ? 'n/a' : nf(r.turnover_x, 2) + 'x'));
   
   let noteTile = null;
+  const sd = r.signal_diagnostics;
   if (r.num_trades === 0) {
-    const sd = r.signal_diagnostics;
-    const diag = sd && sd.zero_trade_reason ? ` (${sd.zero_trade_reason}. Forecast range: [${nf(sd.min_pct, 2)}%, ${nf(sd.max_pct, 2)}%], Buy threshold: +${nf(sd.buy_threshold_pct, 2)}%).` : '';
+    const minP = sd ? (sd.min_pct ?? sd.min_predicted_pct_change) : null;
+    const maxP = sd ? (sd.max_pct ?? sd.max_predicted_pct_change) : null;
+    const diag = sd && sd.zero_trade_reason ? ` (${sd.zero_trade_reason}. Forecast range: [${nfx(minP, 2)}%, ${nfx(maxP, 2)}%], Buy threshold: +${nfx(sd.buy_threshold_pct, 2)}%).` : '';
     noteTile = note('warn', h('b', { text: 'No trades were made. ' }), 'The strategy stayed in cash, so "Strategy minus Buy & Hold" below only reflects how the market moved over this window (a falling market flatters cash). It is not evidence of skill.' + diag);
   }
   else if (r.exposure_pct != null && r.exposure_pct < 50) {
     noteTile = note('', h('b', { text: `Invested only ${nf(r.exposure_pct, 0)}% of the time. ` }), 'A strategy that is often in cash will beat Buy & Hold in a falling market and lag in a rising one without any forecasting skill; compare risk-adjusted metrics and drawdown, not just the return difference.');
+  }
+
+  let diagTile = null;
+  if (sd) {
+    const minP = sd.min_pct ?? sd.min_predicted_pct_change;
+    const maxP = sd.max_pct ?? sd.max_predicted_pct_change;
+    const meanP = sd.mean_pct ?? sd.mean_predicted_pct_change;
+    const stdP = sd.std_pct ?? sd.std_predicted_pct_change;
+    const p = sd.percentiles || {};
+    const sens = sd.threshold_sensitivity || [];
+
+    const distMetrics = h('div', { class: 'grid g4' },
+      metric('Min Predicted Return', pct(minP), dir(minP || 0)[0]),
+      metric('Max Predicted Return', pct(maxP), dir(maxP || 0)[0]),
+      metric('Mean Predicted Return', pct(meanP), dir(meanP || 0)[0]),
+      metric('Signal Volatility (σ)', pct(stdP))
+    );
+
+    const pctRow = p.p50 != null ? h('div', { class: 'grid g5', style: 'margin-top:10px' },
+      metric('P10 (10th %ile)', pct(p.p10)),
+      metric('P25 (25th %ile)', pct(p.p25)),
+      metric('P50 (Median)', pct(p.p50)),
+      metric('P75 (75th %ile)', pct(p.p75)),
+      metric('P90 (90th %ile)', pct(p.p90))
+    ) : '';
+
+    const sensTable = sens.length ? table([
+      { h: 'Candidate Threshold', f: row => `+${nf(row.threshold_pct, 2)}%` },
+      { h: 'Triggered Buys', num: 1, f: row => `${row.buy_count} days` },
+      { h: '% of Out-of-Sample Days', num: 1, f: row => `${nf(row.pct_of_days, 1)}%` },
+      { h: 'Execution Status', f: row => row.threshold_pct === (sd.buy_threshold_pct || 0.50) ? (row.buy_count > 0 ? '✓ Executed' : '0 trades (stays in cash)') : (row.threshold_pct < (sd.buy_threshold_pct || 0.50) ? 'More aggressive threshold' : 'More conservative threshold') }
+    ], sens) : null;
+
+    diagTile = panel('Signal Distribution & Threshold Sensitivity Analysis', [
+      distMetrics,
+      pctRow,
+      sensTable ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'l mu', style: 'margin-bottom:6px', text: 'Threshold Sensitivity Breakdown' }), sensTable) : '',
+      note('warn', h('b', { text: 'Scientific Caution: ' }),
+        'Do NOT artificially lower thresholds merely to generate trades or maximize historical backtest returns. ' +
+        'Selecting a threshold after observing the out-of-sample signal distribution is in-sample parameter snooping (p-hacking). ' +
+        'In liquid efficient markets, daily predicted expected returns are naturally near zero (< 0.25%). ' +
+        'All execution is strictly SIMULATED paper trading; live trading execution is permanently disabled server-side.')
+    ], 'Diagnostics of model predictions versus execution thresholds across the held-out window.', null, 'c12');
   }
 
   const idx = Object.fromEntries(r.equity_curve.map((e, i) => [e.date, i])), mk = r.trades.map(t => ({ i: idx[t.date], y: r.equity_curve[idx[t.date]].portfolio_value, glyph: t.action === 'BUY' ? '▲' : '▼', color: t.action === 'BUY' ? css('--gain') : css('--loss') })).filter(m => m.i != null);
@@ -603,6 +922,7 @@ function renderBacktest(r) {
   return [bento(
     h('div', { class: 'c12' }, metricsTile),
     noteTile ? h('div', { class: 'c12' }, noteTile) : '',
+    diagTile || '',
     panel('Equity curve vs Buy & Hold', eq, r.assumptions, null, 'c8'),
     panel('Drawdown', dd, null, null, 'c4'),
     panel(`Trade ledger (${r.trades.length} fills) — ▲ buy, ▼ sell`, r.trades.length ? table([{ h: 'Date', f: t => t.date }, { h: 'Side', f: t => (t.action === 'BUY' ? '▲ ' : '▼ ') + t.action }, { h: 'Fill price', num: 1, f: t => nf(t.price) }, { h: 'Shares', num: 1, f: t => nf(t.shares, 4) }, { h: 'Cost', num: 1, f: t => nf(t.cost) }, { h: 'P&L', num: 1, cls: t => t.pnl > 0 ? 'up' : t.pnl < 0 ? 'dn' : '', f: t => t.pnl == null ? '' : nf(t.pnl) }], r.trades) : empty('No trades', (r.signal_diagnostics && r.signal_diagnostics.zero_trade_reason ? r.signal_diagnostics.zero_trade_reason + '. ' : '') + 'The model never predicted a move beyond the buy/sell thresholds in this window. Lowering the thresholds will produce trades, but tuning them on this same window makes the result in-sample.'), `Window ${r.window.start} → ${r.window.end} (${r.window.n_days} days)`, null, 'c12'),
@@ -611,9 +931,17 @@ function renderBacktest(r) {
 }
 
 VIEWS.ai = async root => {
-  root.append(h('h1', { text: 'AI Research' }), h('p', { class: 'sub', text: 'AI explains numbers the app computed. It does not forecast, does not vote on the price, and cannot trade. A provider is “verified” only after a real request succeeds.' }));
+  root.append(
+    h('h1', { text: 'AI Research' }),
+    h('p', { class: 'sub', text: 'AI explains numbers the app computed. It does not forecast, does not vote on the price, and cannot trade. A provider is “verified” only after a real request succeeds.' })
+  );
   const st = h('div', {}), out = h('div', {});
+  const engineBanner = note('ok',
+    h('b', { text: 'Deterministic Engine Status: Fully Operational (Offline). ' }),
+    'Quant Workstation’s Linear Regression, LSTM neural networks, conformal prediction intervals, and walk-forward evaluations run entirely locally and deterministically. No external AI API keys are required for forecasting or backtesting. Optional AI providers (Gemini, Claude, OpenAI) provide qualitative research commentary only.'
+  );
   root.append(bento(
+    h('div', { class: 'c12' }, engineBanner),
     panel('Providers', st, 'Keys are read from .env on the server and never sent to this page.', null, 'c12'),
     panel('Commentary on the current forecast', [h('div', { class: 'row' },
       h('button', { class: 'btn pri', id: 'gen', text: 'Generate commentary', disabled: !S.fkey, onclick: () => gen(false) }), h('button', { class: 'btn', text: 'Regenerate (bypass cache)', disabled: !S.fkey, onclick: () => gen(true) }), S.fkey ? '' : h('span', { class: 'mu', text: 'Run a forecast first.' })), out], null, null, 'c12')
@@ -621,7 +949,7 @@ VIEWS.ai = async root => {
   async function status() { try { const { providers } = await api('/ai/status'); st.replaceChildren(table([{ h: 'Provider', f: p => p.label }, { h: 'Model', f: p => p.model || h('span', { class: 'dim', text: `not set (${p.model_env})` }) },
     { h: 'Status', f: p => h('span', { class: 'tag ' + (p.state === 'verified' ? 'ok' : p.state === 'missing_key' || p.state === 'untested' ? '' : 'no'), title: p.verified_ts ? `Verified ${p.verified_ts} via ${p.transport} transport` : '', text: p.state === 'mock_verified' ? 'verified by TEST DOUBLE (not real)' : p.state.replace(/_/g, ' ') }) },
     { h: 'Detail', f: p => h('div', {}, p.last_error ? h('div', { class: 'dn', text: p.last_error }) : '', p.action ? h('div', { class: 'mu', text: p.action }) : '', p.free_tier_note ? h('div', { class: 'dim', text: p.free_tier_note }) : '', p.data_use_note ? h('div', { class: 'dim', text: p.data_use_note }) : '', p.last_success_ts ? h('div', { class: 'dim', text: `Last success ${tsLocal(p.last_success_ts)} (${p.last_latency_ms} ms)` }) : '') },
-    { h: '', f: p => h('button', { class: 'btn sm', text: 'Test connection', disabled: p.state === 'missing_key', title: p.state === 'missing_key' ? `Set ${p.key_env} in .env` : '', onclick: async ev => { ev.target.disabled = true; ev.target.textContent = 'Testing…'; try { const r = await api('/ai/test', { provider: p.id }); st.prepend(note(r.ok ? 'ok' : 'err', `${p.label}: ${r.ok ? 'verified (' + r.latency_ms + ' ms)' : r.kind + ' — ' + r.message}`, r.available_models && r.available_models.length ? h('details', {}, h('summary', { text: `Models this key can use (${r.available_models.length})` }), h('div', { class: 'num', style: 'text-align:left;white-space:normal', text: r.available_models.join(', ') })) : '')); } catch (e) { st.prepend(errBox(e)); } status(); } }) }], providers)); if (!providers.some(p => p.state !== 'missing_key')) st.prepend(note('', 'No AI provider is configured. The app works fully without one. For a free option, create a Gemini key in Google AI Studio and set GOOGLE_API_KEY, then press Test connection.')); } catch (e) { st.replaceChildren(errBox(e)); } }
+    { h: '', f: p => h('button', { class: 'btn sm', text: 'Test connection', disabled: p.state === 'missing_key', title: p.state === 'missing_key' ? `Set ${p.key_env} in .env` : '', onclick: async ev => { ev.target.disabled = true; ev.target.textContent = 'Testing…'; try { const r = await api('/ai/test', { provider: p.id }); st.prepend(note(r.ok ? 'ok' : 'err', `${p.label}: ${r.ok ? 'verified (' + r.latency_ms + ' ms)' : r.kind + ' — ' + r.message}`, r.available_models && r.available_models.length ? h('details', {}, h('summary', { text: `Models this key can use (${r.available_models.length})` }), h('div', { class: 'num', style: 'text-align:left;white-space:normal', text: r.available_models.join(', ') })) : '')); } catch (e) { st.prepend(errBox(e)); } status(); } }) }], providers)); if (!providers.some(p => p.state !== 'missing_key')) st.prepend(note('', 'No external AI provider key is configured in .env. All deterministic forecasting, evaluation, and backtesting features remain 100% operational. To enable optional Gemini market commentary, set GOOGLE_API_KEY in .env and click "Test connection".')); } catch (e) { st.replaceChildren(errBox(e)); } }
   status();
   async function gen(force) {
     out.replaceChildren(loading('Asking configured providers (bounded by a global time budget)…'));
@@ -720,12 +1048,44 @@ VIEWS.settings = async root => {
   } catch (e) { body.append(errBox(e)); }
 };
 
+/* ---------------------------------------------------------------- ticker tape (Bloomberg-style top bar) */
+const TAPE_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'GOOG', 'AMZN', 'TSLA', 'META', 'NSE:TCS', 'NSE:RELIANCE'];
+function buildTickerTape(quotes) {
+  const scroll = $('#ticker-scroll'); if (!scroll) return;
+  const items = quotes.map(q => {
+    const chg = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null;
+    const [cls] = dir(chg || 0);
+    return h('div', { class: 'tick-item', title: `${q.exchange || ''}:${q.symbol}  ${provenance(q)}`, onclick: () => setSymbol(q.symbol) },
+      h('span', { class: 'tick-sym', text: q.symbol }),
+      h('span', { class: 'tick-px', text: q.price != null ? nf(q.price) : '—' }),
+      chg != null ? h('span', { class: `tick-chg ${cls}`, text: (chg > 0 ? '▲' : '▼') + ' ' + nf(Math.abs(chg), 2) + '%' }) : ''
+    );
+  });
+  // Double for seamless loop
+  scroll.replaceChildren(...items, ...items.map(el => el.cloneNode(true)));
+}
+async function loadTape() {
+  try {
+    const syms = [...new Set([...TAPE_SYMBOLS, ...(S.symbol ? [S.symbol] : [])])].slice(0, 10);
+    const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(syms.join(',')));
+    buildTickerTape(quotes.filter(q => q.price != null));
+  } catch { /* non-critical, tape stays static */ }
+}
+function updateRailFooter(q) {
+  const mode = document.getElementById('rft-mode');
+  const safe = document.getElementById('rft-safe');
+  const sess = document.getElementById('rft-session');
+  if (mode) mode.textContent = 'Paper';
+  if (safe) safe.textContent = 'Live Trading OFF';
+  if (sess) sess.textContent = (q && q.session) ? q.session : (S.symbol || '—');
+}
+
 /* ---------------------------------------------------------------- router */
 const cur = () => (location.hash.replace(/^#\//, '') || 'overview').split('?')[0];
 function render() {
   const name = VIEWS[cur()] ? cur() : 'overview';
   document.querySelectorAll('.rail nav a').forEach(a => a.getAttribute('href') === '#/' + name ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  view.replaceChildren(); document.title = `${name[0].toUpperCase()}${name.slice(1)} · Quant Workstation`;
+  view.replaceChildren(); document.title = `${name[0].toUpperCase()}${name.slice(1)} · Quant Workstation · Bloomberg Edition`;
   VIEWS[name](view).catch(e => view.append(errBox(e)));
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); view.focus({ preventScroll: true }); });
@@ -743,8 +1103,22 @@ if (themeSel) {
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (getTheme() === 'auto') applyTheme('auto');
 });
+applyTheme(getTheme());
+window.addEventListener('ws-theme-changed', () => {
+  render();
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
 $('#sym').value = S.symbol; renderStrip(); updateTopPills(); if (S.symbol) loadQuote(); render();
+// Load ticker tape on startup (non-blocking)
+(async () => {
+  try {
+    const meta = await api('/meta');
+    if (meta && meta.csrf_token) setCsrfToken(meta.csrf_token);
+  } catch(e) {}
+  loadTape();
+})();
+// Refresh tape every 2 minutes
+setInterval(() => { loadTape(); }, 120000);
 (async () => {   // restore this tab's last forecast after a reload; the server cache may have expired -> silently start fresh
   try { const saved = JSON.parse(sessionStorage.getItem('ws.fkey') || 'null');
     if (saved && saved.symbol === S.symbol && saved.key) { S.forecast = await api(`/forecast/result?key=${encodeURIComponent(saved.key)}`); S.fkey = saved.key; if (cur() !== 'overview') render(); } } catch { try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } }

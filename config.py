@@ -322,6 +322,18 @@ NEWS_TIMEOUT_SECONDS = _env_float("NEWS_TIMEOUT_SECONDS", 8)
 # Web app: rate limit for expensive JSON endpoints (requests per minute per client IP).
 WEBAPP_EXPENSIVE_RPM = int(_env_float("WEBAPP_EXPENSIVE_RPM", 12))
 
+# Web app authentication and security (Phase P0)
+WEBAPP_AUTH_ENABLED = os.getenv("WEBAPP_AUTH_ENABLED", "false").lower() in ("true", "1", "yes")
+WEBAPP_ADMIN_USERNAME = os.getenv("WEBAPP_ADMIN_USERNAME", "admin")
+WEBAPP_ADMIN_PASSWORD_HASH = os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", "")
+WEBAPP_ADMIN_PASSWORD = os.getenv("WEBAPP_ADMIN_PASSWORD", "")
+WEBAPP_COOKIE_SECURE = os.getenv("WEBAPP_COOKIE_SECURE", "false").lower() in ("true", "1", "yes")
+WEBAPP_SESSION_LIFETIME_SECONDS = int(_env_float("WEBAPP_SESSION_LIFETIME_SECONDS", 43200))
+WEBAPP_API_KEY = os.getenv("WEBAPP_API_KEY", "")
+
+# AI spending controls (Phase P0: resource exhaustion protection)
+AI_MONTHLY_BUDGET_USD = _env_float("AI_MONTHLY_BUDGET_USD", 50.0)
+
 # V18: background jobs. The classic UI forms send async=1 and ALWAYS get an immediate 202 + job id. A client that does not
 # send async (scripts, older integrations that expect the synchronous contract) waits at most
 # LEGACY_PREDICT_WAIT_SECONDS for the job, then also gets 202. A running job is reported "timeout" after JOB_TIMEOUT_SECONDS.

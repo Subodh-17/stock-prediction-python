@@ -84,6 +84,9 @@ def configured_secrets() -> list:
         # Web app
         config.WEBAPP_LIVE_TRADING_TOKEN,
         getattr(config, "WEBAPP_SECRET_KEY", "") or "",
+        getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or "",
+        getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or "",
+        getattr(config, "WEBAPP_API_KEY", "") or "",
     )
     return [s for s in candidates if s and len(str(s)) >= MIN_REDACTABLE_LENGTH]
 

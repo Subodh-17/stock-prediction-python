@@ -372,7 +372,7 @@ def load_checkpoint(name: str, *, ticker: str, lookback: int = None, target_mode
     try:
         # safe_mode=True is Keras's default; it is stated explicitly so a library change can never silently re-enable
         # deserialising arbitrary Python (e.g. a Lambda layer) from a model file. A checkpoint containing one is refused.
-        keras_model = tf.keras.models.load_model(model_path, safe_mode=True)
+        keras_model = tf.keras.models.load_model(model_path, safe_mode=True, compile=False)
     except Exception as e:  # noqa: BLE001 - any failure to deserialize means the artifact is unusable
         raise CheckpointMismatchError(f"Checkpoint '{name}': model file could not be loaded "
                                        f"({type(e).__name__}); it will NOT be used.") from e

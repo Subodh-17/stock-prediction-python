@@ -108,7 +108,27 @@ def main():
             except ValueError as e:
                 print(f"      Skipped {model_name} backtest: {e}")
 
-    print("\n[6/6] Saving charts and report...")
+    print("\n[6/7] Evaluating out-of-sample performance vs baselines (held-out window)...")
+    evaluation_result = None
+    try:
+        import evaluation as eval_mod
+        evaluation_result = eval_mod.build_evaluation(result)
+        evaluation_result.pop("_frame", None)
+        if evaluation_result.get("status") == "ok":
+            p = evaluation_result.get("period", {})
+            n_obs = evaluation_result.get("n_obs", 0)
+            print(f"      Out-of-sample window: {p.get('start')} to {p.get('end')} ({n_obs} bars, horizon=1 day)")
+            for m in evaluation_result.get("models", []):
+                imp = m.get("rmse_improvement_vs_naive_pct")
+                imp_str = f" (vs naive: {imp:+.1f}%)" if imp is not None else " [baseline]"
+                print(f"      {m['model']:20s} -> RMSE: {m['rmse']:.3f}  MAE: {m['mae']:.3f}{imp_str}")
+            print(f"      Statistical verdict: {evaluation_result.get('conclusion', 'N/A')}")
+        else:
+            print(f"      Evaluation status: {evaluation_result.get('conclusion') or evaluation_result.get('message', 'Insufficient evaluation data')}")
+    except Exception as e:
+        print(f"      Model evaluation skipped: {e}")
+
+    print("\n[7/7] Saving charts and report...")
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     chart1 = visualize.plot_model_comparison(
         result["lr_dates_test"], result["y_test"], result["lr_eval"]["predictions"],
@@ -119,6 +139,7 @@ def main():
 
     report = {
         "ticker": args.ticker,
+        "forecast_horizon": {"days": 1, "description": "next-trading-day close"},
         "generated_at": datetime.now().isoformat(),
         "current_price": result["current_price"],
         "data_quality": result["data_quality"],
@@ -136,6 +157,8 @@ def main():
         "llm_panel": result["llm_panel_summary"],
         "final_ensemble": result["final_ensemble"],
         "confidence": result["confidence"],
+        "evaluation": evaluation_result,
+        "evaluation_verdict": evaluation_result.get("conclusion") if evaluation_result else None,
         "walk_forward_validation": {
             "linear_regression": result["walk_forward_lr"],
             "lstm": result["walk_forward_lstm"],

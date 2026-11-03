@@ -15,6 +15,12 @@ never win the race inside this project. Code that imports TensorFlow itself befo
 
 
 def preload() -> bool:
+    import warnings
+    warnings.filterwarnings(
+        "ignore",
+        category=DeprecationWarning,
+        message=r".*__array__ implementation doesn't accept a copy keyword.*",
+    )
     try:
         import yfinance as yf
         yf.Ticker("SPY")        # constructing a Ticker initialises yfinance's shared curl_cffi session (no network call)

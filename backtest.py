@@ -434,6 +434,19 @@ def run_backtest(dates, actual_prices, predicted_prices,
     mean_pct = float(np.mean(pct_arr))
     std_pct = float(np.std(pct_arr)) if len(pct_arr) > 1 else 0.0
 
+    p10 = float(np.percentile(pct_arr, 10))
+    p25 = float(np.percentile(pct_arr, 25))
+    p50 = float(np.percentile(pct_arr, 50))
+    p75 = float(np.percentile(pct_arr, 75))
+    p90 = float(np.percentile(pct_arr, 90))
+
+    candidate_thresholds = [0.05, 0.10, 0.20, 0.30, 0.50, 1.00]
+    sensitivity = [
+        {"threshold_pct": th, "buy_count": int(np.sum(pct_arr >= th)),
+         "pct_of_days": round(float(np.mean(pct_arr >= th) * 100), 1)}
+        for th in candidate_thresholds
+    ]
+
     zero_trade_reason = None
     if len(trades) == 0:
         if buy_signals == 0:
@@ -450,10 +463,18 @@ def run_backtest(dates, actual_prices, predicted_prices,
             zero_trade_reason = "No trades were filled during the test window."
 
     signal_diagnostics = {
+        "min_pct": min_pct,
+        "max_pct": max_pct,
+        "mean_pct": mean_pct,
+        "std_pct": std_pct,
         "min_predicted_pct_change": min_pct,
         "max_predicted_pct_change": max_pct,
         "mean_predicted_pct_change": mean_pct,
         "std_predicted_pct_change": std_pct,
+        "percentiles": {
+            "p10": p10, "p25": p25, "p50": p50, "p75": p75, "p90": p90
+        },
+        "threshold_sensitivity": sensitivity,
         "buy_signals": buy_signals,
         "sell_signals": sell_signals,
         "hold_signals": hold_signals,

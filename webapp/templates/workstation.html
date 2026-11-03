@@ -4,17 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<title>Quant Workstation</title>
+<meta name="description" content="Quantitative finance workstation — real-time quotes, LSTM forecasts, model evaluation, and paper trading.">
+<title>Quant Workstation · Bloomberg Edition</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='ws.css') }}">
 <script>
 (function(){
   try {
     var s = localStorage.getItem('ws.theme');
-    var t = s ? JSON.parse(s) : 'dark';
+    var t = 'dark';
+    if (s) {
+      try { t = JSON.parse(s); } catch (e) { t = s; }
+    }
     if (t === 'auto') {
       t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
     }
-    document.documentElement.setAttribute('data-theme', t);
+    document.documentElement.setAttribute('data-theme', t || 'dark');
   } catch(e) {}
 })();
 </script>
@@ -22,73 +26,161 @@
 <body>
 <a class="skip" href="#view">Skip to content</a>
 <div class="shell">
+  <!-- =============== SIDEBAR RAIL =============== -->
   <aside class="rail">
     <div class="brand">
-      <div class="brand-tag"><span class="term-tag">QUANT TERMINAL</span><span class="status-dot" title="Operational"></span></div>
-      <b>Quant Workstation</b>
-      <span>Institutional Research &amp; Paper Trading</span>
+      <div class="brand-logo">
+        <div class="brand-icon" aria-hidden="true">QW</div>
+        <div class="brand-name">
+          <b>Quant Workstation</b>
+          <span>Institutional Research Terminal</span>
+        </div>
+      </div>
+      <div class="brand-status">
+        <span class="brand-tag">QUANT TERMINAL</span>
+        <span class="status-dot" title="Operational"></span>
+      </div>
     </div>
-    <nav aria-label="Sections">
-      <a href="#/overview"><span class="nav-ic">◈</span> Market Overview</a>
-      <a href="#/research"><span class="nav-ic">⌕</span> Instrument Research</a>
+
+    <nav aria-label="Main sections">
+      <div class="grp">MARKET DATA</div>
+      <a href="#/overview"><span class="nav-ic" aria-hidden="true">◈</span> Market Overview</a>
+      <a href="#/research"><span class="nav-ic" aria-hidden="true">⌕</span> Instrument Research</a>
+
       <div class="grp">QUANT MODELS</div>
-      <a href="#/forecast"><span class="nav-ic">⚡</span> Forecast Lab</a>
-      <a href="#/evaluation"><span class="nav-ic">☷</span> Model Evaluation</a>
-      <a href="#/backtest"><span class="nav-ic">⇄</span> Strategy Backtesting</a>
-      <a href="#/ai"><span class="nav-ic">✦</span> AI Research</a>
+      <a href="#/forecast"><span class="nav-ic" aria-hidden="true">⚡</span> Forecast Lab</a>
+      <a href="#/evaluation"><span class="nav-ic" aria-hidden="true">☷</span> Model Evaluation</a>
+      <a href="#/backtest"><span class="nav-ic" aria-hidden="true">⇄</span> Strategy Backtesting</a>
+      <a href="#/ai"><span class="nav-ic" aria-hidden="true">✦</span> AI Research</a>
+
       <div class="grp">EXECUTION &amp; RISK</div>
-      <a href="#/portfolio"><span class="nav-ic">⊞</span> Portfolio &amp; Paper</a>
-      <a href="#/risk"><span class="nav-ic">⚠</span> Risk &amp; Exposure</a>
+      <a href="#/portfolio"><span class="nav-ic" aria-hidden="true">⊞</span> Portfolio &amp; Paper</a>
+      <a href="#/risk"><span class="nav-ic" aria-hidden="true">⚠</span> Risk &amp; Exposure</a>
+
       <div class="grp">INFRASTRUCTURE</div>
-      <a href="#/health"><span class="nav-ic">♥</span> Data &amp; Model Health</a>
-      <a href="#/settings"><span class="nav-ic">⚙</span> Settings</a>
+      <a href="#/health"><span class="nav-ic" aria-hidden="true">♥</span> Data &amp; Model Health</a>
+      <a href="#/settings"><span class="nav-ic" aria-hidden="true">⚙</span> Settings</a>
     </nav>
+
+    <div class="rail-footer">
+      <dl class="kv">
+        <dt>Mode</dt><dd id="rft-mode">Paper</dd>
+        <dt>Safety</dt><dd id="rft-safe">Live Trading OFF</dd>
+        <dt>Session</dt><dd id="rft-session">—</dd>
+      </dl>
+      {% if session.get('user') %}
+      <div style="margin-top: 8px; font-size: 0.75rem; color: var(--text-dim, #8b949e); border-top: 1px solid var(--border-color, #232733); padding-top: 6px;">
+        User: <b style="color: var(--text-bright, #f0f3f6);">{{ session.get('user') }}</b> &middot; <a href="{{ url_for('logout') }}" style="color: #ff7875; text-decoration: none;">Logout</a>
+      </div>
+      {% endif %}
+    </div>
   </aside>
+
+  <!-- =============== MAIN CONTENT AREA =============== -->
   <div class="main-wrap">
+    <!-- Ticker tape (JS-populated) -->
+    <div class="ticker-tape" id="ticker-tape" aria-label="Market ticker" aria-hidden="true">
+      <span class="ticker-tape-label">MARKETS</span>
+      <div class="ticker-scroll" id="ticker-scroll"><!-- populated by JS --></div>
+    </div>
+
+    <!-- Top command bar -->
     <header class="top">
       <form id="symform" role="search" aria-label="Select instrument">
-        <label for="sym" class="mu" style="align-self:center">Instrument</label>
-        <input class="inp" id="sym" name="symbol" placeholder="AAPL · NSE:RELIANCE · VOD.L" autocomplete="off" spellcheck="false" maxlength="24">
+        <label for="sym" class="mu">Symbol</label>
+        <input class="inp" id="sym" name="symbol"
+               placeholder="AAPL · NSE:RELIANCE · VOD.L"
+               autocomplete="off" spellcheck="false" maxlength="24"
+               aria-label="Enter stock symbol">
         <button class="btn pri" type="submit">Load</button>
       </form>
+
       <div class="pills" id="top-pills" aria-label="Quick symbols">
         <button type="button" class="pill" data-sym="AAPL">AAPL</button>
         <button type="button" class="pill" data-sym="MSFT">MSFT</button>
         <button type="button" class="pill" data-sym="NSE:TCS">NSE:TCS</button>
         <button type="button" class="pill" data-sym="NVDA">NVDA</button>
       </div>
-      <div class="quote" id="quote" aria-live="polite"></div>
+
+      <div class="quote" id="quote" aria-live="polite" aria-atomic="true"></div>
+
       <div class="top-right">
         <div class="row" style="align-items:center">
           <label for="refresh" class="mu">Auto-refresh</label>
-          <select class="sel sm" id="refresh"><option value="0">Off</option><option value="15">15 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select>
-          <button class="btn sm" id="refresh-now" type="button">Refresh quote</button>
+          <select class="sel sm" id="refresh" aria-label="Auto-refresh interval">
+            <option value="0">Off</option>
+            <option value="15">15 s</option>
+            <option value="30">30 s</option>
+            <option value="60">1 min</option>
+            <option value="300">5 min</option>
+          </select>
+          <button class="btn sm" id="refresh-now" type="button" aria-label="Refresh quote now">↺ Refresh</button>
         </div>
-        <div class="row" style="align-items:center" role="group" aria-label="Theme preference">
+        <div class="row" style="align-items:center" role="group" aria-label="Theme">
           <label for="theme-sel" class="mu">Theme</label>
-          <select class="sel sm" id="theme-sel" aria-label="Select theme"><option value="dark">Dark</option><option value="light">Light</option><option value="auto">Auto</option></select>
+          <select class="sel sm" id="theme-sel" aria-label="Color theme">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="auto">Auto</option>
+          </select>
         </div>
       </div>
-      <div class="top-meta"><span id="prov" class="dim"></span><span id="age" class="dim"></span></div>
+
+      <div class="top-meta">
+        <span id="prov" class="dim"></span>
+        <span id="age"  class="dim"></span>
+        <span class="status-strip" id="sys-strip" aria-live="polite">
+          <span class="dot ok-label"></span>
+          <span class="ok-label">SYSTEM OPERATIONAL</span>
+          <span class="dot" style="background:var(--line2)"></span>
+          <span>PAPER TRADING ONLY</span>
+        </span>
+      </div>
     </header>
-    <main id="view" tabindex="-1"><noscript>This workstation needs JavaScript. The classic server-rendered form is still available below.</noscript></main>
+
+    <!-- Primary view (JS-rendered SPA) -->
+    <main id="view" tabindex="-1">
+      <noscript>
+        This workstation requires JavaScript. The classic server-rendered
+        form is available below.
+      </noscript>
+    </main>
   </div>
 </div>
-{# Classic server-rendered flow (full report, exports, gated trade flow). Cloned into the Forecast Lab. #}
+
+{# Classic server-rendered flow — cloned into Forecast Lab by JS #}
 <template id="classic-form">
-  <form method="post" action="{{ url_for('predict') }}" class="row" style="margin-top:8px">
+  <form method="post" action="{{ url_for('predict') }}" class="row" style="margin-top:10px">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="async" value="1">
-    <div class="fld"><label for="c-ticker">Ticker</label><input class="inp" id="c-ticker" name="ticker" value="{{ defaults.ticker if defaults is defined else '' }}" required></div>
-    <div class="fld"><label for="c-period">Period</label><select class="sel" id="c-period" name="period"><option>1y</option><option selected>2y</option><option>5y</option></select></div>
-    <div class="fld"><label for="c-epochs">Epochs</label><input class="inp" id="c-epochs" name="epochs" type="number" min="1" max="100" value="15" style="width:90px"></div>
-    <button class="btn" type="submit">Run Prediction (classic report)</button>
+    <div class="fld">
+      <label for="c-ticker">Ticker</label>
+      <input class="inp" id="c-ticker" name="ticker"
+             value="{{ defaults.ticker if defaults is defined else '' }}" required>
+    </div>
+    <div class="fld">
+      <label for="c-period">Period</label>
+      <select class="sel" id="c-period" name="period">
+        <option>1y</option><option selected>2y</option><option>5y</option>
+      </select>
+    </div>
+    <div class="fld">
+      <label for="c-epochs">Epochs</label>
+      <input class="inp" id="c-epochs" name="epochs"
+             type="number" min="1" max="100" value="15" style="width:90px">
+    </div>
+    <button class="btn pri" type="submit">⚡ Run Forecast</button>
   </form>
 </template>
+
 <noscript>
-  <form method="post" action="{{ url_for('predict') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <label>Ticker <input name="ticker" required></label> <button type="submit">Run Prediction</button></form>
+  <form method="post" action="{{ url_for('predict') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Ticker <input name="ticker" required></label>
+    <button type="submit">Run Prediction</button>
+  </form>
 </noscript>
+
 <script src="{{ url_for('static', filename='ws.js') }}"></script>
 </body>
 </html>

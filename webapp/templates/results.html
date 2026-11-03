@@ -97,6 +97,60 @@
     guarantee about future predictions.
 </p>
 
+{% if r.evaluation %}
+<h2>Model Evaluation vs. Persistence &amp; Drift Baselines <span class="hint">(held-out window: {{ r.evaluation.period.start }} to {{ r.evaluation.period.end }}, {{ r.evaluation.n_obs }} trading days)</span></h2>
+<p class="hint">
+    Rigorous out-of-sample evaluation on identical target dates. Benchmarked against a <strong>naive</strong> persistence
+    forecast (tomorrow's close = today's close) and a historical <strong>drift</strong> baseline.
+    Forecast horizon: <strong>1 trading day ahead</strong> (next completed session). Sample count: <strong>N = {{ r.evaluation.n_obs }}</strong> observations.
+</p>
+<table>
+    <tr>
+        <th>Model / Baseline</th>
+        <th>Price RMSE ($)</th>
+        <th>Price MAE ($)</th>
+        <th>Return RMSE (%)</th>
+        <th>Return MAE (%)</th>
+        <th>Dir. Acc. (%)</th>
+        <th>vs. Naive RMSE Improvement (%)</th>
+    </tr>
+    {% for m in r.evaluation.models %}
+    <tr>
+        <td><strong>{{ m.model }}</strong></td>
+        <td>{{ "%.3f"|format(m.rmse) if m.rmse is not none else "n/a" }}</td>
+        <td>{{ "%.3f"|format(m.mae) if m.mae is not none else "n/a" }}</td>
+        <td>{{ "%.4f"|format(m.return_rmse) if m.return_rmse is not none else "n/a" }}</td>
+        <td>{{ "%.4f"|format(m.return_mae) if m.return_mae is not none else "n/a" }}</td>
+        <td>{{ "%.1f%%"|format(m.directional_accuracy_pct) if m.directional_accuracy_pct is not none else (m.unavailable.directional_accuracy_pct or "n/a") }}</td>
+        <td>
+            {%- if m.model == "naive" -%}
+                <span class="badge-neutral">Baseline (0.0%)</span>
+            {%- elif m.rmse_improvement_vs_naive_pct is not none -%}
+                {%- if m.rmse_improvement_vs_naive_pct > 0 -%}
+                    <span class="badge-pos">&#9650; {{ "%+.2f%%"|format(m.rmse_improvement_vs_naive_pct) }}</span>
+                {%- elif m.rmse_improvement_vs_naive_pct < 0 -%}
+                    <span class="badge-neg">&#9660; {{ "%+.2f%%"|format(m.rmse_improvement_vs_naive_pct) }} (Underperforms Naive)</span>
+                {%- else -%}
+                    <span class="badge-neutral">0.00% (Ties Naive)</span>
+                {%- endif -%}
+                {%- if m.rmse_improvement_ci95 -%}
+                    <br><span class="hint">[95% CI: {{ "%+.1f%%"|format(m.rmse_improvement_ci95[0]) }}, {{ "%+.1f%%"|format(m.rmse_improvement_ci95[1]) }}]</span>
+                {%- endif -%}
+            {%- else -%}
+                {{ m.unavailable.rmse_improvement_vs_naive_pct or "n/a" }}
+            {%- endif -%}
+        </td>
+    </tr>
+    {% endfor %}
+</table>
+<div class="callout {{ 'warn' if not r.evaluation.beats_naive else 'info' }}">
+    <strong>Statistical Verdict:</strong> {{ r.evaluation.conclusion }}
+    {% if not r.evaluation.beats_naive %}
+    <br><span class="hint">Neither the individual models nor the ensemble achieved a statistically significant improvement over naive persistence at 99% bootstrap confidence on this held-out period. Statistical uncertainty is not guaranteed future accuracy or profitability.</span>
+    {% endif %}
+</div>
+{% endif %}
+
 {% if r.walk_forward_lr or r.walk_forward_lstm %}
 <h2>Walk-Forward Validation</h2>
 <p class="hint">

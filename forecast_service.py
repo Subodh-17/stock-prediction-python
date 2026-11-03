@@ -288,6 +288,7 @@ def _run_pipeline_and_evaluate(job, raw_symbol, inst, period, epochs, svc, walk_
                      "run_metadata": meta},
         "data_quality": result["data_quality"], "data_provider": hist["provider"],
         "evaluation_summary": ev["conclusion"], "timings_ms": dict(job["timings"]),
+        "calibrated_ensemble": result.get("calibrated_ensemble"),
         "disclaimer": "Statistical estimate from historical prices. Not advice; no claim of profitability or accuracy.",
         "evaluation": ev,
     }

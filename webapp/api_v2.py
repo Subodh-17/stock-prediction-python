@@ -9,6 +9,8 @@ Security model
   * No route here can place a LIVE order. Paper orders only, priced from a freshly retrieved quote.
   * Provider/upstream error text is always passed through security.redact and truncated.
 """
+import json
+import os
 import secrets
 import threading
 import time
@@ -20,6 +22,7 @@ from flask import Blueprint, jsonify, request, session
 
 import config
 import security
+import data_loader
 import market_data
 import indicators
 import forecast_service
@@ -60,20 +63,65 @@ def csrf_token():
 def state_changing(fn):
     @wraps(fn)
     def wrapper(*a, **kw):
-        sent, expected = request.headers.get("X-CSRF-Token", ""), session.get("csrf_token")
+        from webapp import app as webapp_app
+        if webapp_app._has_valid_api_key():
+            return fn(*a, **kw)
+        sent = request.headers.get("X-CSRF-Token", "") or request.headers.get("X-CSRFToken", "")
+        if not sent:
+            body = request.get_json(silent=True)
+            if isinstance(body, dict):
+                sent = body.get("csrf_token", "")
+            if not sent and request.form:
+                sent = request.form.get("csrf_token", "")
+        expected = session.get("csrf_token")
         if not expected or not sent or not secrets.compare_digest(sent, expected):
             return _err("csrf", "Missing or invalid CSRF token. Reload the page.", 403)
         origin = request.headers.get("Origin")
-        if origin and origin.split("://", 1)[-1] != request.host:
+        if origin and not webapp_app.is_origin_allowed(origin, request.host):
             return _err("csrf", "Cross-origin request refused.", 403)
         return fn(*a, **kw)
     return wrapper
 
 
+_last_limiter_prune = 0.0
+
+
+def prune_rate_limits(now: float = None) -> int:
+    """
+    Remove expired timestamps from all tracking deques, and delete dictionary keys
+    whose deques become empty. Preserves active request history.
+    Returns the number of empty entries pruned from _hits.
+    """
+    now = now if now is not None else time.monotonic()
+    with _hits_lock:
+        to_delete = []
+        for k, deque_obj in list(_hits.items()):
+            while deque_obj and now - deque_obj[0] > 60:
+                deque_obj.popleft()
+            if not deque_obj:
+                to_delete.append(k)
+        for k in to_delete:
+            _hits.pop(k, None)
+        return len(to_delete)
+
+
 def check_rate(bucket: str):
     """Sliding 60 s window per (client IP, bucket). Returns a 429 response, or None if allowed."""
+    global _last_limiter_prune
     ip, now = request.remote_addr or "?", time.monotonic()
     with _hits_lock:
+        # Opportunistic eviction: prune empty keys if table grows (>100) or 30s elapsed
+        if now - _last_limiter_prune > 30.0 or len(_hits) > 100:
+            _last_limiter_prune = now
+            to_delete = []
+            for k, deque_obj in list(_hits.items()):
+                while deque_obj and now - deque_obj[0] > 60:
+                    deque_obj.popleft()
+                if not deque_obj and k != (ip, bucket):
+                    to_delete.append(k)
+            for k in to_delete:
+                _hits.pop(k, None)
+
         q = _hits[(ip, bucket)]
         while q and now - q[0] > 60:
             q.popleft()
@@ -250,6 +298,244 @@ def backtest():
         return _err("not_found", str(e), 404)
 
 
+# ---------------------------------------------------------------- calibrated ensemble (Phase P1.7)
+@bp.post("/forecast/calibrated")
+@state_changing
+@rate_limited
+def forecast_calibrated():
+    body = request.get_json(silent=True) or {}
+    raw = (body.get("symbol") or "").strip()
+    if not raw:
+        return _err("invalid_symbol", "Missing 'symbol' field.", 400)
+    try:
+        inst = market_data.resolve_instrument(raw)
+    except (market_data.InvalidSymbol, ValueError) as e:
+        return _err("invalid_symbol", str(e), 400)
+
+    period = body.get("period", "2y")
+    try:
+        conviction_threshold = float(body.get("conviction_threshold", 0.40))
+    except (TypeError, ValueError):
+        return _err("invalid_parameter", "conviction_threshold must be a valid float.", 400)
+    if not (0.0 <= conviction_threshold <= 1.0):
+        return _err("invalid_parameter", "conviction_threshold must be in [0, 1].", 400)
+
+    target_type = body.get("target_type", "open_to_open")
+    if target_type not in ("open_to_open", "open_to_close", "next_close_to_close", "close_to_close"):
+        return _err("invalid_parameter", f"Invalid target_type: {target_type}", 400)
+
+    try:
+        svc = market_data.get_service()
+        hist = svc.get_history(inst.yahoo_symbol, period)
+        import pandas as pd
+        df = pd.DataFrame(hist["bars"]).rename(
+            columns={"t": "Date", "o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
+        )
+        df["Date"] = pd.to_datetime(df["Date"])
+        df = df.set_index("Date")
+        q = svc.get_quote(inst.yahoo_symbol)
+        from market_session import drop_partial_bar
+        df, dropped = drop_partial_bar(df, inst, q.session)
+
+        from models.calibrated_pipeline import run_calibrated_ensemble_pipeline
+        res = run_calibrated_ensemble_pipeline(
+            df=df,
+            ticker=inst.yahoo_symbol,
+            target_type=target_type,
+            conviction_threshold=conviction_threshold,
+        )
+        payload = res["forecast"]
+        payload["dropped_partial_bar"] = dropped
+        payload["instrument"] = inst.to_dict()
+        return jsonify(payload), 200
+    except market_data.ProviderError as e:
+        return _err("data_unavailable", str(e), 502)
+    except market_data.RateLimited as e:
+        return _err("rate_limited", str(e), 429)
+    except Exception as e:
+        _log.error("calibrated forecast failed: %s", security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
+        return _err("forecast_error", str(e), 400)
+
+
+@bp.post("/backtest/calibrated")
+@state_changing
+@rate_limited
+def backtest_calibrated():
+    body = request.get_json(silent=True) or {}
+    raw = (body.get("symbol") or "").strip()
+    if not raw:
+        return _err("invalid_symbol", "Missing 'symbol' field.", 400)
+    try:
+        inst = market_data.resolve_instrument(raw)
+    except (market_data.InvalidSymbol, ValueError) as e:
+        return _err("invalid_symbol", str(e), 400)
+
+    period = body.get("period", "2y")
+    try:
+        conviction_threshold = float(body.get("conviction_threshold", 0.40))
+        initial_capital = float(body.get("initial_capital", 100000.0))
+        cost_bps = float(body.get("cost_bps", 5.0))
+    except (TypeError, ValueError):
+        return _err("invalid_parameter", "Numerical parameters (conviction_threshold, initial_capital, cost_bps) must be valid floats.", 400)
+
+    target_type = body.get("target_type", "open_to_open")
+    if target_type not in ("open_to_open", "open_to_close", "next_close_to_close", "close_to_close"):
+        return _err("invalid_parameter", f"Invalid target_type: {target_type}", 400)
+
+    try:
+        svc = market_data.get_service()
+        hist = svc.get_history(inst.yahoo_symbol, period)
+        import pandas as pd
+        df = pd.DataFrame(hist["bars"]).rename(
+            columns={"t": "Date", "o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
+        )
+        df["Date"] = pd.to_datetime(df["Date"])
+        df = df.set_index("Date")
+        q = svc.get_quote(inst.yahoo_symbol)
+        from market_session import drop_partial_bar
+        df, dropped = drop_partial_bar(df, inst, q.session)
+
+        from models.calibrated_pipeline import CalibratedEnsemblePipeline
+        from models.backtesting import RealisticBacktestEngine, CostModel
+
+        pipeline = CalibratedEnsemblePipeline(
+            target_type=target_type,
+            conviction_threshold=conviction_threshold,
+        )
+        pipeline.fit(df, ticker=inst.yahoo_symbol)
+
+        cost_model = CostModel(commission_bps=cost_bps, slippage_bps=2.0)
+        engine = RealisticBacktestEngine(
+            initial_capital=initial_capital,
+            cost_model=cost_model,
+            execution_mode="next_open",
+            target_type=target_type,
+        )
+        dataset = data_loader.prepare_log_return_regression_data(
+            df, as_dataset=True, target_type=target_type, purge_gap=1
+        )
+        sig = pipeline.gated_.predict(dataset.X_test)
+        opens_test = dataset.base_prices_test
+        closes_test = df.loc[dataset.target_dates_test, "Close"].to_numpy(dtype=float)
+        dates_test = dataset.entry_dates_test
+
+        result = engine.run(
+            signals=sig,
+            open_prices=opens_test,
+            close_prices=closes_test,
+            dates=dates_test,
+            strategy_name=f"GatedConvictionEnsemble (c={conviction_threshold:.2f})",
+        )
+        metrics = result.metrics.to_dict()
+        eq_list = []
+        if isinstance(result.equity_curve, pd.DataFrame) and "Equity" in result.equity_curve.columns:
+            eq_list = [{"date": str(idx)[:10], "equity": float(row["Equity"])} for idx, row in result.equity_curve.iterrows()]
+
+        out = {
+            "strategy_name": result.strategy_name,
+            "target_type": target_type,
+            "execution_mode": "next_open",
+            "initial_capital": initial_capital,
+            "final_equity": metrics.get("final_equity", initial_capital),
+            "net_return_pct": metrics.get("net_return_pct", 0.0),
+            "gross_return_pct": metrics.get("gross_return_pct", 0.0),
+            "total_friction_cost": metrics.get("total_transaction_costs", 0.0),
+            "sharpe_ratio": metrics.get("sharpe_ratio"),
+            "max_drawdown_pct": metrics.get("max_drawdown_pct", 0.0),
+            "trade_count": metrics.get("total_trades", len(result.trades)),
+            "win_rate_pct": metrics.get("win_rate_pct"),
+            "profit_factor": metrics.get("profit_factor"),
+            "equity_curve": eq_list,
+            "risk_warning": "Simulated backtest result. Not indicative of future live returns.",
+        }
+        return jsonify(out), 200
+    except market_data.ProviderError as e:
+        return _err("data_unavailable", str(e), 502)
+    except market_data.RateLimited as e:
+        return _err("rate_limited", str(e), 429)
+    except Exception as e:
+        _log.error("calibrated backtest failed: %s", security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
+        return _err("backtest_error", str(e), 400)
+
+
+_AI_SPEND_ESTIMATE_PER_CALL = 0.02
+_AI_MONTHLY_SPEND_FILE = os.path.join(os.path.dirname(__file__), "..", ".ai_monthly_spend.json")
+_spend_lock = threading.Lock()
+
+
+def _get_current_month_key() -> str:
+    return time.strftime("%Y-%m")
+
+
+def _read_ai_spend_data() -> dict:
+    if os.path.exists(_AI_MONTHLY_SPEND_FILE):
+        try:
+            with open(_AI_MONTHLY_SPEND_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def _get_monthly_ai_spend() -> float:
+    """Read the current month's recorded spend."""
+    month_key = _get_current_month_key()
+    data = _read_ai_spend_data()
+    return float(data.get(month_key, 0.0))
+
+
+def _check_ai_budget(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> tuple[bool, float]:
+    """
+    Check if incurring `cost` would exceed the monthly AI budget.
+    Does NOT mutate or record spend. Returns (allowed: bool, current_spend: float).
+    """
+    cap = float(getattr(config, "AI_MONTHLY_BUDGET_USD", 50.0))
+    if cap <= 0:
+        return True, 0.0
+    current_spend = _get_monthly_ai_spend()
+    if current_spend + cost > cap:
+        return False, current_spend
+    return True, current_spend
+
+
+def _record_ai_spend(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> float:
+    """
+    Atomically record billable spend to the persistent monthly tracking ledger.
+    Note: Thread-safe within process via _spend_lock. In multi-worker WSGI
+    deployments (e.g. Gunicorn/uWSGI), processes serialize via atomic file writes,
+    which provides local best-effort tracking but not distributed transaction guarantees.
+    """
+    if cost <= 0:
+        return _get_monthly_ai_spend()
+    month_key = _get_current_month_key()
+    with _spend_lock:
+        data = _read_ai_spend_data()
+        current = float(data.get(month_key, 0.0))
+        new_spend = round(current + cost, 4)
+        data[month_key] = new_spend
+        try:
+            temp_path = _AI_MONTHLY_SPEND_FILE + ".tmp"
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(temp_path, _AI_MONTHLY_SPEND_FILE)
+        except Exception:
+            try:
+                with open(_AI_MONTHLY_SPEND_FILE, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+            except Exception:
+                pass
+        return new_spend
+
+
+def _check_and_record_ai_spend(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> tuple[bool, float]:
+    """Combined check and record helper for backwards compatibility."""
+    allowed, current = _check_ai_budget(cost)
+    if not allowed:
+        return False, current
+    new_spend = _record_ai_spend(cost)
+    return True, new_spend
+
+
 # ---------------------------------------------------------------- AI
 @bp.get("/ai/status")
 def ai_status():
@@ -273,9 +559,19 @@ def ai_test():
 @rate_limited
 def ai_research():
     body = request.get_json(silent=True) or {}
-    stash = forecast_service.get_result(body.get("key", ""))
+    key = (body.get("key") or "").strip()
+    if not key:
+        return _err("not_found", "Run a forecast first; AI commentary explains computed results only.", 404)
+
+    stash = forecast_service.get_result(key)
     if not stash:
         return _err("not_found", "Run a forecast first; AI commentary explains computed results only.", 404)
+
+    # Check budget before executing expensive research (does not record yet)
+    allowed, current_spend = _check_ai_budget()
+    if not allowed:
+        return _err("budget_exceeded", f"AI monthly research spending limit (${config.AI_MONTHLY_BUDGET_USD:.2f}) reached.", 429)
+
     p = stash["payload"]
     inst = p["instrument"]
     svc = market_data.get_service()
@@ -288,7 +584,17 @@ def ai_research():
                   "as_of_bar": p["as_of_bar"], "target": p["target"]["lstm"], "interval": p["interval"]},
         evaluation={"models": p["evaluation"]["models"], "period": p["evaluation"]["period"], "n_obs": p["evaluation"]["n_obs"]},
         news=n["items"], indicators=indicators.compute(hist["bars"])["latest"])
-    out = research.generate(pack, force=bool(body.get("force")))
+
+    try:
+        out = research.generate(pack, force=bool(body.get("force")))
+    except Exception as e:
+        _log.exception("AI research generation failed")
+        return _err("ai_failure", f"AI commentary generation failed: {e}", 502)
+
+    # Record spend ONLY for genuine billable executions (successful, not served from cache)
+    if out.get("status") == "ok" and not out.get("from_cache"):
+        _record_ai_spend()
+
     out["news_items"] = n["items"][:8]
     return jsonify(out)
 
@@ -337,6 +643,7 @@ def portfolio():
 
 @bp.post("/paper/reset")
 @state_changing
+@rate_limited
 def paper_reset():
     import os
     body = request.get_json(silent=True) or {}
@@ -464,3 +771,48 @@ def settings():
                               "key_configured": p["state"] != "missing_key", "model": p["model"]}
                              for p in providers.get_registry().statuses()]},
         "news": {"feeds_configured": len(news_feed.configured_feeds()), "env": "NEWS_FEEDS"}})
+
+
+# ---------------------------------------------------------------- authentication
+@bp.get("/auth/status")
+def auth_status():
+    from webapp import app as webapp_app
+    return jsonify({
+        "auth_enabled": webapp_app._is_auth_enabled(),
+        "authenticated": webapp_app._is_authenticated(),
+        "user": session.get("user") if session.get("authenticated") else None,
+    })
+
+
+@bp.post("/auth/login")
+def api_auth_login():
+    from webapp import app as webapp_app
+    rate_resp = check_rate("auth:login")
+    if rate_resp:
+        return rate_resp
+    body = request.get_json(silent=True) or {}
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+
+    configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
+    has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))
+    has_plain = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", ""))
+
+    if not (has_hash or has_plain):
+        return _err("misconfigured", "Server authentication is enabled but no password is configured.", 503)
+
+    if username == configured_user and webapp_app._verify_admin_password(password):
+        session.clear()
+        session["authenticated"] = True
+        session["user"] = username
+        session.permanent = True
+        new_token = secrets.token_hex(32)
+        session["csrf_token"] = new_token
+        return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": new_token})
+    return _err("unauthorized", "Invalid username or password.", 401)
+
+
+@bp.post("/auth/logout")
+def api_auth_logout():
+    session.clear()
+    return jsonify({"status": "ok", "authenticated": False})

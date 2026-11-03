@@ -1,0 +1,15 @@
+*.py
+*.pyc
+__pycache__/
+models/
+tests/
+scripts/
+data/
+outputs/
+checkpoints/
+*.ini
+*.txt
+render.yaml
+Procfile
+.github/
+.pytest_cache/
