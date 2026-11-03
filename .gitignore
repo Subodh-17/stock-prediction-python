@@ -14,10 +14,12 @@ secrets.json
 .upstox_token_cache.json
 .upstox_instruments_cache_*.json
 .groww_token_cache.json
-outputs/trade_log.csv
+outputs/*
+!outputs/p1_6_evaluation_results.jsontrade_log.csv
 
 # --- Generated output (reports, charts) -- regenerate, don't version ---
-outputs/
+outputs/*
+!outputs/p1_6_evaluation_results.json
 *.zip
 *.zip.manifest.json
 *.manifest.json
@@ -59,7 +61,8 @@ __pycache__/
 .mypy_cache/
 .venv/
 venv/
-outputs/
+outputs/*
+!outputs/p1_6_evaluation_results.json
 *.zip
 *.sha256
 *.manifest.json
