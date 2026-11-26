@@ -10,6 +10,7 @@ Security model
   * Provider/upstream error text is always passed through security.redact and truncated.
 """
 import json
+import math
 import os
 import secrets
 import threading
@@ -188,7 +189,7 @@ def meta():
 def health():
     import checkpoints
     ai = providers.get_registry().statuses()
-    jobs = [forecast_service.public_job(j) for j in list(forecast_service.JOBS.values())[-10:]]
+    jobs = forecast_service.recent_jobs(10)
     return jsonify({"market_data": market_data.get_service().health(), "ai": ai, "performance": perf.snapshot(),
                     "jobs": [{k: v for k, v in j.items() if not k.startswith("_")} for j in jobs],
                     "checkpoints": checkpoints.list_checkpoints(),
@@ -298,6 +299,11 @@ def backtest():
         return _err("not_found", str(e), 404)
 
 
+def _calibrated_execution_mode(target_type: str) -> str:
+    """Matches each calibrated target horizon with its causally compatible execution timing."""
+    return "next_close" if target_type == "next_close_to_close" else "next_open"
+
+
 # ---------------------------------------------------------------- calibrated ensemble (Phase P1.7)
 @bp.post("/forecast/calibrated")
 @state_changing
@@ -317,12 +323,13 @@ def forecast_calibrated():
         conviction_threshold = float(body.get("conviction_threshold", 0.40))
     except (TypeError, ValueError):
         return _err("invalid_parameter", "conviction_threshold must be a valid float.", 400)
-    if not (0.0 <= conviction_threshold <= 1.0):
+    if not math.isfinite(conviction_threshold) or not (0.0 <= conviction_threshold <= 1.0):
         return _err("invalid_parameter", "conviction_threshold must be in [0, 1].", 400)
 
     target_type = body.get("target_type", "open_to_open")
     if target_type not in ("open_to_open", "open_to_close", "next_close_to_close", "close_to_close"):
         return _err("invalid_parameter", f"Invalid target_type: {target_type}", 400)
+    exec_mode = _calibrated_execution_mode(target_type)
 
     try:
         svc = market_data.get_service()
@@ -343,10 +350,13 @@ def forecast_calibrated():
             ticker=inst.yahoo_symbol,
             target_type=target_type,
             conviction_threshold=conviction_threshold,
+            execution_mode=exec_mode,
         )
         payload = res["forecast"]
         payload["dropped_partial_bar"] = dropped
         payload["instrument"] = inst.to_dict()
+        if q.currency or inst.currency_hint:
+            payload["currency"] = q.currency or inst.currency_hint
         return jsonify(payload), 200
     except market_data.ProviderError as e:
         return _err("data_unavailable", str(e), 502)
@@ -377,10 +387,17 @@ def backtest_calibrated():
         cost_bps = float(body.get("cost_bps", 5.0))
     except (TypeError, ValueError):
         return _err("invalid_parameter", "Numerical parameters (conviction_threshold, initial_capital, cost_bps) must be valid floats.", 400)
+    if not math.isfinite(conviction_threshold) or not (0.0 <= conviction_threshold <= 1.0):
+        return _err("invalid_parameter", "conviction_threshold must be a finite number in [0, 1].", 400)
+    if not math.isfinite(initial_capital) or initial_capital <= 0.0:
+        return _err("invalid_parameter", "initial_capital must be a positive finite number.", 400)
+    if not math.isfinite(cost_bps) or cost_bps < 0.0:
+        return _err("invalid_parameter", "cost_bps must be a non-negative finite number.", 400)
 
     target_type = body.get("target_type", "open_to_open")
     if target_type not in ("open_to_open", "open_to_close", "next_close_to_close", "close_to_close"):
         return _err("invalid_parameter", f"Invalid target_type: {target_type}", 400)
+    exec_mode = _calibrated_execution_mode(target_type)
 
     try:
         svc = market_data.get_service()
@@ -400,6 +417,7 @@ def backtest_calibrated():
 
         pipeline = CalibratedEnsemblePipeline(
             target_type=target_type,
+            execution_mode=exec_mode,
             conviction_threshold=conviction_threshold,
         )
         pipeline.fit(df, ticker=inst.yahoo_symbol)
@@ -408,14 +426,18 @@ def backtest_calibrated():
         engine = RealisticBacktestEngine(
             initial_capital=initial_capital,
             cost_model=cost_model,
-            execution_mode="next_open",
+            execution_mode=exec_mode,
             target_type=target_type,
         )
         dataset = data_loader.prepare_log_return_regression_data(
-            df, as_dataset=True, target_type=target_type, purge_gap=1
+            df, as_dataset=True, target_type=target_type, purge_gap=pipeline.purge_gap
         )
         sig = pipeline.gated_.predict(dataset.X_test)
-        opens_test = dataset.base_prices_test
+        opens_test = (
+            df.loc[dataset.entry_dates_test, "Open"].to_numpy(dtype=float)
+            if "Open" in df.columns
+            else dataset.base_prices_test
+        )
         closes_test = df.loc[dataset.target_dates_test, "Close"].to_numpy(dtype=float)
         dates_test = dataset.entry_dates_test
 
@@ -427,14 +449,17 @@ def backtest_calibrated():
             strategy_name=f"GatedConvictionEnsemble (c={conviction_threshold:.2f})",
         )
         metrics = result.metrics.to_dict()
+        # RealisticBacktestEngine's equity frame has a RangeIndex with "date" / "portfolio_value" columns
+        # (models/backtesting.py); checking for an "Equity" column here made equity_curve always [].
         eq_list = []
-        if isinstance(result.equity_curve, pd.DataFrame) and "Equity" in result.equity_curve.columns:
-            eq_list = [{"date": str(idx)[:10], "equity": float(row["Equity"])} for idx, row in result.equity_curve.iterrows()]
+        eq_df = result.equity_curve
+        if isinstance(eq_df, pd.DataFrame) and {"date", "portfolio_value"} <= set(eq_df.columns):
+            eq_list = [{"date": str(d)[:10], "equity": float(v)} for d, v in zip(eq_df["date"], eq_df["portfolio_value"])]
 
         out = {
             "strategy_name": result.strategy_name,
             "target_type": target_type,
-            "execution_mode": "next_open",
+            "execution_mode": exec_mode,
             "initial_capital": initial_capital,
             "final_equity": metrics.get("final_equity", initial_capital),
             "net_return_pct": metrics.get("net_return_pct", 0.0),

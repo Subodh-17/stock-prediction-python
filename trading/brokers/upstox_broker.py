@@ -116,7 +116,7 @@ class UpstoxBroker(BaseBroker):
         except requests.exceptions.RequestException as e:
             return {"status": "ERROR", "broker_order_id": "",
                     "message": f"Upstox order request failed (network error, order may or may not "
-                               f""}
+                               f"have gone through -- check your Upstox account): {security.safe_exception_text(e)}"}
 
         if resp.status_code not in (200, 201):
             return {"status": "ERROR", "broker_order_id": "",

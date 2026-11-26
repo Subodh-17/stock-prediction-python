@@ -197,42 +197,157 @@ def test_pipeline_module_integration(synthetic_ohlcv_df):
     assert cal.get("predicted_signal") in (-1, 0, 1)
 
 
-def test_api_v2_calibrated_routes():
-    """Verifies Flask API v2 endpoints for calibrated forecast and backtest."""
-    from webapp.app import app
+# ------------------------------------------------------------------------------------------------------
+# API v2 calibrated routes -- fully offline.
+#
+# The routes run through Flask's test client with their real logic: CSRF/origin checks, rate limiting,
+# parameter validation, instrument resolution, MarketDataService.get_history (period validation, caching,
+# data-quality report, bar serialisation), MarketDataService.get_quote (freshness classification),
+# partial-bar removal, the calibrated pipeline and the backtest engine. Only the two outbound provider calls
+# are replaced with deterministic fixtures:
+#   * the quote provider list            -> one fake "yahoo" QuoteProvider returning a fixed raw quote;
+#   * data_sources.yfinance_source.fetch -> synthetic business-day bars from tests/v17_helpers.py.
+# The fixture-backed service is injected through market_data.get_service (the seam every route calls), so
+# the process-wide singleton is never touched. A guard fails the test on ANY outbound network attempt.
+# ------------------------------------------------------------------------------------------------------
+from tests.offline_market import NetworkBlocked as _NetworkBlocked, no_network, offline_market  # noqa: E402,F401
 
+_CSRF = "valid_csrf_token_test"
+
+
+@pytest.fixture
+def api_client():
+    from webapp.app import app
     with app.test_client() as c:
         with c.session_transaction() as sess:
-            sess["csrf_token"] = "valid_csrf_token_test"
+            sess["csrf_token"] = _CSRF
+        yield c
 
-        # 1. POST /api/v2/forecast/calibrated
-        resp = c.post(
-            "/api/v2/forecast/calibrated",
-            headers={"X-CSRF-Token": "valid_csrf_token_test"},
-            json={"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.40},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["model_id"] == "GatedConvictionEnsemble"
-        assert data["target_type"] == "open_to_open"
-        assert "calibrated_probabilities" in data
 
-        # 2. CSRF rejection test
-        resp_csrf = c.post(
-            "/api/v2/forecast/calibrated",
-            headers={"X-CSRF-Token": "wrong_token"},
-            json={"symbol": "AAPL"},
-        )
-        assert resp_csrf.status_code == 403
+def _post(c, path, body, token=_CSRF):
+    return c.post(path, headers={"X-CSRF-Token": token}, json=body)
 
-        # 3. POST /api/v2/backtest/calibrated
-        resp_bt = c.post(
-            "/api/v2/backtest/calibrated",
-            headers={"X-CSRF-Token": "valid_csrf_token_test"},
-            json={"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.40, "cost_bps": 5.0},
-        )
-        assert resp_bt.status_code == 200
-        bt_data = resp_bt.get_json()
-        assert "net_return_pct" in bt_data
-        assert "trade_count" in bt_data
-        assert "equity_curve" in bt_data
+
+def test_no_network_guard_blocks_outbound_calls(no_network):
+    """The guard used by the calibrated-route tests really stops each transport (and records it)."""
+    import socket
+    import requests
+    import yfinance
+    import curl_cffi.requests as curl_requests
+
+    probes = [
+        lambda: socket.create_connection(("203.0.113.10", 443), timeout=1),     # TEST-NET-3, never routable
+        lambda: requests.get("https://query1.finance.yahoo.com/", timeout=1),
+        lambda: curl_requests.get("https://query1.finance.yahoo.com/", timeout=1),
+        lambda: yfinance.download("AAPL", period="5d", progress=False),
+        lambda: yfinance.Ticker("AAPL"),
+    ]
+    for probe in probes:
+        with pytest.raises(_NetworkBlocked):
+            probe()
+    assert len(no_network) == len(probes)
+    no_network.clear()          # expected attempts; keep the fixture's teardown assertion for real leaks
+
+
+def test_api_v2_calibrated_routes(offline_market, api_client):
+    """Calibrated forecast + backtest through their real route logic, on fixture market data, offline."""
+    import math
+    m, c = offline_market, api_client
+    first_bar, last_bar = str(m.bars.index[0])[:10], str(m.bars.index[-1])[:10]
+
+    # 1. POST /api/v2/forecast/calibrated (default target open_to_open -> next_open execution)
+    resp = _post(c, "/api/v2/forecast/calibrated", {"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.40})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()
+    assert data["model_id"] == "GatedConvictionEnsemble"
+    assert data["target_type"] == "open_to_open"
+    assert data["execution_mode"] == "next_open"
+    assert data["conviction_threshold"] == pytest.approx(0.40)
+    assert data["instrument"]["symbol"] == "AAPL" and data["currency"] == "USD"
+    # The forecast is anchored to the fixture's last settled bar, not to "today".
+    assert data["as_of_date"] == last_bar
+    assert data["base_price"] == pytest.approx(float(m.bars["Close"].iloc[-1]), abs=1e-3)
+    assert data["dropped_partial_bar"] is None
+    assert data["predicted_signal"] in (-1, 0, 1)
+    probs = data["calibrated_probabilities"]
+    assert probs and all(0.0 <= v <= 1.0 for v in probs.values())
+    assert sum(probs.values()) == pytest.approx(1.0, abs=1e-3)
+    assert 0.0 <= data["conviction_score"] <= 1.0
+    assert math.isfinite(data["predicted_price"]) and math.isfinite(data["expected_log_return"])
+    assert "guarantee" in data["risk_warning"].lower()
+    # The route really went through the (fixture-backed) market-data service with the requested inputs.
+    assert m.history_calls == [("AAPL", "1y", "1d")]
+    assert m.quote_provider.calls == 1
+
+    # Determinism: the same request on the same fixture yields the same forecast (history now served from cache).
+    again = _post(c, "/api/v2/forecast/calibrated", {"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.40}).get_json()
+    for k in ("predicted_signal", "calibrated_probabilities", "expected_log_return", "predicted_price", "conviction_score"):
+        assert again[k] == data[k], k
+    assert m.history_calls == [("AAPL", "1y", "1d")]
+
+    # 2. CSRF rejection
+    resp_csrf = _post(c, "/api/v2/forecast/calibrated", {"symbol": "AAPL"}, token="wrong_token")
+    assert resp_csrf.status_code == 403
+
+    # 3. POST /api/v2/backtest/calibrated
+    resp_bt = _post(c, "/api/v2/backtest/calibrated",
+                    {"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.40, "cost_bps": 5.0})
+    assert resp_bt.status_code == 200, resp_bt.get_json()
+    bt = resp_bt.get_json()
+    assert bt["target_type"] == "open_to_open" and bt["execution_mode"] == "next_open"
+    assert bt["strategy_name"] == "GatedConvictionEnsemble (c=0.40)"
+    assert bt["initial_capital"] == pytest.approx(100000.0)
+    for k in ("net_return_pct", "gross_return_pct", "final_equity", "max_drawdown_pct", "total_friction_cost"):
+        assert isinstance(bt[k], (int, float)) and math.isfinite(bt[k]), k
+    assert isinstance(bt["trade_count"], int) and bt["trade_count"] >= 0
+    assert bt["total_friction_cost"] >= 0.0
+    curve = bt["equity_curve"]
+    assert curve, "equity curve must not be empty"
+    dates = [p["date"] for p in curve]
+    assert dates == sorted(dates) and first_bar <= dates[0] and dates[-1] <= last_bar   # out-of-sample, inside the fixture
+    assert all(math.isfinite(p["equity"]) and p["equity"] > 0 for p in curve)
+    assert "simulated" in bt["risk_warning"].lower()
+
+    # 4. Target/execution alignment (BUG-03 regression): next_close_to_close must pair with next_close.
+    for path in ("/api/v2/forecast/calibrated", "/api/v2/backtest/calibrated"):
+        r = _post(c, path, {"symbol": "AAPL", "period": "1y", "target_type": "next_close_to_close"})
+        assert r.status_code == 200, (path, r.get_json())
+        assert r.get_json()["target_type"] == "next_close_to_close"
+        assert r.get_json()["execution_mode"] == "next_close"
+
+    assert m.network_attempts == []
+
+
+@pytest.mark.parametrize("path, body, code", [
+    ("/api/v2/forecast/calibrated", {}, "invalid_symbol"),
+    ("/api/v2/forecast/calibrated", {"symbol": "AAPL", "conviction_threshold": 1.5}, "invalid_parameter"),
+    ("/api/v2/forecast/calibrated", {"symbol": "AAPL", "conviction_threshold": "abc"}, "invalid_parameter"),
+    ("/api/v2/forecast/calibrated", {"symbol": "AAPL", "target_type": "tomorrow"}, "invalid_parameter"),
+    ("/api/v2/backtest/calibrated", {}, "invalid_symbol"),
+    ("/api/v2/backtest/calibrated", {"symbol": "AAPL", "cost_bps": -1}, "invalid_parameter"),
+    ("/api/v2/backtest/calibrated", {"symbol": "AAPL", "initial_capital": 0}, "invalid_parameter"),
+    ("/api/v2/backtest/calibrated", {"symbol": "AAPL", "target_type": "tomorrow"}, "invalid_parameter"),
+])
+def test_api_v2_calibrated_routes_validation(offline_market, api_client, path, body, code):
+    """Invalid input is rejected with a structured 400 before any market data is requested."""
+    resp = _post(api_client, path, body)
+    assert resp.status_code == 400
+    assert resp.get_json()["error"] == code
+    assert offline_market.history_calls == [] and offline_market.quote_provider.calls == 0
+
+
+def test_api_v2_calibrated_routes_provider_outage(offline_market, api_client, monkeypatch):
+    """A history-provider failure surfaces as a structured 502, never as a fabricated forecast or backtest."""
+    from data_sources import yfinance_source
+    from data_sources.base import DataSourceError
+
+    def outage(*a, **k):
+        raise DataSourceError("yfinance returned no data for 'AAPL' (fixture outage)")
+    monkeypatch.setattr(yfinance_source, "fetch", outage)
+
+    for path in ("/api/v2/forecast/calibrated", "/api/v2/backtest/calibrated"):
+        resp = _post(api_client, path, {"symbol": "AAPL", "period": "1y"})
+        assert resp.status_code == 502, resp.get_json()
+        body = resp.get_json()
+        assert body["error"] == "data_unavailable"
+        assert "predicted_price" not in body and "equity_curve" not in body

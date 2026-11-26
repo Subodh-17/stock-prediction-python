@@ -165,6 +165,8 @@ def aligned_frame(result: dict) -> pd.DataFrame:
             continue
         rows.append({"date": d, "actual": float(close.iloc[i]), "base": float(close.iloc[i - 1]),
                      "linear_regression": lr[d], "lstm": ls[d], "_act_check": (act[d], ls_act[d])})
+    if len(rows) < 2:
+        raise ValueError("Fewer than 2 aligned out-of-sample observations.")
     f = pd.DataFrame(rows).set_index("date")
     # Guard: the three "actual" series must agree with the raw close (catches date-misalignment bugs).
     bad = np.abs(f["actual"] - [a[0] for a in f["_act_check"]]) > 1e-6 * f["actual"].abs().clip(lower=1)

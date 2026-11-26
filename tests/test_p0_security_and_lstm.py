@@ -27,9 +27,24 @@ import security
 from data_loader import purged_train_val_split
 from models.lstm_model import LSTMPredictor
 from webapp import app as webapp_module
+from tests.offline_market import no_network, offline_market  # noqa: F401  (fixtures used by name)
 
 app = webapp_module.app
 app.config["TESTING"] = True
+
+
+@pytest.fixture(autouse=True)
+def isolated_ai_spend_ledger(tmp_path, monkeypatch):
+    """Every test in this module gets its own empty AI spend ledger.
+
+    webapp.api_v2 keeps month-to-date AI spend in <repo>/.ai_monthly_spend.json and enforces
+    AI_MONTHLY_BUDGET_USD from it. Tests must neither add to a developer's real ledger (the genuine-research
+    test records $0.02 per run) nor depend on whatever it already holds.
+    """
+    from webapp import api_v2
+    ledger = tmp_path / "ai_monthly_spend.json"
+    monkeypatch.setattr(api_v2, "_AI_MONTHLY_SPEND_FILE", str(ledger))
+    return ledger
 
 
 # ===========================================================================
@@ -398,7 +413,7 @@ def test_ai_budget_invalid_key_does_not_consume_budget():
     assert after_spend == initial_spend, f"Spend changed from {initial_spend} to {after_spend}"
 
 
-def test_ai_budget_cached_result_does_not_consume_budget():
+def test_ai_budget_cached_result_does_not_consume_budget(offline_market):
     """Cached research result returns 200 with from_cache=True without consuming budget."""
     from webapp.api_v2 import _get_monthly_ai_spend
     client = app.test_client()
@@ -422,9 +437,11 @@ def test_ai_budget_cached_result_does_not_consume_budget():
 
     after_spend = _get_monthly_ai_spend()
     assert after_spend == initial_spend, "Cached call consumed budget unexpectedly!"
+    # Quote + history for the fact pack came from the offline fixture service, never from Yahoo.
+    assert offline_market.history_calls == [("AAPL", "1y", "1d")] and offline_market.quote_provider.calls == 1
 
 
-def test_ai_budget_genuine_uncached_research_consumes_budget_once():
+def test_ai_budget_genuine_uncached_research_consumes_budget_once(offline_market, isolated_ai_spend_ledger):
     """Genuine uncached research execution consumes budget exactly once."""
     from webapp.api_v2 import _get_monthly_ai_spend, _AI_SPEND_ESTIMATE_PER_CALL
     client = app.test_client()
@@ -449,9 +466,13 @@ def test_ai_budget_genuine_uncached_research_consumes_budget_once():
     after_spend = _get_monthly_ai_spend()
     expected = round(initial_spend + _AI_SPEND_ESTIMATE_PER_CALL, 4)
     assert abs(after_spend - expected) < 1e-4, f"Expected {expected}, got {after_spend}"
+    assert initial_spend == 0.0                                    # starts from an empty, test-only ledger
+    assert json.loads(isolated_ai_spend_ledger.read_text(encoding="utf-8"))  # the write landed in the temp ledger
+    # Quote + history for the fact pack came from the offline fixture service, never from Yahoo.
+    assert offline_market.history_calls == [("AAPL", "1y", "1d")] and offline_market.quote_provider.calls == 1
 
 
-def test_ai_budget_failed_research_does_not_consume_budget():
+def test_ai_budget_failed_research_does_not_consume_budget(offline_market):
     """Failed research generation does not record any budget expenditure."""
     from webapp.api_v2 import _get_monthly_ai_spend
     client = app.test_client()
@@ -483,6 +504,8 @@ def test_ai_budget_failed_research_does_not_consume_budget():
         assert resp2.status_code == 502
 
     assert _get_monthly_ai_spend() == initial_spend, "Exception in research billed budget!"
+    # Quote + history for the fact pack came from the offline fixture service, never from Yahoo.
+    assert offline_market.history_calls == [("AAPL", "1y", "1d")] and offline_market.quote_provider.calls == 1
 
 
 def test_rate_limiter_memory_growth_prunes_expired_and_empty_entries():

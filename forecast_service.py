@@ -57,12 +57,18 @@ def _new_job(kind, key) -> dict:
 
 
 def public_job(job: dict) -> dict:
-    out = {k: v for k, v in job.items() if k != "cancel" and not k.startswith("_")} | {"cancel_requested": job["cancel"]}
-    if job.get("started"):
-        out["elapsed_seconds"] = round((job.get("finished") or time.time()) - job["started"], 1)
+    with _lock:
+        out = {k: v for k, v in job.items() if k not in ("cancel", "timings") and not k.startswith("_")}
+        out["timings"] = dict(job.get("timings") or {})
+        out["cancel_requested"] = bool(job.get("cancel"))
+        status = job.get("status")
+        started = job.get("started")
+        finished = job.get("finished")
+    if started:
+        out["elapsed_seconds"] = round((finished or time.time()) - started, 1)
     # A running job past the limit is REPORTED as timed out so a UI never polls forever. The worker thread cannot be
     # killed mid-fit; if it later finishes, its result is simply never claimed by this request flow.
-    if job["status"] == "running" and time.time() - job["started"] > config.JOB_TIMEOUT_SECONDS:
+    if status == "running" and started and time.time() - started > config.JOB_TIMEOUT_SECONDS:
         out["status"], out["timed_out"] = "timeout", True
     return out
 
@@ -70,6 +76,13 @@ def public_job(job: dict) -> dict:
 def get_job(job_id: str) -> Optional[dict]:
     with _lock:
         return JOBS.get(job_id)
+
+
+def recent_jobs(limit: int = 10) -> list:
+    """Thread-safe snapshot of the most recent jobs for status/health endpoints."""
+    with _lock:
+        items = list(JOBS.values())[-limit:] if limit > 0 else list(JOBS.values())
+    return [public_job(j) for j in items]
 
 
 import logging_utils
@@ -114,26 +127,36 @@ def submit_task(kind: str, key: str, fn: Callable) -> dict:
 
 def _task_worker(job, key, fn):
     try:
-        if job["cancel"]:
-            return
-        job["status"], job["started"], job["stage"] = "running", time.time(), "running"
-        job["result_key"] = fn(job)
-        job["status"], job["stage"] = "done", "done"
+        with _lock:
+            if job["cancel"] or job["status"] == "cancelled":
+                raise Cancelled()
+            job["status"], job["started"], job["stage"] = "running", time.time(), "running"
+        result_key = fn(job)
+        with _lock:
+            job["result_key"] = result_key
+            job["status"], job["stage"] = "done", "done"
     except Cancelled:
-        job["status"], job["stage"] = "cancelled", "cancelled"
+        with _lock:
+            job["status"] = "cancelled"
+            if job.get("stage") in ("queued", "running", None):
+                job["stage"] = "cancelled"
     except TaskError as e:
-        job["status"], job["stage"], job["error"], job["http_status"] = "failed", "failed", security.redact(e.user_message)[:400], e.http_status
-        job["error_code"] = e.code
+        with _lock:
+            job["status"], job["stage"], job["error"], job["http_status"] = "failed", "failed", security.redact(e.user_message)[:400], e.http_status
+            job["error_code"] = e.code
     except Exception as e:  # noqa: BLE001
-        job["status"], job["stage"], job["http_status"] = "failed", "failed", 500
-        job["error"] = _safe_error_text(e)
+        with _lock:
+            job["status"], job["stage"], job["http_status"] = "failed", "failed", 500
+            job["error"] = _safe_error_text(e)
         _log.error("task %s failed: %s", job["id"], security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
     finally:
-        job["finished"] = job.get("finished") or time.time()
         with _lock:
+            job["finished"] = job.get("finished") or time.time()
             if _ACTIVE_BY_KEY.get(key) == job["id"]:
                 _ACTIVE_BY_KEY.pop(key, None)
-        job["_event"].set()
+            ev = job.get("_event")
+        if ev is not None:
+            ev.set()
 
 
 def wait_for(job: dict, seconds: float) -> bool:
@@ -141,18 +164,25 @@ def wait_for(job: dict, seconds: float) -> bool:
     ev = job.get("_event")
     if ev is not None:
         ev.wait(max(0.0, seconds))
-    return job["status"] in ("done", "failed", "cancelled")
+    with _lock:
+        return job["status"] in ("done", "failed", "cancelled")
 
 
 def cancel_job(job_id: str) -> bool:
-    job = get_job(job_id)
-    if not job or job["status"] in ("done", "failed", "cancelled"):
-        return False
-    job["cancel"] = True
-    if job["status"] == "queued":
-        job["status"], job["stage"], job["finished"] = "cancelled", "cancelled before start", time.time()
-        if job.get("_event"):
-            job["_event"].set()
+    with _lock:
+        job = JOBS.get(job_id)
+        if not job or job["status"] in ("done", "failed", "cancelled"):
+            return False
+        job["cancel"] = True
+        if job["status"] == "queued":
+            job["status"], job["stage"], job["finished"] = "cancelled", "cancelled before start", time.time()
+            if _ACTIVE_BY_KEY.get(job.get("key")) == job["id"]:
+                _ACTIVE_BY_KEY.pop(job.get("key"), None)
+            ev = job.get("_event")
+        else:
+            ev = None
+    if ev is not None:
+        ev.set()
     return True
 
 
@@ -167,7 +197,7 @@ def submit_forecast(raw_symbol: str, period: str = "2y", epochs: Optional[int] =
     """Returns a job dict. Cheap checks happen here; the heavy work is queued."""
     svc = svc or market_data.get_service()
     inst = market_data.resolve_instrument(raw_symbol)
-    epochs = int(epochs or config.LSTM_EPOCHS)
+    epochs = config.LSTM_EPOCHS if epochs is None else int(epochs)
     if not 1 <= epochs <= 200:
         raise ValueError("epochs must be between 1 and 200")
     hist = svc.get_history(raw_symbol, period)           # cached; also tells us the last bar (cache key)
@@ -180,6 +210,8 @@ def submit_forecast(raw_symbol: str, period: str = "2y", epochs: Optional[int] =
                    "created": time.time(), "started": time.time(), "finished": time.time(), "error": None,
                    "cancel": False, "result_key": key, "timings": {"cached": True}}
             JOBS[job["id"]] = job
+            while len(JOBS) > _MAX_JOBS:
+                JOBS.popitem(last=False)
             return job
         running = _ACTIVE_BY_KEY.get(key)
         if running and JOBS.get(running, {}).get("status") in ("queued", "running"):
@@ -191,10 +223,11 @@ def submit_forecast(raw_symbol: str, period: str = "2y", epochs: Optional[int] =
 
 
 def _worker(job, raw_symbol, inst, period, epochs, key, svc, run, walk_forward=False):
-    if job["cancel"]:
-        return
-    job["status"], job["started"] = "running", time.time()
     try:
+        with _lock:
+            if job["cancel"] or job["status"] == "cancelled":
+                raise Cancelled()
+            job["status"], job["started"] = "running", time.time()
         _t_job = time.perf_counter()
         payload, stash = run(job, raw_symbol, inst, period, epochs, svc, walk_forward)
         perf.record("forecast.job_total", (time.perf_counter() - _t_job) * 1000)
@@ -202,31 +235,38 @@ def _worker(job, raw_symbol, inst, period, epochs, key, svc, run, walk_forward=F
             _RESULTS[key] = {"payload": payload, "at": time.time(), **stash}
             while len(_RESULTS) > _MAX_RESULTS:
                 _RESULTS.popitem(last=False)
-        job["result_key"], job["status"], job["stage"] = key, "done", "done"
+            job["result_key"], job["status"], job["stage"] = key, "done", "done"
     except Cancelled:
-        job["status"], job["stage"] = "cancelled", "cancelled"
+        with _lock:
+            job["status"] = "cancelled"
+            if job.get("stage") in ("queued", "running", None) or not job.get("stage"):
+                job["stage"] = "cancelled"
     except Exception as e:  # noqa: BLE001
-        job["status"], job["stage"] = "failed", "failed"
-        job["error"] = _safe_error_text(e)
+        with _lock:
+            job["status"], job["stage"] = "failed", "failed"
+            job["error"] = _safe_error_text(e)
         _log.error("forecast job %s failed: %s", job["id"], security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
     finally:
-        job["finished"] = time.time()
         with _lock:
+            job["finished"] = job.get("finished") or time.time()
             if _ACTIVE_BY_KEY.get(key) == job["id"]:
                 _ACTIVE_BY_KEY.pop(key, None)
-        if job.get("_event"):
-            job["_event"].set()
+            ev = job.get("_event")
+        if ev is not None:
+            ev.set()
 
 
 def _stage(job, name):
-    if job["cancel"]:
-        raise Cancelled()
-    job["stage"] = name
-    job["_t"] = time.perf_counter()
+    with _lock:
+        if job["cancel"]:
+            raise Cancelled()
+        job["stage"] = name
+        job["_t"] = time.perf_counter()
 
 
 def _end(job, name):
-    job["timings"][name] = round((time.perf_counter() - job.get("_t", time.perf_counter())) * 1000, 1)
+    with _lock:
+        job["timings"][name] = round((time.perf_counter() - job.get("_t", time.perf_counter())) * 1000, 1)
 
 
 def _run_pipeline_and_evaluate(job, raw_symbol, inst, period, epochs, svc, walk_forward=False):
