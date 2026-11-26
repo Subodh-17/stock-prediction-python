@@ -75,9 +75,10 @@ function applyTheme(t) {
 // Real API connectivity for the header status strip (replaces a hard-coded "SYSTEM OPERATIONAL" label).
 const API_STATE = { state: 'checking', at: null };
 function setApiState(state) { API_STATE.state = state; API_STATE.at = new Date(); renderSysStrip(); }
-async function api(path, body) {
+async function api(path, body, method) {   // method defaults to GET (no body) or POST; PUT/DELETE carry the CSRF header too
   const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
-  const opt = body === undefined ? { credentials: 'include' } : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() }, body: JSON.stringify(body), credentials: 'include' };
+  const m = method || (body === undefined ? 'GET' : 'POST');
+  const opt = m === 'GET' ? { credentials: 'include' } : { method: m, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() }, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'include' };
   let r; try { r = await fetch(apiBase + '/api/v2' + path, opt); } catch (e) { setApiState('down'); throw new Error('Network error: the server is unreachable.'); }
   setApiState(r.status >= 500 ? 'degraded' : 'ok');
   let j = null; try { j = await r.json(); } catch { /* non-JSON */ }
@@ -529,7 +530,7 @@ function schedule() {
   clearTimeout(S.timers.q); const sec = Number(prefs.refresh);
   if (!sec) { S.nextRefresh = 0; return; }
   S.nextRefresh = Date.now() + sec * 1000;
-  S.timers.q = setTimeout(() => { if (!document.hidden) { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(); } else schedule(); }, sec * 1000);
+  S.timers.q = setTimeout(() => { if (!document.hidden) { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(false); } else schedule(); }, sec * 1000);
 }
 setInterval(() => { const el = $('#age'); if (!el) return;
   const t = S.retrieved ? Math.round((Date.now() - S.retrieved) / 1000) : null;
@@ -548,16 +549,17 @@ VIEWS.overview = async root => {
   const heroCard = overviewHero();
 
   const wlBody = h('div', { id: 'wl' });
-  const addForm = h('form', { class: 'row', onsubmit: e => {
-    e.preventDefault(); const v = $('#wl-in').value.trim().toUpperCase(); if (!v) return;
-    const w = watch(); if (!w.includes(v)) { w.push(v); store.set('ws.watch', w); }
-    $('#wl-in').value = ''; loadWatchQuotes();
+  const wlMsg = msgLine();
+  const addForm = h('form', { class: 'row', onsubmit: async e => {   // adds to the DEFAULT server-side watchlist
+    e.preventDefault(); const v = $('#wl-in').value.trim(); if (!v) return;
+    try { const d = WL.data || await wlLoad(); const r = await wlAdd(d.default_id, v); $('#wl-in').value = ''; wlMsg.ok(`Added ${r.added}.`); } catch (x) { wlMsg.err(x.message); }
+    loadWatchQuotes();
   } },
     h('div', { class: 'fld' }, h('label', { for: 'wl-in', text: 'Add to watchlist' }), h('input', { class: 'inp', id: 'wl-in', placeholder: 'e.g. NSE:TCS', autocomplete: 'off' })),
     h('button', { class: 'btn', type: 'submit', text: 'Add' }),
     h('button', { class: 'btn', type: 'button', text: 'Refresh now', onclick: () => loadWatchQuotes(true) })
   );
-  const wlPanel = panel('Watchlist', [addForm, h('div', { style: 'margin-top:10px' }, wlBody)], 'Stored in this browser only. Quotes are cached briefly and de-duplicated server-side.', null, S.symbol ? 'c4' : 'c8');
+  const wlPanel = panel('Watchlist', [addForm, wlMsg, h('div', { style: 'margin-top:10px' }, wlBody)], 'Your default watchlist, saved on this server. Quotes are cached briefly and de-duplicated server-side. Manage every list in Watchlists.', h('a', { href: '#/watchlists', class: 'dim', text: 'All watchlists →' }), S.symbol ? 'c4' : 'c8');
 
   let centerTile;
   if (S.symbol) {
@@ -807,35 +809,37 @@ function refreshOverviewHero() {
   if (old && old.isConnected && cur() === 'overview') old.replaceWith(overviewHero());
 }
 
-async function loadWatchQuotes() {
-  const box = $('#wl'); if (!box) return; const w = watch();
-  if (!w.length) {
+// The server-side DEFAULT watchlist (first 12 symbols; #/watchlists shows every list). Quote refreshes (header button,
+// auto-refresh) pass reloadList=false: the list already loaded is reused and only its quotes are fetched again.
+async function loadWatchQuotes(reloadList) {
+  const box = $('#wl'); if (!box) return;
+  let w;
+  try { if (reloadList !== false || !WL.data) await wlLoad(); w = wlDefault(); } catch (e) { if ($('#wl')) box.replaceChildren(wlErr(e, loadWatchQuotes)); return; }
+  if (!$('#wl')) return;
+  if (!w.symbols.length) {
     const quicks = ['AAPL', 'MSFT', 'NVDA', 'NSE:TCS'];
     const pillRow = h('div', { class: 'row', style: 'margin-top:10px;justify-content:center;gap:6px' },
       quicks.map(sym => h('button', {
         class: 'pill',
         type: 'button',
         text: '+ ' + sym,
-        onclick: () => {
-          const curW = watch();
-          if (!curW.includes(sym)) {
-            curW.push(sym);
-            store.set('ws.watch', curW);
-            loadWatchQuotes();
-          }
-        }
+        onclick: async () => { try { await wlAdd(w.id, sym); } catch { /* already listed: just redraw */ } loadWatchQuotes(); }
       }))
     );
-    box.replaceChildren(empty('Your watchlist is empty', 'Add a symbol above or pick one of these popular instruments:', pillRow));
+    box.replaceChildren(empty('Your watchlist is empty', 'Add a symbol above or pick one of these popular instruments:', pillRow), legacyNote(w.id, loadWatchQuotes));
     return;
   }
+  const shown = w.symbols.slice(0, 12);
   try {
-    const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(w.join(','))); if (!$('#wl')) return;
+    const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(shown.join(','))); if (!$('#wl')) return;
+    const rows = quotes.map((q, i) => Object.assign({}, q, { _sym: shown[i] }));
     box.replaceChildren(table([
-      { h: 'Symbol', f: q => h('a', { href: '#/research', onclick: () => setSymbol(q.symbol && q.exchange && q.exchange !== 'US/UNSPECIFIED' ? `${q.exchange}:${q.symbol}` : (q.symbol || '')), text: symLabel(q) }) },
+      { h: 'Symbol', f: q => h('a', { href: '#/research', onclick: e => { e.preventDefault(); openResearch(q._sym); }, text: q._sym }) },
       { h: 'Last', num: 1, f: q => nf(q.price, 2) }, { h: 'Chg', num: 1, f: q => { const c = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null; const [k, g] = dir(c || 0); return c == null ? '—' : h('span', { class: k }, g + ' ' + pct(c)); } },
       { h: 'Freshness', f: q => badge(q) }, { h: 'Provider', f: q => q.provider || '—' }, { h: 'Source time', f: q => q.source_ts ? `${tsLocal(q.source_ts)} (${age(q.age_seconds)} old)` : (q.error ? h('span', { class: 'dn', text: q.error.slice(0, 90) }) : '—') },
-      { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q.symbol, text: 'Remove', onclick: () => { const key = (q.exchange && q.exchange !== 'US/UNSPECIFIED' ? q.exchange + ':' : '') + q.symbol; store.set('ws.watch', watch().filter(s => s !== key && s !== q.symbol && s.replace(/\.(NS|BO)$/, '') !== q.symbol)); loadWatchQuotes(); } }) }], quotes));
+      { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q._sym, text: 'Remove', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, q._sym); } catch { /* redraw shows the real state */ } loadWatchQuotes(); } }) }], rows, { label: `Default watchlist (${w.name})` }),
+      w.symbols.length > shown.length ? h('p', { class: 'dim', style: 'margin-top:6px' }, `Showing the first ${shown.length} of ${w.symbols.length} symbols. `, h('a', { href: '#/watchlists', text: 'Open Watchlists' }), ' for all of them.') : '',
+      legacyNote(w.id, loadWatchQuotes));
   } catch (e) { box.replaceChildren(errBox(e)); }
 }
 
@@ -1045,6 +1049,415 @@ function newsList(n) {
     h('div', { class: 'dim', text: n.coverage_note }));
   return out;
 }
+
+/* ---------------------------------------------------------------- watchlists & screener (Sprint 3) */
+// Watchlists live on the server (/api/v2/watchlists, one local file). Edits that could overwrite another tab's change
+// send the revision they were based on (409 = changed elsewhere). Screener and watchlist technicals come from completed
+// DAILY bars (historical); prices with a freshness badge come from /quotes. Nothing here is presented as real-time.
+const WL = { data: null };
+async function wlLoad() { WL.data = await api('/watchlists'); return WL.data; }
+const wlById = id => WL.data && WL.data.watchlists.find(w => w.id === id);
+const wlDefault = () => WL.data && wlById(WL.data.default_id);
+const enc = encodeURIComponent;
+const wlAdd = (id, sym) => api(`/watchlists/${enc(id)}/symbols`, { symbol: sym });
+const wlRemove = (id, sym) => api(`/watchlists/${enc(id)}/symbols/${enc(sym)}`, undefined, 'DELETE');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const legacyWatch = () => { const w = watch(); return Array.isArray(w) && !store.get('ws.watch.imported', false) ? w.filter(s => typeof s === 'string' && s.trim()).slice(0, 50) : []; };
+function msgLine() {   // one polite status line per form; errors are announced, never colour-only
+  const el = h('div', { class: 'wl-msg', role: 'status', 'aria-live': 'polite' });
+  el.ok = t => { el.className = 'wl-msg ok'; el.textContent = '✓ ' + t; };
+  el.err = t => { el.className = 'wl-msg err'; el.textContent = '✕ ' + t; };
+  el.clear = () => { el.className = 'wl-msg'; el.textContent = ''; };
+  return el;
+}
+function recoverBox(e, after) {
+  const btn = h('button', { class: 'btn', type: 'button', text: 'Recover watchlists' }), out = msgLine();
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try { const r = await api('/watchlists/recover', {}); WL.data = r; out.ok(r.recovered_from === 'backup' ? `Restored the last good copy. The unreadable file was kept as ${r.preserved_as}.` : `Started a fresh Default list. The unreadable file was kept as ${r.preserved_as}.`); if (after) setTimeout(after, 600); }
+    catch (x) { out.err(x.message); btn.disabled = false; }
+  });
+  return note('err', h('b', { text: 'Saved watchlists could not be read. ' }), e.message,
+    h('div', { class: 'dim', style: 'margin-top:6px', text: 'Nothing has been changed. Recover moves the unreadable file aside (it is not deleted) and restores the last good backup if there is one, otherwise starts a fresh Default list.' }),
+    h('div', { class: 'row', style: 'margin-top:8px' }, btn), out);
+}
+const wlErr = (e, after) => e && e.code === 'state_unreadable' ? recoverBox(e, after) : errBox(e);
+async function quotesFor(syms) {   // /quotes takes 12 symbols per call; chunks run one after another (bounded load)
+  const out = {};
+  for (let i = 0; i < syms.length; i += 12) {
+    const part = syms.slice(i, i + 12);
+    try { const { quotes } = await api('/quotes?symbols=' + enc(part.join(','))); quotes.forEach((q, j) => { out[part[j]] = q; }); }
+    catch (e) { part.forEach(s => { out[s] = { freshness: 'unavailable', error: e.message }; }); }
+  }
+  return out;
+}
+// Daily technicals for watchlist rows, via the screener (no filters). Kept in this tab for 5 minutes per symbol so adding
+// or removing one symbol does not rescan the whole list (scans share the expensive-route rate limit).
+const TECH = new Map(), TECH_TTL = 300000;
+async function techFor(syms, force) {
+  const now = Date.now(), rows = {}, notes = [];
+  const need = syms.filter(s => { const c = TECH.get(s); if (!force && c && now - c.at < TECH_TTL) { rows[s] = c.row; return false; } return true; });
+  if (!need.length) return { rows, notes, error: null };
+  try {
+    const out = await runScan({ universe: 'custom', symbols: need, filters: {} }, null, {});
+    if (out && out.res) { out.res.rows.forEach(r => { rows[r.symbol] = r; if (r.status !== 'skipped' && r.status !== 'rate_limited') TECH.set(r.symbol, { at: now, row: r }); }); notes.push(...out.res.notes); }
+    return { rows, notes, error: null };
+  } catch (e) { return { rows, notes, error: e }; }
+}
+async function importLegacy(targetId) {
+  let added = 0, skipped = 0;
+  for (const s of legacyWatch()) {
+    try { await wlAdd(targetId, s); added++; } catch (e) { if (e.status === 409 || e.status === 400) skipped++; else throw e; }
+  }
+  store.set('ws.watch.imported', true);   // the old browser list itself is kept, only marked as imported
+  return { added, skipped };
+}
+function legacyNote(targetId, after) {
+  const old = legacyWatch(); if (!old.length) return '';
+  const out = msgLine(), btn = h('button', { class: 'btn sm', type: 'button', text: `Import ${old.length} symbol${old.length > 1 ? 's' : ''}` });
+  btn.addEventListener('click', async () => { btn.disabled = true; try { const r = await importLegacy(targetId); out.ok(`Imported ${r.added}${r.skipped ? `, skipped ${r.skipped} (already listed or invalid)` : ''}.`); setTimeout(after, 500); } catch (e) { out.err(e.message); btn.disabled = false; } });
+  return note('warn', h('b', { text: 'Earlier watchlist found in this browser. ' }), `It holds ${old.join(', ')}. Watchlists are now saved on the server; import them into your default list?`, h('div', { class: 'row', style: 'margin-top:6px' }, btn), out);
+}
+
+const ROW_STATUS = { match: ['✓', 'Match', 'up'], no_match: ['✕', 'No match', 'mu'], insufficient_data: ['…', 'Insufficient data', 'wn'],
+  no_data: ['∅', 'No data', 'dn'], provider_error: ['!', 'Provider error', 'dn'], rate_limited: ['⏸', 'Rate limited', 'dn'],
+  invalid_symbol: ['?', 'Invalid symbol', 'dn'], skipped: ['↷', 'Skipped', 'mu'] };
+const statusTag = r => { const [g, l, k] = ROW_STATUS[r.status] || ['?', r.status, 'mu']; return h('span', { class: `tag st ${k}`, title: r.reason || l, text: `${g} ${l}` }); };
+const TREND = { up: ['▲', 'Up', 'up'], down: ['▼', 'Down', 'dn'], mixed: ['■', 'Mixed', 'mu'] };
+const trendEl = t => { if (!t) return h('span', { class: 'dim', title: 'Needs 200 completed daily bars', text: '—' }); const [g, l, k] = TREND[t]; return h('span', { class: k, title: 'Close vs SMA 50 vs SMA 200 (daily)', text: `${g} ${l}` }); };
+const vsSma = m => m && m.close != null && m.sma_50 ? (m.close / m.sma_50 - 1) * 100 : null;
+const signed = v => v == null ? '—' : h('span', { class: dir(v)[0] }, pct(v));
+function openResearch(sym) { setSymbol(sym); go('research'); }
+
+// Sorting: missing values always sort last, in either direction; ties keep symbol order (stable and deterministic).
+function sortRows(rows, get, desc) {
+  const miss = v => v == null || (typeof v === 'number' && !isFinite(v));
+  return rows.map((r, i) => [r, get(r), i]).sort((a, b) => {
+    const ma = miss(a[1]), mb = miss(b[1]);
+    if (ma || mb) return ma === mb ? a[0].symbol.localeCompare(b[0].symbol) || a[2] - b[2] : ma ? 1 : -1;
+    const c = typeof a[1] === 'string' ? a[1].localeCompare(b[1]) : a[1] - b[1];
+    return (desc ? -c : c) || a[0].symbol.localeCompare(b[0].symbol) || a[2] - b[2];
+  }).map(x => x[0]);
+}
+// A sortable, paged table. cols: {k, h, get, f, num, title}. Header buttons expose aria-sort; at most `page` rows render.
+function sortTable(cols, rows, o) {
+  const st = o.state || { k: null, desc: false, page: 0 }, size = o.page || 25, box = h('div', { class: 'st-wrap' });
+  function draw() {
+    const col = cols.find(c => c.k === st.k), sorted = col ? sortRows(rows, col.get, st.desc) : rows;
+    const pages = Math.max(1, Math.ceil(sorted.length / size)); st.page = Math.min(st.page, pages - 1);
+    const vis = sorted.slice(st.page * size, (st.page + 1) * size);
+    const th = c => {
+      if (!c.get) return h('th', { scope: 'col', class: c.num ? 'num' : '', text: c.h });
+      const on = st.k === c.k, sort = on ? (st.desc ? 'descending' : 'ascending') : 'none';
+      return h('th', { scope: 'col', class: c.num ? 'num' : '', 'aria-sort': sort }, h('button', { type: 'button', class: 'th-sort', 'data-k': c.k, title: c.title || `Sort by ${c.h}`,
+        text: c.h + (on ? (st.desc ? ' ▼' : ' ▲') : ''), onclick: () => { if (st.k === c.k) st.desc = !st.desc; else { st.k = c.k; st.desc = !!c.num; } st.page = 0; draw(); if (o.onSort) o.onSort(st); } }));
+    };
+    const pager = pages > 1 ? h('div', { class: 'row st-pager' },
+      h('button', { type: 'button', class: 'btn sm', text: '‹ Previous', disabled: st.page === 0, onclick: () => { st.page--; draw(); } }),
+      h('span', { class: 'dim', text: `Rows ${st.page * size + 1}–${st.page * size + vis.length} of ${sorted.length}` }),
+      h('button', { type: 'button', class: 'btn sm', text: 'Next ›', disabled: st.page >= pages - 1, onclick: () => { st.page++; draw(); } })) : '';
+    const cell = (c, r) => {
+      const attrs = { class: (c.num ? 'num ' : '') + (c.cls ? c.cls(r) : '') };
+      if (c.row) attrs.scope = 'row';
+      const v = c.f ? c.f(r) : (c.num ? nf(c.get(r)) : (c.get(r) ?? '—'));
+      return h(c.row ? 'th' : 'td', attrs, v);
+    };
+    const tbody = h('tbody', {}, vis.map(r => h('tr', { 'data-sym': r.symbol }, cols.map(c => cell(c, r)))));
+    const caption = h('caption', { class: 'sr', text: o.label + (col ? `, sorted by ${col.h} ${st.desc ? 'descending' : 'ascending'}` : '') });
+    box.replaceChildren(h('div', { class: 'tw', tabindex: '0', role: 'region', 'aria-label': o.label },
+      h('table', { class: 'st-table' }, caption, h('thead', {}, h('tr', {}, cols.map(th))), tbody)), pager);
+  }
+  draw(); return box;
+}
+
+// Runs a scan job and polls it (progress, cancellation). Returns {job, res}; res is null if nothing was evaluated.
+async function runScan(body, onProgress, ctl) {
+  let j = await api('/screener/scan', body); ctl.id = j.id;
+  while (!['done', 'failed', 'cancelled', 'timeout'].includes(j.status)) {
+    if (onProgress) onProgress(j);
+    await sleep(600);
+    if (ctl.dead) return null;
+    j = await api(`/jobs/${enc(j.id)}`);
+  }
+  if (onProgress) onProgress(j);
+  if (j.status === 'failed' || j.status === 'timeout') { const e = new Error(j.error || 'The scan did not finish in time.'); e.status = j.http_status; throw e; }
+  return { job: j, res: j.result_key ? await api(`/screener/result?key=${enc(j.result_key)}`) : null };
+}
+const scanSummary = res => {
+  const c = res.counts, bars = res.evaluated_bars || [], when = bars.length ? (bars.length === 1 ? bars[0] : `${bars[0]} to ${bars[bars.length - 1]}`) : '—';
+  const parts = [`${c.match} match`, `${c.no_match} no match`, c.insufficient_data && `${c.insufficient_data} insufficient data`, c.no_data && `${c.no_data} no data`,
+    c.provider_error && `${c.provider_error} provider error`, c.rate_limited && `${c.rate_limited} rate limited`, c.invalid_symbol && `${c.invalid_symbol} invalid`, c.skipped && `${c.skipped} skipped`].filter(Boolean);
+  return h('div', { class: 'scan-sum' },
+    h('div', {}, h('span', { class: 'badge b-historical', title: 'Completed daily bars from the history provider; not live or intraday prices' }, '▤ Historical · daily bars'),
+      ' ', h('b', { text: res.universe.label }), ` · ${c.total} symbols · ${parts.join(' · ')}`),
+    h('div', { class: 'dim', text: `Evaluated on the completed daily bar of ${when}${res.as_of ? ` (as of ${res.as_of})` : ''} · scanned ${tsLocal(res.scan_ts)} · ${res.provider_requests} provider download${res.provider_requests === 1 ? '' : 's'}, ${res.cache_hits} from cache · ${nf(res.duration_ms / 1000, 1)}s` }),
+    res.status !== 'complete' ? note('warn', h('b', { text: res.status === 'cancelled' ? 'Scan cancelled. ' : 'Partial scan. ' }), ...(res.notes.length ? res.notes : ['Some symbols were not evaluated.'])) : '');
+};
+
+/* ---- Watchlists view */
+VIEWS.watchlists = async root => {
+  root.append(h('h1', { text: 'Watchlists' }), h('p', { class: 'sub', text: 'Your saved lists of instruments, kept on this server. Prices carry their own freshness badge (quote provider); RSI and trend come from completed daily bars and say which bar they describe.' }));
+  const listBody = h('div', {}), detail = h('div', {});
+  root.append(bento(panel('Your watchlists', listBody, 'Up to 20 lists of 50 symbols. Names must be unique.', null, 'c12 minw0'), h('div', { class: 'c12 minw0' }, detail)));
+  let d; listBody.replaceChildren(loading('Loading watchlists…'));
+  try { d = await wlLoad(); } catch (e) { listBody.replaceChildren(wlErr(e, () => render())); detail.replaceChildren(); return; }
+  if (cur() !== 'watchlists') return;
+  let sel = wlById(store.get('ws.wl.sel', '')) ? store.get('ws.wl.sel', '') : d.default_id;
+  const seq = { n: 0 };
+  const newIn = h('input', { class: 'inp', id: 'wl-new', maxlength: String(d.limits.name_max_length), placeholder: 'e.g. Swing ideas', autocomplete: 'off' }), newMsg = msgLine();
+  const newForm = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const name = newIn.value.trim(); if (!name) { newMsg.err('Enter a name.'); return; }
+    try { const w = await api('/watchlists', { name }); newIn.value = ''; sel = w.id; store.set('ws.wl.sel', sel); await wlLoad(); drawList(); drawDetail(); newMsg.ok(`Created “${w.name}”.`); } catch (x) { newMsg.err(x.message); } } },
+    h('div', { class: 'fld', style: 'flex:1 1 160px' }, h('label', { for: 'wl-new', text: 'New watchlist' }), newIn), h('button', { class: 'btn', type: 'submit', text: 'Create' }));
+  function drawList() {
+    const items = WL.data.watchlists.map(w => h('li', {}, h('button', { type: 'button', class: 'wl-item' + (w.id === sel ? ' act' : ''), 'aria-current': w.id === sel ? 'true' : 'false', 'data-id': w.id,
+      onclick: () => { sel = w.id; store.set('ws.wl.sel', sel); drawList(); drawDetail(); } },
+      h('span', { class: 'wl-name', text: w.name }), w.is_default ? h('span', { class: 'tag ok', text: 'DEFAULT' }) : '', h('span', { class: 'dim num', text: String(w.count) }))));
+    listBody.replaceChildren(h('div', { class: 'wl-top' }, h('ul', { class: 'wl-list', 'aria-label': 'Watchlists' }, items), h('div', { class: 'wl-new' }, newForm, newMsg)), legacyNote(WL.data.default_id, () => render()));
+  }
+  async function drawDetail(keepMsg) {
+    const w = wlById(sel); if (!w) { sel = WL.data.default_id; return drawDetail(); }
+    const my = ++seq.n, msg = keepMsg || msgLine();
+    const addIn = h('input', { class: 'inp', id: 'wl-add', maxlength: String(WL.data.limits.symbol_max_length), placeholder: 'e.g. NSE:TCS, AAPL, VOD.L', autocomplete: 'off', spellcheck: 'false' });
+    const refreshAll = async (m) => { await wlLoad(); if (my === seq.n) { drawList(); drawDetail(m); } };
+    const addForm = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const v = addIn.value.trim(); if (!v) { msg.err('Enter a symbol.'); return; }
+      try { const r = await wlAdd(w.id, v); msg.ok(`Added ${r.added}.`); addIn.value = ''; msg.refocus = true; refreshAll(msg); } catch (x) { msg.err(x.message); addIn.focus(); } } },
+      h('div', { class: 'fld', style: 'flex:1 1 200px' }, h('label', { for: 'wl-add', text: `Add a symbol to “${w.name}”` }), addIn), h('button', { class: 'btn pri', type: 'submit', text: 'Add' }));
+    // rename / default / delete
+    const renameIn = h('input', { class: 'inp', id: 'wl-rename', value: w.name, maxlength: String(WL.data.limits.name_max_length), autocomplete: 'off' });
+    const renameForm = h('form', { class: 'row', hidden: true, onsubmit: async e => { e.preventDefault();
+      try { await api(`/watchlists/${enc(w.id)}`, { name: renameIn.value, revision: w.revision }, 'PUT'); msg.ok('Renamed.'); refreshAll(msg); }
+      catch (x) { msg.err(x.message); if (x.status === 409 && x.code === 'stale_revision') refreshAll(msg); } } },
+      h('div', { class: 'fld', style: 'flex:1 1 180px' }, h('label', { for: 'wl-rename', text: 'New name' }), renameIn), h('button', { class: 'btn', type: 'submit', text: 'Save name' }),
+      h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => { renameForm.hidden = true; } }));
+    const delBtn = h('button', { class: 'btn sm', type: 'button', text: 'Delete…', disabled: WL.data.watchlists.length === 1, title: WL.data.watchlists.length === 1 ? 'The last watchlist cannot be deleted' : 'Delete this watchlist' });
+    const confirmRow = h('div', { class: 'note warn', hidden: true }, h('b', { text: `Delete “${w.name}” and its ${w.count} symbol${w.count === 1 ? '' : 's'}? ` }), 'This cannot be undone.',
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        h('button', { class: 'btn sm', type: 'button', text: 'Yes, delete', onclick: async () => { try { const r = await api(`/watchlists/${enc(w.id)}?revision=${w.revision}`, undefined, 'DELETE'); sel = r.default_id; store.set('ws.wl.sel', sel); const m = msgLine(); m.ok(`Deleted “${w.name}”.`); refreshAll(m); } catch (x) { msg.err(x.message); confirmRow.hidden = true; if (x.status === 409) refreshAll(msg); } } }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Keep it', onclick: () => { confirmRow.hidden = true; delBtn.focus(); } })));
+    delBtn.addEventListener('click', () => { confirmRow.hidden = false; confirmRow.querySelector('button').focus(); });
+    const actions = h('div', { class: 'btn-group', role: 'group', 'aria-label': 'Watchlist actions' },
+      h('button', { class: 'btn sm', type: 'button', text: 'Rename', onclick: () => { renameForm.hidden = false; renameIn.focus(); renameIn.select(); } }),
+      h('button', { class: 'btn sm', type: 'button', text: w.is_default ? 'Default ✓' : 'Make default', disabled: w.is_default, title: 'The default list is the one shown on Market Overview',
+        onclick: async () => { try { await api(`/watchlists/${enc(w.id)}/default`, {}); msg.ok(`“${w.name}” is now the default list.`); refreshAll(msg); } catch (x) { msg.err(x.message); } } }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Screen this list', disabled: !w.count, onclick: () => { store.set('ws.scr.pending', { universe: 'watchlist', watchlist_id: w.id }); go('screener'); } }),
+      h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh', title: 'Reload quotes and recompute daily technicals', onclick: () => { msg.clear(); msg.force = true; drawDetail(msg); msg.force = false; } }), delBtn);
+    const tableBox = h('div', {});
+    if (keepMsg && keepMsg.refocus) { keepMsg.refocus = false; setTimeout(() => addIn.focus(), 0); }   // keep typing symbols
+    detail.replaceChildren(panel(w.name, [h('div', { class: 'row wl-head' }, actions), renameForm, confirmRow, addForm, msg, h('div', { style: 'margin-top:10px' }, tableBox)],
+      'Last, change, volume and freshness come from the quote provider. RSI 14, trend (close vs SMA 50 vs SMA 200) and distance from SMA 50 are computed from completed daily bars (historical) and state the bar they describe.',
+      h('span', { class: 'dim', text: `${w.count} / ${WL.data.limits.max_symbols} symbols · updated ${tsLocal(w.updated_at)}` })));
+    if (!w.symbols.length) {
+      const quicks = ['AAPL', 'MSFT', 'NVDA', 'NSE:TCS', 'NSE:RELIANCE'];
+      tableBox.replaceChildren(empty('This watchlist is empty', 'Add a symbol above, or start with one of these:', h('div', { class: 'row', style: 'justify-content:center;gap:6px' },
+        quicks.map(s => h('button', { class: 'pill', type: 'button', text: '+ ' + s, onclick: async () => { try { await wlAdd(w.id, s); msg.ok(`Added ${s}.`); refreshAll(msg); } catch (x) { msg.err(x.message); } } })))));
+      return;
+    }
+    tableBox.replaceChildren(loading(`Loading quotes and daily technicals for ${w.count} symbols…`));
+    const [quotes, tech] = await Promise.all([quotesFor(w.symbols), techFor(w.symbols, !!keepMsg && keepMsg.force)]);
+    if (my !== seq.n || cur() !== 'watchlists') return;
+    const techBy = tech.rows;
+    const rows = w.symbols.map(s => ({ symbol: s, q: quotes[s] || {}, t: techBy[s] || null }));
+    const qChg = q => q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null;
+    const cols = [
+      { k: 'symbol', h: 'Symbol', row: 1, get: r => r.symbol, f: r => h('a', { href: '#/research', title: `Open ${r.symbol} in Instrument Research`, onclick: e => { e.preventDefault(); openResearch(r.symbol); }, text: r.symbol }) },
+      { k: 'last', h: 'Last', num: 1, get: r => r.q.price, f: r => r.q.price == null ? '—' : money(r.q.price, r.q.currency) },
+      { k: 'chg', h: 'Chg %', num: 1, get: r => qChg(r.q), f: r => signed(qChg(r.q)) },
+      { k: 'vol', h: 'Volume', num: 1, get: r => r.q.volume, f: r => big(r.q.volume) },
+      { k: 'fresh', h: 'Freshness', f: r => r.q.freshness ? badge(r.q) : '—' },
+      { k: 'rsi', h: 'RSI 14 (daily)', num: 1, get: r => r.t && r.t.metrics && r.t.metrics.rsi, f: r => r.t && r.t.metrics && r.t.metrics.rsi != null ? nf(r.t.metrics.rsi, 1) : h('span', { class: 'dim', title: r.t && r.t.bars_available ? `Needs at least 15 completed daily bars (has ${r.t.bars_available})` : 'No daily bars', text: '—' }) },
+      { k: 'trend', h: 'Trend (daily)', get: r => r.t && r.t.metrics && r.t.metrics.trend, f: r => trendEl(r.t && r.t.metrics && r.t.metrics.trend) },
+      { k: 'sma', h: 'vs SMA 50', num: 1, get: r => vsSma(r.t && r.t.metrics), f: r => signed(vsSma(r.t && r.t.metrics)) },
+      { k: 'bar', h: 'Daily bar', get: r => r.t && r.t.evaluated_bar, f: r => r.t && r.t.evaluated_bar ? r.t.evaluated_bar : (r.t ? statusTag(r.t) : (tech.error ? h('span', { class: 'dn', title: tech.error.message, text: 'unavailable' }) : '—')) },
+      { k: 'src', h: 'Source', f: r => h('span', { class: r.q.error ? 'dn' : 'dim', title: r.q.error || (r.q.selection_trail ? r.q.selection_trail.map(t => `${t.provider}: ${t.outcome}`).join('; ') : ''), text: r.q.error ? 'quote unavailable' : (r.q.provider || '—') + (r.q.from_cache ? ' (cached)' : '') }) },
+      { k: 'rm', h: '', f: r => h('button', { class: 'btn sm', type: 'button', 'aria-label': `Remove ${r.symbol} from ${w.name}`, text: 'Remove', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, r.symbol); msg.ok(`Removed ${r.symbol}.`); refreshAll(msg); } catch (x) { msg.err(x.message); e.target.disabled = false; } } }) }];
+    tableBox.replaceChildren(sortTable(cols, rows, { label: `Symbols in ${w.name}`, page: 25, state: S.wlSort || (S.wlSort = { k: null, desc: false, page: 0 }) }),
+      tech.error ? note('warn', h('b', { text: 'Daily technicals unavailable. ' }), tech.error.message) : '',
+      tech.notes.length ? note('warn', h('b', { text: 'Some technicals were not computed. ' }), ...tech.notes) : '');
+  }
+  drawList(); drawDetail();
+};
+
+/* ---- Screener view */
+const scrDefaults = () => ({ universe: 'us_large_caps', watchlist_id: '', custom: '', as_of: '',
+  price_min: '', price_max: '', chg_min: '', chg_max: '', chga_min: '', chga_max: '', psma_side: '', psma_period: 50,
+  sma_cond: '', sma_fast: 50, sma_slow: 200, sma_within: 5, ema_cond: '', ema_fast: 12, ema_slow: 26, ema_within: 5,
+  rsi_period: 14, rsi_min: '', rsi_max: '', rsi_zone: '', rsi_os: 30, rsi_ob: 70, vol_min: '', rvol_period: 20, rvol_min: '', rvol_max: '',
+  bb_pos: '', bb_period: 20, bb_k: 2, bb_pctb_min: '', bb_pctb_max: '', bb_squeeze: false, bb_sq_lb: 120 });
+const SCR_CHOICES = { psma_side: ['', 'above', 'below'], sma_cond: ['', 'above', 'below', 'crossed_up', 'crossed_down'], ema_cond: ['', 'above', 'below', 'crossed_up', 'crossed_down'],
+  rsi_zone: ['', 'oversold', 'overbought'], bb_pos: ['', 'above_upper', 'below_lower', 'inside'] };
+function loadScrCfg() {   // a stale or hand-edited saved state is reset field by field; the server validates every value again
+  const d = scrDefaults(), saved = store.get('ws.scr', {}), out = { ...d };
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return out;
+  for (const k of Object.keys(d)) {
+    const v = saved[k], dv = d[k];
+    if (v === undefined) continue;
+    if (SCR_CHOICES[k]) { if (SCR_CHOICES[k].includes(v)) out[k] = v; continue; }
+    if (typeof dv === 'boolean') { if (typeof v === 'boolean') out[k] = v; continue; }
+    if (typeof dv === 'number' || (dv === '' && /(min|max)$/.test(k))) { if (v === '' || (typeof v === 'number' && isFinite(v)) || (typeof v === 'string' && /^-?\d{0,13}(\.\d{0,8})?$/.test(v))) out[k] = v; continue; }
+    if (typeof v === 'string' && v.length <= 600) out[k] = v;
+  }
+  if (out.as_of && !/^\d{4}-\d{2}-\d{2}$/.test(out.as_of)) out.as_of = '';
+  return out;
+}
+// Builds the API request from the form state, checking the same bounds the server enforces (from /screener/capabilities).
+function scrBody(st, caps) {
+  const B = caps.bounds, errs = [], f = {};
+  const n = (label, v, b, int) => { if (v === '' || v == null) return null; const x = Number(v); if (!isFinite(x) || (int && !Number.isInteger(x))) { errs.push(`${label} must be ${int ? 'a whole number' : 'a number'}.`); return null; }
+    if (x < b[0] || x > b[1]) { errs.push(`${label} must be between ${b[0]} and ${b[1]}.`); return null; } return x; };
+  const pair = (label, lo, hi) => { if (lo != null && hi != null && lo > hi) errs.push(`${label}: the minimum is greater than the maximum.`); };
+  const put = (k, v) => { if (v != null) f[k] = v; };
+  put('price_min', n('Minimum price', st.price_min, B.price)); put('price_max', n('Maximum price', st.price_max, B.price)); pair('Price', f.price_min, f.price_max);
+  put('change_pct_min', n('Minimum change %', st.chg_min, B.change_pct)); put('change_pct_max', n('Maximum change %', st.chg_max, B.change_pct)); pair('Change %', f.change_pct_min, f.change_pct_max);
+  put('change_min', n('Minimum price change', st.chga_min, B.change)); put('change_max', n('Maximum price change', st.chga_max, B.change)); pair('Price change', f.change_min, f.change_max);
+  put('volume_min', n('Minimum volume', st.vol_min, B.volume));
+  if (st.psma_side) { const p = n('Price vs SMA period', st.psma_period, B.period, 1); if (p != null) f.price_vs_sma = { period: p, side: st.psma_side }; }
+  for (const [k, lab] of [['sma', 'SMA'], ['ema', 'EMA']]) if (st[k + '_cond']) {
+    const fa = n(`${lab} fast period`, st[k + '_fast'], B.period, 1), sl = n(`${lab} slow period`, st[k + '_slow'], B.period, 1), wi = n(`${lab} cross window`, st[k + '_within'], B.within, 1);
+    if (fa != null && sl != null && fa >= sl) errs.push(`${lab}: the fast period must be shorter than the slow period.`);
+    if (fa != null && sl != null && wi != null) f[k + '_cross'] = { fast: fa, slow: sl, condition: st[k + '_cond'], within: wi };
+  }
+  const rp = n('RSI period', st.rsi_period, B.rsi_period, 1), rmin = n('RSI minimum', st.rsi_min, B.rsi_value), rmax = n('RSI maximum', st.rsi_max, B.rsi_value); pair('RSI', rmin, rmax);
+  if (rp != null && (rmin != null || rmax != null || st.rsi_zone)) {
+    const r = { period: rp }; if (rmin != null) r.min = rmin; if (rmax != null) r.max = rmax;
+    if (st.rsi_zone) { const os = n('Oversold threshold', st.rsi_os, B.rsi_value), ob = n('Overbought threshold', st.rsi_ob, B.rsi_value); if (os != null && ob != null && os >= ob) errs.push('RSI: the oversold threshold must be below the overbought threshold.'); r.zone = st.rsi_zone; if (os != null) r.oversold = os; if (ob != null) r.overbought = ob; }
+    f.rsi = r;
+  }
+  const vp = n('Relative volume period', st.rvol_period, B.rvol_period, 1), vmin = n('Minimum relative volume', st.rvol_min, B.rvol), vmax = n('Maximum relative volume', st.rvol_max, B.rvol); pair('Relative volume', vmin, vmax);
+  if (vp != null && (vmin != null || vmax != null)) { f.rvol = { period: vp }; if (vmin != null) f.rvol.min = vmin; if (vmax != null) f.rvol.max = vmax; }
+  const bp = n('Bollinger period', st.bb_period, B.bb_period, 1), bk = n('Bollinger multiplier', st.bb_k, B.bb_k), pbl = n('Minimum %B', st.bb_pctb_min, B.pctb), pbh = n('Maximum %B', st.bb_pctb_max, B.pctb); pair('%B', pbl, pbh);
+  if (bp != null && bk != null && (st.bb_pos || pbl != null || pbh != null || st.bb_squeeze)) {
+    const b = { period: bp, k: bk }; if (st.bb_pos) b.position = st.bb_pos; if (pbl != null) b.pctb_min = pbl; if (pbh != null) b.pctb_max = pbh;
+    if (st.bb_squeeze) { const lb = n('Squeeze lookback', st.bb_sq_lb, B.squeeze_lookback, 1); if (lb != null) { b.squeeze = true; b.squeeze_lookback = lb; } }
+    f.bollinger = b;
+  }
+  const body = { universe: st.universe, filters: f };
+  if (st.universe === 'watchlist') { if (!st.watchlist_id) errs.push('Choose a watchlist.'); body.watchlist_id = st.watchlist_id; }
+  if (st.universe === 'custom') { const syms = st.custom.split(/[\s,]+/).map(s => s.trim()).filter(Boolean); if (!syms.length) errs.push('Type at least one symbol for a custom list.'); if (syms.length > caps.limits.max_symbols) errs.push(`A custom list holds at most ${caps.limits.max_symbols} symbols.`); body.symbols = syms; }
+  if (st.as_of) body.as_of = st.as_of;
+  return { body, errs };
+}
+
+VIEWS.screener = async root => {
+  root.append(h('h1', { text: 'Market Screener' }), h('p', { class: 'sub', text: 'Technical filters over a small, fixed universe of instruments — not the whole market. Every value comes from completed daily bars (historical data, not live prices); each row states the bar it was evaluated on.' }));
+  const top = h('div', { class: 'c12 minw0' }, loading('Loading screener settings…')); root.append(bento(top));
+  let caps; try { [caps] = await Promise.all([S.scrCaps ? Promise.resolve(S.scrCaps) : api('/screener/capabilities'), wlLoad().catch(() => null)]); S.scrCaps = caps; }
+  catch (e) { top.replaceChildren(errBox(e)); return; }
+  if (cur() !== 'screener') return;
+  const st = loadScrCfg(), pend = store.get('ws.scr.pending', null);
+  if (pend && pend.universe === 'watchlist') { st.universe = 'watchlist'; st.watchlist_id = String(pend.watchlist_id || ''); store.set('ws.scr.pending', null); }
+  const save = () => store.set('ws.scr', st), lists = (WL.data && WL.data.watchlists) || [];
+  if (st.universe === 'watchlist' && !lists.some(w => w.id === st.watchlist_id)) st.watchlist_id = lists.length ? WL.data.default_id : '';
+  if (st.universe === 'configured' && !caps.universes.some(u => u.id === 'configured')) st.universe = 'us_large_caps';
+  const D = caps.defaults, B = caps.bounds;
+
+  // ---- form controls (each bound to one field of st)
+  let uid = 0; const ctl = [];
+  const field = (label, el, hint) => { const id = el.id || (el.id = 'scr-f' + (++uid)); return h('div', { class: 'fld' }, h('label', { for: id, text: label }), el, hint ? h('span', { class: 'dim scr-hint', text: hint }) : ''); };
+  const numIn = (k, b, step, ph) => { const el = h('input', { class: 'inp sm', type: 'number', inputmode: 'decimal', step: step || 'any', min: String(b[0]), max: String(b[1]), placeholder: ph || 'any', value: String(st[k] ?? '') });
+    el.addEventListener('input', () => { st[k] = el.value === '' ? '' : el.value; save(); }); ctl.push(() => { el.value = String(st[k] ?? ''); }); return el; };
+  const selIn = (k, opts) => { const el = h('select', { class: 'sel sm' }, opts.map(([v, l]) => h('option', { value: v, text: l })));
+    el.value = String(st[k]); el.addEventListener('change', () => { st[k] = el.value; save(); onChange(); }); ctl.push(() => { el.value = String(st[k]); }); return el; };
+  const chkIn = (k, label) => { const el = h('input', { type: 'checkbox', checked: !!st[k] }); el.addEventListener('change', () => { st[k] = el.checked; save(); }); ctl.push(() => { el.checked = !!st[k]; }); return h('label', { class: 'pc-chk' }, el, label); };
+  const uniOpts = caps.universes.filter(u => u.id !== 'watchlist' || lists.length).map(u => [u.id, u.size ? `${u.label}` : u.label]);
+  const uniSel = selIn('universe', uniOpts);
+  const wlSel = selIn('watchlist_id', lists.map(w => [w.id, `${w.name} (${w.count})`]));
+  const customIn = h('textarea', { class: 'inp', rows: '2', maxlength: '600', placeholder: 'AAPL, MSFT, NSE:TCS, VOD.L', spellcheck: 'false', value: st.custom });
+  customIn.value = st.custom; customIn.addEventListener('input', () => { st.custom = customIn.value; save(); }); ctl.push(() => { customIn.value = st.custom; });
+  const asOf = h('input', { class: 'inp sm', type: 'date', value: st.as_of }); asOf.addEventListener('change', () => { st.as_of = asOf.value; save(); }); ctl.push(() => { asOf.value = st.as_of; });
+  const wlFld = field('Watchlist', wlSel), customFld = field('Symbols (comma or space separated)', customIn, `At most ${caps.limits.max_symbols}.`);
+  const members = h('div', {});
+  function onChange() {
+    wlFld.hidden = st.universe !== 'watchlist'; customFld.hidden = st.universe !== 'custom';
+    const u = caps.universes.find(x => x.id === st.universe), syms = u && u.symbols ? u.symbols : st.universe === 'watchlist' ? ((lists.find(w => w.id === st.watchlist_id) || {}).symbols || []) : null;
+    if (!syms) { members.replaceChildren(); return; }
+    const q = h('input', { class: 'inp sm', type: 'search', placeholder: 'Find a symbol', 'aria-label': 'Find a symbol in this universe' }), list = h('ul', { class: 'uni-list' });
+    const draw = () => { const t = q.value.trim().toUpperCase(), hit = syms.filter(s => !t || s.includes(t));
+      list.replaceChildren(...hit.map(s => h('li', {}, h('button', { type: 'button', class: 'pill', title: `Open ${s} in Instrument Research`, text: s, onclick: () => openResearch(s) }))), ...(hit.length ? [] : [h('li', { class: 'dim', text: 'No symbol in this universe matches.' })])); };
+    q.addEventListener('input', draw); draw();
+    members.replaceChildren(h('details', { class: 'uni' }, h('summary', { text: `${syms.length} symbol${syms.length === 1 ? '' : 's'} in this universe${u && u.description ? ' — ' + u.description : ''}` }), q, list));
+  }
+  const cond = [['', 'Off'], ['above', 'Fast above slow'], ['below', 'Fast below slow'], ['crossed_up', 'Crossed above'], ['crossed_down', 'Crossed below']];
+  const grp = (title, wide, ...kids) => h('fieldset', { class: 'scr-grp' + (wide ? ' wide' : '') }, h('legend', { text: title }), h('div', { class: 'scr-fields' }, ...kids));
+  const form = h('form', { class: 'scr-form', 'aria-label': 'Screener filters', onsubmit: e => { e.preventDefault(); scan(); } },
+    h('div', { class: 'scr-uni' }, field('Universe', uniSel), wlFld, customFld, field('Evaluate as of (optional)', asOf, 'Blank = the latest completed daily bar.'), members),
+    h('div', { class: 'scr-grid' },
+      grp('Price', false, field('Min price', numIn('price_min', B.price)), field('Max price', numIn('price_max', B.price)),
+        field('Min change %', numIn('chg_min', B.change_pct)), field('Max change %', numIn('chg_max', B.change_pct)),
+        field('Min price change', numIn('chga_min', B.change)), field('Max price change', numIn('chga_max', B.change))),
+      grp('Trend', true, field('Close vs SMA', selIn('psma_side', [['', 'Off'], ['above', 'Above'], ['below', 'Below']])), field('SMA period', numIn('psma_period', B.period, 1)),
+        field('SMA cross', selIn('sma_cond', cond)), field('SMA cross: fast', numIn('sma_fast', B.period, 1)), field('SMA cross: slow', numIn('sma_slow', B.period, 1)),
+        field('SMA cross: within bars', numIn('sma_within', B.within, 1), 'For “crossed”'),
+        field('EMA cross', selIn('ema_cond', cond)), field('EMA cross: fast', numIn('ema_fast', B.period, 1)), field('EMA cross: slow', numIn('ema_slow', B.period, 1)),
+        field('EMA cross: within bars', numIn('ema_within', B.within, 1), 'For “crossed”')),
+      grp('RSI (Wilder)', false, field('Period', numIn('rsi_period', B.rsi_period, 1)), field('Min RSI', numIn('rsi_min', B.rsi_value)), field('Max RSI', numIn('rsi_max', B.rsi_value)),
+        field('Zone', selIn('rsi_zone', [['', 'Off'], ['oversold', 'Oversold'], ['overbought', 'Overbought']])), field('Oversold ≤', numIn('rsi_os', B.rsi_value)), field('Overbought ≥', numIn('rsi_ob', B.rsi_value))),
+      grp('Volume', false, field('Min volume', numIn('vol_min', B.volume, 1)), field('Rel. volume period', numIn('rvol_period', B.rvol_period, 1), 'Prior bars averaged'),
+        field('Min rel. volume ×', numIn('rvol_min', B.rvol), 'e.g. 2 = spike'), field('Max rel. volume ×', numIn('rvol_max', B.rvol))),
+      grp('Bollinger Bands', true, field('Position', selIn('bb_pos', [['', 'Off'], ['above_upper', 'Above upper'], ['below_lower', 'Below lower'], ['inside', 'Inside bands']])),
+        field('Period', numIn('bb_period', B.bb_period, 1)), field('Multiplier (σ)', numIn('bb_k', B.bb_k, 0.5)), field('Min %B', numIn('bb_pctb_min', B.pctb)), field('Max %B', numIn('bb_pctb_max', B.pctb)),
+        h('div', { class: 'fld' }, h('span', { class: 'lbl', text: 'Squeeze' }), chkIn('bb_squeeze', 'Width at its low')), field('Squeeze lookback', numIn('bb_sq_lb', B.squeeze_lookback, 1)))));
+  const formErr = h('div', { class: 'pc-err', role: 'alert' });
+  const scanBtn = h('button', { class: 'btn pri', type: 'button', text: 'Scan', onclick: () => scan() });
+  const cancelBtn = h('button', { class: 'btn', type: 'button', text: 'Cancel scan', hidden: true });
+  const resetBtn = h('button', { class: 'btn', type: 'button', text: 'Reset filters', title: 'Restore the default universe and clear every filter', onclick: () => { Object.assign(st, scrDefaults()); save(); ctl.forEach(f => f()); onChange(); formErr.textContent = ''; } });
+  const prog = h('progress', { max: '1', value: '0', class: 'scr-prog', 'aria-label': 'Scan progress' }), progTxt = h('span', { class: 'dim', role: 'status', 'aria-live': 'polite' });
+  const progRow = h('div', { class: 'row scr-progrow', hidden: true }, prog, progTxt);
+  const resBox = h('div', {}), addSel = h('select', { class: 'sel sm', id: 'scr-addto' }, lists.map(w => h('option', { value: w.id, text: w.name }))), addMsg = msgLine();
+  if (WL.data) addSel.value = store.get('ws.scr.addto', WL.data.default_id);
+  if (!addSel.value && lists.length) addSel.value = WL.data.default_id;
+  addSel.addEventListener('change', () => store.set('ws.scr.addto', addSel.value));
+  const addBar = lists.length ? h('div', { class: 'row scr-addbar' }, h('div', { class: 'fld' }, h('label', { for: 'scr-addto', text: 'Add results to' }), addSel), addMsg) : '';
+  top.replaceChildren(panel('Filters', [form, formErr, h('div', { class: 'row', style: 'margin-top:10px' }, scanBtn, cancelBtn, resetBtn), progRow],
+    `Daily completed bars over ${caps.lookback} from ${caps.provider === 'yahoo' ? 'Yahoo Finance (yfinance)' : caps.provider}. A scan covers at most ${caps.limits.max_symbols} symbols and makes at most ${caps.limits.max_fetches_per_scan} new downloads (${caps.limits.concurrency} at a time); downloaded symbols are reused from the cache.`));
+  root.append(bento(panel('Results', [addBar, resBox], 'Filters are combined with AND. “Insufficient data” means a filter could not be evaluated (too little history or no volume); it is never counted as a match or a miss. Missing values sort last.', null, 'c12 minw0')));
+  onChange();
+  const ctlScan = { dead: false };
+  window.addEventListener('hashchange', () => { ctlScan.dead = true; }, { once: true });
+
+  function renderResults(res) {
+    if (!res) { resBox.replaceChildren(empty('Nothing evaluated', 'The scan was cancelled before any symbol was evaluated.')); return; }
+    const shown = res.rows, inTarget = () => new Set((wlById(addSel.value) || { symbols: [] }).symbols);
+    const m = r => r.metrics || {};
+    const cols = [
+      { k: 'symbol', h: 'Symbol', row: 1, get: r => r.symbol, f: r => h('a', { href: '#/research', title: `Open ${r.symbol} in Instrument Research`, onclick: e => { e.preventDefault(); openResearch(r.symbol); }, text: r.symbol }) },
+      { k: 'status', h: 'Result', get: r => Object.keys(ROW_STATUS).indexOf(r.status), f: r => statusTag(r), title: 'Sort by result (matches first)' },
+      { k: 'close', h: 'Close', num: 1, get: r => m(r).close, f: r => m(r).close == null ? '—' : money(m(r).close, r.currency) },
+      { k: 'chg', h: 'Chg %', num: 1, get: r => m(r).change_pct, f: r => signed(m(r).change_pct) },
+      { k: 'vol', h: 'Volume', num: 1, get: r => m(r).volume, f: r => big(m(r).volume) },
+      { k: 'rvol', h: 'Rel. vol', num: 1, get: r => m(r).rvol, f: r => m(r).rvol == null ? '—' : nf(m(r).rvol, 2) + '×', title: 'Sort by relative volume (bar volume ÷ mean of the previous bars)' },
+      { k: 'rsi', h: 'RSI', num: 1, get: r => m(r).rsi, f: r => m(r).rsi == null ? '—' : nf(m(r).rsi, 1) },
+      { k: 'sma', h: 'vs SMA 50', num: 1, get: r => vsSma(m(r)), f: r => signed(vsSma(m(r))) },
+      { k: 'trend', h: 'Trend', get: r => m(r).trend, f: r => trendEl(m(r).trend) },
+      { k: 'vola', h: 'Vol. 20d', num: 1, get: r => m(r).volatility_20d, f: r => m(r).volatility_20d == null ? '—' : nf(m(r).volatility_20d, 1) + '%', title: 'Sort by annualised 20-day volatility' },
+      { k: 'bar', h: 'Daily bar', get: r => r.evaluated_bar, f: r => r.evaluated_bar || '—' },
+      { k: 'why', h: 'Checks', f: r => r.checks.length ? h('details', { class: 'why' }, h('summary', { text: `${r.checks.filter(c => c.pass === true).length}/${r.checks.length} pass` }),
+          h('ul', {}, r.checks.map(c => h('li', { class: c.pass === true ? 'up' : c.pass === false ? 'dn' : 'wn', text: `${c.pass === true ? '✓' : c.pass === false ? '✕' : '?'} ${c.label}${c.pass == null ? ' — not enough data' : ''}` })))) : (r.reason ? h('span', { class: 'dim', title: r.reason, text: r.reason.length > 60 ? r.reason.slice(0, 59) + '…' : r.reason }) : h('span', { class: 'dim', text: 'no filters' })) },
+      { k: 'add', h: '', f: r => { const has = inTarget().has(r.symbol); return h('button', { class: 'btn sm', type: 'button', disabled: !lists.length || has, 'aria-label': has ? `${r.symbol} is already in the selected watchlist` : `Add ${r.symbol} to the selected watchlist`, text: has ? 'Listed' : '+ Add',
+          onclick: async e => { const b = e.target; b.disabled = true; try { await wlAdd(addSel.value, r.symbol); await wlLoad(); b.textContent = 'Listed'; addMsg.ok(`Added ${r.symbol} to “${(wlById(addSel.value) || {}).name}”.`); } catch (x) { addMsg.err(x.message); b.disabled = x.code === 'duplicate_symbol'; if (x.code === 'duplicate_symbol') b.textContent = 'Listed'; } } }); } }];
+    const st0 = S.scrSort || (S.scrSort = { k: 'status', desc: false, page: 0 });
+    const matches = res.counts.match;
+    resBox.replaceChildren(scanSummary(res), matches === 0 && res.counts.evaluated ? note('warn', h('b', { text: 'No symbol matched every filter. ' }), 'Loosen a filter or choose a different universe. All evaluated symbols are listed below.') : '',
+      sortTable(cols, shown, { label: 'Screener results', page: 25, state: st0 }));
+    addSel.onchange = () => { store.set('ws.scr.addto', addSel.value); renderResults(res); };
+  }
+  async function scan() {
+    const { body, errs } = scrBody(st, caps);
+    if (errs.length) { formErr.textContent = errs.join(' '); return; }
+    formErr.textContent = ''; scanBtn.disabled = true; cancelBtn.hidden = false; cancelBtn.disabled = false; progRow.hidden = false; prog.value = 0; progTxt.textContent = 'Starting scan…';
+    const c = { dead: false }; ctlScan.dead = false; const my = ++scanSeq.n;
+    cancelBtn.onclick = async () => { cancelBtn.disabled = true; progTxt.textContent = 'Cancelling after the symbols already in progress…'; if (c.id) { try { await api(`/jobs/${enc(c.id)}/cancel`, {}); } catch { /* the scan finishes on its own */ } } };
+    try {
+      const out = await runScan(body, j => { if (my !== scanSeq.n) return; const p = j.progress || { done: 0, total: 0 }; prog.max = Math.max(1, p.total); prog.value = p.done;
+        progTxt.textContent = j.status === 'queued' ? 'Queued behind another scan…' : `${p.done} of ${p.total} symbols · ${p.provider_requests || 0} downloads · ${p.cache_hits || 0} from cache`; }, c);
+      if (!out || my !== scanSeq.n || ctlScan.dead) return;
+      S.scrLast = out.res; renderResults(out.res); progTxt.textContent = out.res ? `Done: ${out.res.counts.total} symbols in ${nf(out.res.duration_ms / 1000, 1)}s.` : 'Cancelled.';
+    } catch (e) { if (my === scanSeq.n) { resBox.replaceChildren(errBox(e)); progTxt.textContent = 'Scan failed.'; } }
+    finally { if (my === scanSeq.n) { scanBtn.disabled = false; cancelBtn.hidden = true; } }
+  }
+  const scanSeq = { n: 0 };
+  if (S.scrLast) renderResults(S.scrLast);
+  else resBox.replaceChildren(empty('No scan yet', 'Choose a universe and filters, then press Scan. With no filters every symbol that has data is listed.'));
+};
 
 VIEWS.forecast = async root => {
   root.append(h('h1', { text: 'Forecast Lab' }), h('p', { class: 'sub', text: 'Next-trading-day close from Linear Regression and an LSTM, compared against naive baselines on the same out-of-sample days. Training runs in the background; quote refreshes never retrain.' }));
@@ -1566,7 +1979,7 @@ window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); v
 /* ---------------------------------------------------------------- keyboard shortcuts */
 // "/" symbol box · "?" shortcut list · "g" then a letter jumps to a section. Ignored while typing in a field,
 // with Ctrl/Alt/Meta held (browser and OS shortcuts win), and while a modal dialog is open.
-const NAV_KEYS = { o: 'overview', r: 'research', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', h: 'health', s: 'settings' };
+const NAV_KEYS = { o: 'overview', r: 'research', w: 'watchlists', n: 'screener', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', h: 'health', s: 'settings' };
 let gPressedAt = 0, kbdReturnFocus = null;
 function openShortcuts() {
   const d = $('#kbd-help'); if (!d || d.open) return;
@@ -1592,7 +2005,7 @@ document.querySelectorAll('#top-pills .pill').forEach(b => {
   b.addEventListener('click', () => setSymbol(b.dataset.sym));
 });
 $('#refresh').value = prefs.refresh; $('#refresh').addEventListener('change', e => { prefs.refresh = +e.target.value; store.set('ws.prefs', prefs); schedule(); });
-$('#refresh-now').addEventListener('click', () => { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(); });
+$('#refresh-now').addEventListener('click', () => { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(false); });
 const themeSel = $('#theme-sel');
 if (themeSel) {
   themeSel.value = getTheme();

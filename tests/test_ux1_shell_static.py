@@ -72,7 +72,7 @@ def test_tape_motion_can_be_stopped():
 
 def test_navigation_shortcuts_match_the_rail_and_the_help_dialog():
     keys = dict(re.findall(r"(\w): '(\w+)'", JS[JS.index("const NAV_KEYS"):].split("};", 1)[0]))
-    assert len(keys) == 10
+    assert len(keys) == 12   # Sprint 3 added g w (Watchlists) and g n (Market Screener)
     for html in (TPL, PUB):
         for letter, route in keys.items():
             assert f'href="#/{route}" aria-keyshortcuts="g {letter}"' in html, (letter, route)

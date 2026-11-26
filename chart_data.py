@@ -81,7 +81,8 @@ class ChartRequestError(ValueError):
 
 
 _PATH_RE = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\|/(?:home|Users|root|tmp|var|etc|opt|mnt)/)[^\s'\"<>]*")
-_KV_SECRET_RE = re.compile(r"(?i)\b(token|key|secret|password|passwd|pwd|cookie|session)(\s*[:=]\s*)[^\s&'\",;]+")
+# Also catches compound names (apikey=, access_token:, x-api-key=, client_secret=), not only a bare "key=".
+_KV_SECRET_RE = re.compile(r"(?i)\b([\w-]*(?:token|key|secret|password|passwd|pwd|cookie|session|auth)[\w-]*)(\s*[:=]\s*)[^\s&'\",;]+")
 
 
 def safe_error_message(e: BaseException, limit: int = 240) -> str:

@@ -6,7 +6,8 @@ disagree, the code (and the README) win.
 
 Contents: Data sources · Validation · LSTM target · Confidence · Checkpointing · Ensemble · Date alignment ·
 Model failure · Backtest weighting · Backtesting · Logging · Numerical robustness · Security · Reproducibility ·
-Scilab · Design notes · Interactive chart (candles, indicators, benchmark) · Release notices (V17–V20).
+Scilab · Design notes · Interactive chart (candles, indicators, benchmark) · Watchlists and market screener ·
+Release notices (V17–V20).
 
 ## Data sources -- covering "all types of stocks"
 
@@ -776,6 +777,89 @@ excluded and counted, never interpolated; fewer than two common bars → `insuff
 stock prices are split/dividend-adjusted while index levels are price indices (the comparison favours the stock by
 its dividend yield); different exchanges trade different hours (and intraday overlap across time zones is usually
 empty); no currency conversion is applied.
+
+## Watchlists and market screener
+
+Code: `watchlists.py`, `screener.py` (reusing `market_data.get_candles`, `chart_data.normalize_candles` /
+`last_bar_partial` and `indicators.py`), `webapp/static/ws.js` (`VIEWS.watchlists`, `VIEWS.screener`). Tests:
+`tests/test_screener_watchlists.py`, `tests/test_screener_e2e.py`.
+
+### Universe (bounded, documented, not the whole market)
+
+| Universe | Members |
+|---|---|
+| `nse_large_caps` | 25 curated NSE listings: RELIANCE, TCS, HDFCBANK, INFY, ICICIBANK, HINDUNILVR, ITC, SBIN, BHARTIARTL, KOTAKBANK, LT, AXISBANK, BAJFINANCE, ASIANPAINT, MARUTI, HCLTECH, SUNPHARMA, TITAN, ULTRACEMCO, WIPRO, NESTLEIND, POWERGRID, NTPC, ONGC, TECHM |
+| `us_large_caps` | 25 curated US listings: AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, BRK-B, JPM, V, UNH, XOM, JNJ, WMT, PG, MA, HD, AVGO, LLY, COST, KO, PEP, ORCL, NFLX, AMD |
+| `indices_etfs` | ^NSEI, ^BSESN, ^NSEBANK, ^GSPC, ^IXIC, ^DJI, SPY, QQQ, IWM, NSE:NIFTYBEES |
+| `watchlist` | the symbols of one watchlist (≤ 50) |
+| `custom` | up to 50 symbols typed by the user (validated, de-duplicated) |
+| `configured` | `SCREENER_CUSTOM_UNIVERSE` (operator-set; invalid entries ignored; capped at 50) |
+
+The curated lists are a fixed selection of large, liquid listings for this workstation. They are **not** index
+replicas, are not rebalanced, and membership changes (listings, renames, delistings) are not tracked. Indices report
+no traded volume, so volume-based filters are *unknown* for them.
+
+### Data and timing
+
+* Timeframe: **daily**, one year of bars (the same request and cache entry as the Research chart's Daily / 1y view).
+  Bars are normalised exactly as for the chart (invalid bars dropped and counted, never repaired; gaps never filled).
+* **Evaluated bar:** the newest *completed* daily bar. A bar whose exchange session is still trading
+  (`chart_data.last_bar_partial`) is removed first. Each row reports `evaluated_bar`; the scan reports `scan_ts`.
+* **No look-ahead:** with `as_of`, every bar dated after it is removed *before* any calculation, and every indicator
+  is a trailing window over the remaining bars. `evaluate()` only ever sees bars up to the evaluated bar. Tests check
+  that appending or altering later bars cannot change an evaluation.
+* Freshness: screener values are **historical** daily bars. The watchlist table shows the quote (with its own
+  live/delayed/cached badge) separately from the daily technicals.
+
+### Metrics and filter definitions (value at the evaluated bar *i*)
+
+| Metric / filter | Definition |
+|---|---|
+| Change, change % | Cᵢ − Cᵢ₋₁ and (Cᵢ / Cᵢ₋₁ − 1) × 100 (previous completed daily close) |
+| Price vs SMA(*p*) | Cᵢ above / below `sma_strict(C, p)`ᵢ |
+| SMA / EMA position | fast(*f*) above / below slow(*s*) at *i*, *f* < *s*; SMA = `sma_strict`, EMA = `ema_seeded` (α = 2/(n+1), SMA seed) |
+| Crossed up / down within *w* | some *j* in (*i*−*w*, *i*] with fastⱼ₋₁ ≤ slowⱼ₋₁ and fastⱼ > slowⱼ (mirror for down), **and** fast is still above (below) slow at *i*. Needs valid values for bars *i*−*w* … *i* |
+| RSI(*n*) | Wilder RSI (`indicators.rsi`); range filter `min ≤ RSI ≤ max`; oversold `RSI ≤ oversold` (default 30); overbought `RSI ≥ overbought` (default 70) |
+| Volume | the evaluated bar's volume; `volume_min` |
+| Relative volume (*n*, default 20) | Vᵢ / mean(Vᵢ₋ₙ … Vᵢ₋₁): the evaluated bar's volume over the mean of the *n* **previous** bars (the bar itself is excluded). Unknown if any of those volumes is missing or the mean is 0. A *volume spike* is `rvol ≥ threshold` (e.g. 2×) |
+| Bollinger (*n*, *k*) | `indicators.bollinger` (population σ); position: above upper (Cᵢ > U), below lower (Cᵢ < L), inside (L ≤ Cᵢ ≤ U); %B = (Cᵢ − L)/(U − L); band width = (U − L)/M |
+| Squeeze (look-back *L*, default 120) | band width at *i* is the lowest of the last *L* bars including *i*; needs *L* valid widths (*n* + *L* − 1 bars) |
+| Trend (display) | up: Cᵢ > SMA50 > SMA200; down: Cᵢ < SMA50 < SMA200; otherwise mixed; unknown with fewer than 200 bars |
+| Volatility 20d (display) | sample standard deviation of the last 20 daily log returns × √252 × 100 |
+
+Combination: all active filters must pass (AND). Each filter yields pass / fail / unknown; any fail → `no_match`;
+otherwise any unknown → `insufficient_data` (never a match, never a miss); otherwise `match`. Missing metrics are
+`null`, never zero. Reported values are rounded to 6 decimals; decisions use unrounded values.
+
+Validation (`tests/test_screener_watchlists.py`): every filter against hand-built series and independent
+implementations (mean, seeded EMA, Wilder RSI, population σ, log-return volatility), boundary values, AND semantics,
+no-look-ahead, partial-bar exclusion.
+
+### Request control, caching and failures
+
+* At most `SCREENER_MAX_SYMBOLS` (50) per scan; larger requests are rejected before any download.
+* At most `SCREENER_MAX_FETCHES` (30) **uncached** downloads per scan. Further uncached symbols are `skipped` with the
+  reason; cached ones are still evaluated; scanning again continues from the cache.
+* At most `SCREENER_CONCURRENCY` (3) downloads in flight process-wide; scans run one at a time on their own worker
+  (they never queue behind a model fit); identical in-flight scans share one job; the scan route is rate limited per IP.
+* After a provider rate limit, no further downloads start in that scan (`rate_limited`, then `skipped`). A provider
+  error affects only its symbol (`provider_error` / `no_data`). No new symbol starts after
+  `SCREENER_SCAN_DEADLINE_SECONDS` (90).
+* Per-symbol data goes through `MarketDataService.get_candles` (TTL cache ≥ 15 min for daily bars, negative cache for
+  recent failures, single-flight, one bounded retry). Error text is sanitised (secrets, `key=`-style values and file
+  paths removed). Measured offline with a simulated 200 ms provider latency: a cold 25-symbol scan made 25 downloads
+  with at most 3 in flight (~2.5 s); repeating it made 0 downloads (~0.15 s).
+* Cancellation is cooperative: symbols not yet started are `skipped`; downloads already running finish. Abandoned
+  scans (the user leaves the page) finish in the background within the same limits.
+
+### Watchlist persistence
+
+One JSON document (`version`, `revision`, `default_id`, `watchlists[]` with `id`, `name`, `symbols`, `revision`,
+timestamps). Every change is read-modify-write under a process lock plus an OS file lock (`<file>.lock`), written to
+a temp file, fsync'd and atomically replaced; the previous document is kept as `<file>.bak`. Per-list revisions give
+optimistic concurrency between tabs. A document that fails validation is never overwritten: reads and writes return
+`state_unreadable` until *recover*, which renames the bad file to `<file>.corrupt-<UTC timestamp>` (never deleted),
+restores the backup if it is valid, or starts a fresh default list. Only symbols and names are stored; no market data.
 
 ## Release notices (V17–V20, historical)
 

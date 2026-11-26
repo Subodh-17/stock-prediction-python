@@ -985,3 +985,52 @@ kbd {
 .pc-foot { padding-top: 6px; font-size: 11px; display: grid; gap: 2px; }
 .kbd-sub { text-align: left; color: var(--mut); font-weight: 600; padding-top: 8px; }
 @media (max-width: 860px) { .pc-actions { margin-left: 0; } .pc-iname { min-width: 0; } }
+
+/* ─── Sprint 3: watchlists & screener ──────────────────────────────────── */
+.wn { color: var(--warn); }
+.minw0 { min-width: 0; }   /* grid item may shrink below its table's width; the table scrolls inside .tw instead */
+.wl-msg { min-height: 1.3em; font-size: 12px; margin-top: 4px; }
+.wl-msg.ok { color: var(--gain); }
+.wl-msg.err { color: var(--loss); }
+.wl-top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: flex-start; justify-content: space-between; }
+.wl-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 320px; min-width: 0; }
+.wl-new { flex: 0 1 340px; min-width: 0; }
+.wl-item { min-width: 150px; max-width: 300px; display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: transparent; border: 1px solid var(--line);
+  border-radius: var(--r); color: var(--tx); cursor: pointer; font: inherit; font-size: 13px; text-align: left; }
+.wl-item:hover { border-color: var(--line2); background: var(--raise); }
+.wl-item.act { border-color: var(--acc); background: var(--acc-dim); }
+.wl-item:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+.wl-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.wl-head { justify-content: flex-start; margin-bottom: 8px; }
+.th-sort { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; text-align: inherit; white-space: nowrap; }
+.th-sort:hover { color: var(--tx); }
+.th-sort:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.st-table td, .st-table th { white-space: nowrap; }
+.st-pager { justify-content: flex-end; align-items: center; margin-top: 8px; }
+.tag.st.up { color: var(--gain); border-color: var(--gain); background: var(--gain-dim); }
+.tag.st.dn { color: var(--loss); border-color: var(--loss); background: var(--loss-dim); }
+.tag.st.wn { color: var(--warn); border-color: var(--warn); background: var(--amber-dim); }
+.scr-uni { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; align-items: start; }
+.scr-uni .inp, .scr-uni .sel { width: 100%; }
+.scr-uni textarea.inp { resize: vertical; min-height: 34px; }
+.uni { grid-column: 1 / -1; font-size: 12px; }
+.uni > summary { cursor: pointer; color: var(--mut); }
+.uni .inp { width: min(240px, 100%); margin-top: 8px; }
+.uni-list { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; padding: 0; margin: 8px 0 0; }
+.scr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; margin-top: 12px; }
+.scr-grp { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px 10px; margin: 0; min-width: 0; }
+.scr-grp legend { color: var(--tx); font-weight: 600; font-size: 12px; padding: 0 4px; }
+.scr-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.scr-fields .inp, .scr-fields .sel { width: 100%; min-width: 0; }
+.scr-grp.wide { grid-column: span 2; }
+.scr-grp.wide .scr-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.scr-hint { font-size: 11px; }
+.scr-progrow { align-items: center; margin-top: 8px; }
+.scr-prog { width: min(320px, 100%); accent-color: var(--acc); }
+.scan-sum { margin-bottom: 8px; display: grid; gap: 4px; font-size: 12px; }
+.scr-addbar { align-items: flex-end; margin-bottom: 8px; }
+.why > summary { cursor: pointer; color: var(--acc); font-size: 12px; }
+.why ul { margin: 4px 0 0; padding-left: 0; list-style: none; font-size: 11px; white-space: normal; min-width: 220px; }
+.fld[hidden], .row[hidden], form[hidden], .note[hidden], .scr-progrow[hidden], .btn[hidden] { display: none; }
+@media (max-width: 1160px) { .scr-grp.wide .scr-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 860px) { .scr-grp.wide { grid-column: auto; } .scr-fields, .scr-grp.wide .scr-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
