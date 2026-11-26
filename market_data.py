@@ -641,6 +641,7 @@ class MarketDataService:
         self.providers: List[QuoteProvider] = providers if providers is not None else [UpstoxQuoteProvider(), YahooProvider()]
         self.quote_cache = TTLCache(512)
         self.history_cache = TTLCache(64)
+        self.candle_cache = TTLCache(96)        # interactive-chart frames (any timeframe); separate so charts never evict daily history
         self.failure_cache = TTLCache(64)       # recent history FAILURES: a failing provider is not re-hit on every refresh
         self.failure_cache_hits = 0
         self.flight = SingleFlight()
@@ -814,23 +815,69 @@ class MarketDataService:
         self.history_cache.set(key, payload, config.HISTORY_TTL_SECONDS)
         return {**payload, "from_cache": False, "cache_age_seconds": 0.0}
 
+    # -- chart candles (any supported timeframe) -----------------------------
+    def get_candles(self, raw_symbol: str, interval: str, period: str, *, ttl: float) -> dict:
+        """Raw OHLCV frame for the interactive chart (chart_data validates interval/period and normalises the frame).
+
+        Same safeguards as get_history: TTL cache, negative cache for recent failures, single-flight so concurrent identical
+        requests share ONE upstream call, bounded retries. The frame keeps the provider's timezone (keep_tz=True); callers
+        must treat it as read-only.
+        """
+        inst = resolve_instrument(raw_symbol)
+        key = f"c|{inst.key}|{period}|{interval}"
+        hit = self.candle_cache.get(key)
+        if hit:
+            payload, age, _ = hit
+            return {**payload, "from_cache": True, "cache_age_seconds": round(age, 1)}
+        failed = self.failure_cache.get(key)
+        if failed:
+            (kind, msg, retry_after), age, _ = failed
+            self.failure_cache_hits += 1
+            note = f" (recent failure, not retried for {max(1, int(config.HISTORY_FAILURE_TTL_SECONDS - age))}s)"
+            if kind == "rate_limited":
+                raise RateLimited(msg + note, retry_after=retry_after)
+            raise ProviderError(msg + note, retryable=False, kind=kind if kind == "no_data" else "recent_failure")
+
+        def work():
+            from data_sources import yfinance_source
+            t0 = time.perf_counter()
+            df = call_with_backoff(lambda: _history_or_raise(yfinance_source, inst.yahoo_symbol, period, interval, keep_tz=True),
+                                   retries=1)
+            ms = (time.perf_counter() - t0) * 1000
+            self.timings["history"].append(ms)
+            perf.record("candles.upstream", ms)
+            return {"instrument": inst.to_dict(), "provider": "yahoo", "frame": df,
+                    "retrieved_ts": datetime.now(timezone.utc).isoformat(), "latency_ms": round(ms, 1)}
+
+        try:
+            payload = self.flight.do(key + "|flight", work)
+        except (ProviderError, RateLimited) as e:
+            if isinstance(e, RateLimited):
+                self.failure_cache.set(key, ("rate_limited", str(e), e.retry_after), max(config.HISTORY_FAILURE_TTL_SECONDS, e.retry_after or 0))
+            elif getattr(e, "kind", "") != "client_init":
+                kind = "no_data" if getattr(e, "kind", "") == "no_data" else "error"
+                self.failure_cache.set(key, (kind, str(e), None), config.HISTORY_FAILURE_TTL_SECONDS)
+            raise
+        self.candle_cache.set(key, payload, ttl)
+        return {**payload, "from_cache": False, "cache_age_seconds": 0.0}
+
     def health(self) -> dict:
         def pct(dq, p):
             v = sorted(dq)
             return round(v[min(len(v) - 1, int(len(v) * p))], 1) if v else None
         return {
             "providers": [{**p.describe(), **p.health.snapshot()} for p in self.providers],
-            "caches": {"quote": self.quote_cache.stats(), "history": self.history_cache.stats()},
+            "caches": {"quote": self.quote_cache.stats(), "history": self.history_cache.stats(), "candles": self.candle_cache.stats()},
             "coalesced_requests": self.flight.coalesced, "history_failure_cache_hits": self.failure_cache_hits,
             "measured_latency_ms": {k: {"median": pct(v, 0.5), "p95": pct(v, 0.95), "samples": len(v)}
                                     for k, v in self.timings.items()},
         }
 
 
-def _history_or_raise(src, ysym, period, interval):
+def _history_or_raise(src, ysym, period, interval, **kw):
     from data_sources.base import DataSourceError
     try:
-        return src.fetch(ysym, period, interval, max_retries=0)
+        return src.fetch(ysym, period, interval, max_retries=0, **kw)
     except DataSourceError as e:
         msg = str(e).lower()
         if "impersonat" in msg:

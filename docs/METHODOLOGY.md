@@ -6,7 +6,7 @@ disagree, the code (and the README) win.
 
 Contents: Data sources · Validation · LSTM target · Confidence · Checkpointing · Ensemble · Date alignment ·
 Model failure · Backtest weighting · Backtesting · Logging · Numerical robustness · Security · Reproducibility ·
-Scilab · Design notes · Release notices (V17–V20).
+Scilab · Design notes · Interactive chart (candles, indicators, benchmark) · Release notices (V17–V20).
 
 ## Data sources -- covering "all types of stocks"
 
@@ -711,6 +711,71 @@ own README. It does not place real orders (see that README for why).
   pipeline/webapp code paths -- the same approach this project's own test
   suite already used before this review, not a weaker/different one
   introduced for it.
+
+## Interactive chart: candles, indicators and benchmark comparison
+
+Code: `chart_data.py` (data layer), `indicators.py` (`sma_strict`, `ema_seeded`, `bollinger`, `rsi`), `webapp/static/ws.js`
+(`proChart`, Instrument Research view). Tests: `tests/test_chart_analytics.py`, `tests/test_chart_e2e.py`.
+
+### Candle normalisation (never repairs, never fills)
+
+1. Rows whose open/high/low/close is NaN, infinite, zero or negative are dropped.
+2. Rows with an impossible range (high below open/close/low, or low above open/close/high) are dropped.
+3. Duplicate timestamps keep the last row; rows are sorted ascending.
+4. A missing, non-finite or negative volume becomes `null`; the bar is kept.
+5. Intraday times: a tz-aware index is converted to the exchange zone; a naive index is read as exchange-local time.
+   Local times that do not exist or are ambiguous because of a DST change are dropped. Daily/weekly bars keep their
+   calendar date as delivered, so a zone conversion can never move a bar to another trading day.
+6. Every removal is counted in `quality.dropped`. Gaps (missing weekdays for daily bars, missing slots inside an
+   intraday session, missing weeks) are counted in `quality.gaps` and are **not** filled: no candle is interpolated or
+   carried forward. Exchange holidays are not modelled, so a missing weekday is reported as "holiday or missing data".
+7. The newest bar is flagged `last_bar_partial` while its period is still running: intraday, until bar start + bar
+   length; daily, while the bar is dated today and the exchange session (per `market_session`) has not ended;
+   weekly, until that week's Friday session ends. It is drawn dashed and labelled "forming". It is **not** removed
+   from the chart (unlike the forecasting pipeline, which drops it before modelling).
+
+The x axis is bar-indexed, so nights, weekends and holidays take no horizontal space; intraday session boundaries
+are marked with a dotted line.
+
+### Indicator formulas (all trailing windows: value *i* uses bars 0..*i* only)
+
+| Indicator | Formula | Default in the UI | Allowed | First value |
+|---|---|---|---|---|
+| SMA(*n*) | mean of the last *n* closes | 20 and 50 shown | 2–400, ≤ 3 lines | bar *n*−1 |
+| EMA(*n*) | α = 2/(*n*+1); seed = SMA(*n*) of the first *n* closes; EMAᵢ = α·Cᵢ + (1−α)·EMAᵢ₋₁ | off (suggested 20) | 2–400, ≤ 3 lines | bar *n*−1 |
+| Bollinger(*n*, *k*) | middle = SMA(*n*); upper/lower = middle ± *k*·σ, σ = **population** standard deviation of the last *n* closes | off (suggested 20, 2) | *n* 5–200, *k* 0.5–4 | bar *n*−1 |
+| RSI(*n*) | Wilder: first average gain/loss = simple mean of the first *n* close-to-close changes; then avg = (avg·(*n*−1) + current)/*n*; RSI = 100 − 100/(1 + avg gain/avg loss); 100 when the average loss is 0 | off (suggested 14) | 2–100 | bar *n* (needs *n*+1 closes) |
+| Volume MA(*n*) | mean of the last *n* volumes; a window containing a missing volume has no value | off (suggested 20) | 2–200 | bar *n*−1 |
+
+Before the first valid bar the value is `null` and nothing is drawn; the legend says how many bars are needed.
+If the loaded range is shorter than the window, the indicator is returned with `status: insufficient_data` and the
+chip reads "needs *n* bars, have *m*". When more than `MAX_BARS` (5000) bars are available, indicators are computed
+on the full series and then sliced, so the first visible values are not warm-up artefacts. Values on a still-forming
+bar change until it closes.
+
+Validation (`tests/test_chart_analytics.py`): SMA against `pandas.rolling().mean()`; EMA against an independent
+recursive implementation and pandas `ewm(adjust=False)` restarted from the seed; Bollinger against pandas
+`rolling().std(ddof=0)`; RSI against the exact arithmetic of a worked example (first value 70.46) and an
+independent loop implementation of Wilder smoothing; hand-computed SMA/EMA values; and a no-look-ahead check
+(appending bars never changes earlier values).
+
+### Price and volume statistics
+
+All derived from the returned bars: last close and time; previous close (previous bar for daily/weekly; last bar of
+the previous trading day for intraday); change and % change; open/high/low/volume of the latest bar (daily/weekly) or
+the latest session (intraday); range high/low with their times; change over the loaded range; average volume per bar
+over the last 20 bars (only when all 20 report volume). Volume figures are omitted when the provider reports no
+volume (common for indices). The **quote** shown beside them comes from the separate quote service with its own
+live/delayed/cached badge; the chart bars are labelled `historical` (daily/weekly) or `unverified` (intraday).
+
+### Benchmark comparison
+
+`pct_i = (close_i / close_base − 1) × 100` for both series, where *base* is the first bar both series share. Bars are
+matched on exchange-local date (daily/weekly) or exact bar start (intraday). Bars present in only one series are
+excluded and counted, never interpolated; fewer than two common bars → `insufficient_overlap`. Reported limitations:
+stock prices are split/dividend-adjusted while index levels are price indices (the comparison favours the stock by
+its dividend yield); different exchanges trade different hours (and intraday overlap across time zones is usually
+empty); no currency conversion is applied.
 
 ## Release notices (V17–V20, historical)
 

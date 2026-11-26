@@ -37,7 +37,7 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 def fetch(ticker: str, period: str = "2y", interval: str = "1d",
-          max_retries: int = None, timeout: float = None) -> pd.DataFrame:
+          max_retries: int = None, timeout: float = None, keep_tz: bool = False) -> pd.DataFrame:
     import yfinance as yf
 
     max_retries = config.DATA_FETCH_MAX_RETRIES if max_retries is None else max_retries
@@ -57,7 +57,7 @@ def fetch(ticker: str, period: str = "2y", interval: str = "1d",
                 )
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
-            return standardize_dataframe(df)
+            return standardize_dataframe(df, keep_tz=keep_tz)
 
         except DataSourceError:
             raise  # empty-data case above -- already the right type, don't retry

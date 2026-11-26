@@ -176,6 +176,9 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | GET | `/quote?symbol=&force=1` | One quote with provenance + freshness (see below) |
 | GET | `/quotes?symbols=A,B` | Up to 12 quotes (cached, de-duplicated) |
 | GET | `/history?symbol=&period=` | Adjusted daily OHLCV, data-quality report, indicators |
+| GET | `/chart?symbol=&timeframe=&range=&sma=&ema=&bb=&rsi=&vma=` | Interactive-chart candles (1m–1W), indicators, price/volume summary, data quality (see [Interactive chart API](#interactive-chart-api-apiv2chart)) |
+| GET | `/chart/compare?symbol=&benchmark=&timeframe=&range=` | Instrument vs benchmark, % change from the first common bar |
+| GET | `/chart/capabilities` | Timeframes, allowed ranges, indicator limits, benchmark presets |
 | GET | `/news?symbol=` | Headlines from `NEWS_FEEDS`, or `status: not_configured` |
 | POST | `/forecast` | `{symbol, period, epochs, walk_forward}` -> `202` + job (background) |
 | POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`) |
@@ -281,3 +284,80 @@ covered, q_return, n_calibration}` -- the interval shown for a past day *is* the
 * `POST /api/v2/forecast/calibrated` and `POST /api/v2/backtest/calibrated`: evaluate and backtest `CalibratedEnsemblePipeline` across `target_type` in `{open_to_open, open_to_close, next_close_to_close, close_to_close}` (paired causally with `execution_mode`: `next_close` for `next_close_to_close`, `next_open` otherwise). Validates `conviction_threshold` (`[0, 1]`, finite), `initial_capital` (`> 0`, finite), and `cost_bps` (`>= 0`, finite); returns `equity_curve` as `[{date, equity}, ...]`, summary metrics, and `risk_warning`.
 * `GET /api/v2/meta`: returns `trading` (`default_mode`, `live_orders_via_this_api`, `live_trading_enabled_in_env`) so the workstation UI reflects actual server capability flags rather than static text.
 * `POST /api/v2/paper/order`, `POST /api/v2/paper/reset`, and `GET /api/v2/portfolio`: serialized within a single process via `paper_broker._STATE_LOCK` and atomic `os.replace` JSON persistence (`flush` + `fsync`). A malformed existing portfolio file raises `PaperStateError` and returns `500 {"error": "internal_error"}` without overwriting disk state (`POST /api/v2/paper/reset` atomically replaces it). Failed portfolio writes return `result.status == "ERROR"` without changing cash/holdings; if a fill commits to `.paper_portfolio.json` and the subsequent CSV audit write fails, HTTP `200` returns the true `FILLED` outcome with an `audit_log_warning` field. Cross-process locking (CLI + web server, or multiple Gunicorn workers) is not provided.
+
+---
+
+# Interactive chart API (`/api/v2/chart*`)
+
+Read-only `GET` routes used by **Instrument Research**. They never trade, write state or return secrets; provider
+error text is redacted, stripped of `key=value` credentials and local paths, and truncated. `/history` is unchanged
+and still serves the Overview chart and the forecast pages.
+
+## `GET /api/v2/chart/capabilities`
+
+`provider` (`yahoo`), `provider_note`, `timeframes[]` (`id, label, intraday, seconds, ranges, default_range`),
+`default_timeframe` (`1d`), `indicators` (parameter limits, see below), `benchmarks[]` (`symbol, label`), `max_bars`.
+
+| `timeframe` | Provider interval | Allowed `range` values | Default | Server cache |
+|---|---|---|---|---|
+| `1m` | `1m` | `1d`, `5d` | `1d` | 60 s |
+| `5m` | `5m` | `1d`, `5d`, `1mo` | `5d` | 60 s |
+| `15m` | `15m` | `5d`, `1mo` | `5d` | 120 s |
+| `30m` | `30m` | `5d`, `1mo` | `1mo` | 120 s |
+| `1h` | `60m` | `1mo`, `3mo`, `6mo`, `1y` | `3mo` | 300 s |
+| `1d` | `1d` | `1mo` … `10y` | `1y` | `HISTORY_TTL_SECONDS` (900 s) |
+| `1w` | `1wk` | `1y`, `2y`, `5y`, `10y`, `max` | `5y` | `HISTORY_TTL_SECONDS` |
+
+The ranges stay inside Yahoo's documented intraday look-back limits (1-minute ≈ 7 days per request; 5–30 minutes ≈ 60
+days; hourly ≈ 730 days). These limits were not re-verified against the live provider by the test suite. Whether a
+given instrument has intraday data is only known once the provider answers; a timeframe that returns nothing is
+reported as `status: "no_data"` and the UI disables it for that instrument until Refresh.
+
+## `GET /api/v2/chart`
+
+| Parameter | Format | Limits |
+|---|---|---|
+| `symbol` | as for `/quote` (`AAPL`, `NSE:TCS`, `VOD.L`, `^NSEI`) | required |
+| `timeframe` | see table above | default `1d` |
+| `range` | must be allowed for the timeframe | default per timeframe |
+| `sma`, `ema` | comma-separated periods, e.g. `20,50` | 2–400, at most 3 each, no duplicates |
+| `bb` | `period,multiplier`, e.g. `20,2` | period 5–200, multiplier 0.5–4 |
+| `rsi` | period | 2–100 |
+| `vma` | period (volume moving average) | 2–200 |
+
+More than 12 query parameters or a query string longer than 600 characters is refused. Invalid input → `400
+invalid_input` **before** any provider call; provider failure or timeout → `502 data_unavailable`; provider rate limit →
+`429 rate_limited`. Recent failures are negatively cached for `HISTORY_FAILURE_TTL_SECONDS`; concurrent identical
+requests share one upstream call.
+
+Response (`status: "ok"`):
+
+* `instrument`, `provider`, `timeframe`, `timeframe_label`, `range`, `interval_seconds`, `intraday`, `timezone`, `adjusted`,
+  `adjustment_note`, `retrieved_ts`, `from_cache`, `cache_age_seconds`, `session`, `max_bars`, `truncated`.
+* `freshness`: `historical` for daily/weekly bars; `unverified` for intraday bars (Yahoo's intraday delay is not
+  guaranteed, so it is never called live). `freshness_note`; `last_bar_age_seconds` (intraday only).
+* `last_bar_partial`: the newest bar's period has not ended (its values will change).
+* `bars[]`: `{t, ts, o, h, l, c, v}`. `t` is exchange-local (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` intraday); `ts` is the
+  bar start in Unix seconds (UTC); `v` is `null` when the provider gave no usable volume. Ascending, unique by time.
+  At most `max_bars` (5000) newest bars; indicators are computed on the full series before slicing.
+* `indicators[]`: `{id, type, params, pane (price|volume|rsi), status (ok|insufficient_data), bars_needed,
+  bars_available, first_valid_index, lines}`. `lines` is `{value: [...]}` or, for Bollinger,
+  `{upper, middle, lower}`, aligned with `bars`; warm-up points are `null`.
+* `summary`: `last_close`, `last_bar_time`, `last_bar_partial`, `prev_close` + `prev_close_label`, `change`,
+  `change_pct`, `session_label`, `session_open/high/low/volume`, `range_high/low` (+ `_time`), `range_return_pct`,
+  `avg_volume_20` (only with 20 bars of reported volume), `volume_reported`, `bars`, `first_bar_time`.
+* `quality`: `input_rows`, `output_rows`, `unsorted_input`, `volume_missing`, `dropped` (`missing_columns`,
+  `non_finite`, `non_positive`, `ohlc_inconsistent`, `duplicate_timestamp`, `invalid_time`) and `gaps` (counts only).
+
+`status: "no_data"` (HTTP 200) means the provider returned no bars, or none survived the checks; `bars` is empty and
+nothing is substituted.
+
+## `GET /api/v2/chart/compare`
+
+Same `symbol`/`timeframe`/`range` rules plus `benchmark` (required; any valid symbol, presets: `^NSEI` NIFTY 50,
+`^BSESN` SENSEX, `^NSEBANK` NIFTY Bank, `^GSPC` S&P 500, `^IXIC` NASDAQ Composite; must differ from the instrument).
+Response: `instrument`, `benchmark` (+`label`), `status` (`ok | insufficient_overlap | no_data`), `method`,
+`base_time`, `end_time`, `common_points`, `excluded` (`instrument_only`, `benchmark_only`), `instrument_return_pct`,
+`benchmark_return_pct`, `relative_pct_points`, `points[]` (`t, instrument_pct, benchmark_pct`), `warnings[]`.
+A benchmark failure returns its own error and never affects `/chart`.
+

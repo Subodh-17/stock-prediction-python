@@ -138,7 +138,12 @@ function provenance(q) {
 
 /* ---------------------------------------------------------------- accessible table equivalent for charts */
 function dataTable(box, caption, headers, rows) {
-  const wrap = h('div', { class: 'dt-scroll', tabindex: '0', role: 'region', 'aria-label': `${caption} (scrollable table)` },
+  if (typeof rows === 'function') {   // large series: rows are built the first time the table is opened, not on every redraw
+    const det = h('details', { class: 'dt' }, h('summary', { text: `Data table: ${caption}` }));
+    det.addEventListener('toggle', () => { if (det.open && det.children.length === 1) { const tmp = h('div'); dataTable(tmp, caption, headers, rows()); const inner = tmp.querySelector('.dt-scroll'); det.querySelector('summary').textContent = tmp.querySelector('summary').textContent; det.append(inner); } });
+    box.append(det); return;
+  }
+  const wrap =h('div', { class: 'dt-scroll', tabindex: '0', role: 'region', 'aria-label': `${caption} (scrollable table)` },
     h('table', {}, h('caption', { class: 'sr', text: caption }), h('thead', {}, h('tr', {}, headers.map(x => h('th', { scope: 'col', text: x })))),
       h('tbody', {}, rows.map(r => h('tr', {}, r.map((c, i) => h(i === 0 ? 'th' : 'td', i === 0 ? { scope: 'row', text: c } : { class: 'num', text: c })))))));
   box.append(h('details', { class: 'dt' }, h('summary', { text: `Data table: ${caption} (${rows.length} rows)` }), wrap));
@@ -279,6 +284,192 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
     bars.map((b, i) => [b.t, nf(b.o), nf(b.h), nf(b.l), nf(b.c), big(b.v), g('sma20', i), g('sma50', i), g('rsi14', i)]));
 }
 
+/* ---------------------------------------------------------------- interactive research chart (canvas, no library) */
+// Draws /api/v2/chart payloads exactly as served. The x axis is bar-indexed, so overnight, weekend and holiday breaks
+// take no space and nothing is interpolated; indicator warm-up values are null and are not drawn; a bar that is still
+// forming is drawn dashed and labelled. Panes: price (+ overlays), volume (own scale, only if the provider reports
+// volume), RSI (0-100). Interaction: drag / Shift+arrows pan, wheel / + - zoom, arrows step a keyboard cursor through
+// bars, double-click / 0 fits the whole range.
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const tParts = t => { const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(t || ''); return m ? { y: +m[1], mo: +m[2], d: +m[3], hm: m[4] ? `${m[4]}:${m[5]}` : null } : null; };
+const tFull = t => { const p = tParts(t); return !p ? (t || '') : `${p.d} ${MON[p.mo - 1]} ${p.y}${p.hm ? ' ' + p.hm : ''}`; };
+const indLabel = e => e.type === 'bb' ? `BB ${e.params.period}, ${e.params.k}` : `${e.type === 'vma' ? 'Vol MA' : e.type.toUpperCase()} ${e.params.period}`;
+const IND_COLORS = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6'];
+
+function proChart(box, o = {}) {
+  box.replaceChildren(); box.classList.add('chart', 'pchart');
+  const ohlc = h('div', { class: 'pc-ohlc' }), chips = h('div', { class: 'pc-chips' });
+  const c = h('canvas', { role: 'img', tabindex: '0', 'aria-roledescription': 'interactive chart' });
+  const tip = h('div', { class: 'tip' }), state = h('div', { class: 'pc-state', hidden: true });
+  const busy = h('div', { class: 'pc-busy', role: 'status', hidden: true }), live = h('div', { class: 'sr', 'aria-live': 'polite' });
+  const stage = h('div', { class: 'pc-stage' }, c, tip, state, busy), tableSlot = h('div');
+  box.append(h('div', { class: 'pc-legend' }, ohlc, chips), stage, live, tableSlot);
+  const S2 = { d: null, view: null, vs: 0, ve: 0, cur: null, my: null, drag: null, raf: 0, g: null };
+  const ind = id => S2.d.indicators.find(e => e.id === id);
+  const shown = e => e.status === 'ok' && !S2.view.hidden.has(e.id);
+  const colorOf = e => e.type === 'bb' ? css('--mut') : e.type === 'rsi' ? css('--info') : e.type === 'vma' ? css('--warn') : css(IND_COLORS[S2.view.colors[e.id] % IND_COLORS.length]);
+  const nSlots = () => !S2.d ? 0 : S2.d.bars.length + (S2.view.fc ? 1 : 0);
+
+  const setView = (vs, ve) => { const N = nSlots(), span = Math.min(Math.max(ve - vs, Math.min(N, 8)), N);
+    if (vs < 0) vs = 0; if (vs + span > N) vs = N - span; S2.vs = vs; S2.ve = vs + span; schedule(); };
+  const fit = () => { const N = nSlots(), w = (stage.clientWidth || 800) - 70, vis = Math.min(N, Math.max(40, Math.floor(w / 3))); setView(N - vis, N); };
+  const zoom = (f, anchor) => { const span = S2.ve - S2.vs, a = anchor == null ? (S2.vs + S2.ve) / 2 : anchor, ns = span * f; setView(a - (a - S2.vs) / span * ns, a - (a - S2.vs) / span * ns + ns); };
+  const pan = k => setView(S2.vs + k, S2.ve + k);
+  const schedule = () => { if (!S2.raf) S2.raf = requestAnimationFrame(() => { S2.raf = 0; draw(); }); };
+
+  function layout(w) {
+    const d = S2.d, vol = S2.view.volume && d.summary.volume_reported, rsi = d.indicators.find(e => e.pane === 'rsi' && shown(e));
+    const panes = [{ id: 'price', h: w < 640 ? 280 : 360 }];
+    if (vol) panes.push({ id: 'volume', h: 78 }); if (rsi) panes.push({ id: 'rsi', h: 100, e: rsi });
+    let y = 6; for (const p of panes) { p.top = y; p.bot = y + p.h; y = p.bot + 8; }
+    return { panes, H: y - 8 + 24, L: 6, R: 64, w };
+  }
+  function draw() {
+    if (!S2.d || !box.isConnected) return;
+    const d = S2.d, bars = d.bars, n = bars.length, fc = S2.view.fc, dpr = window.devicePixelRatio || 1, w = stage.clientWidth || 800;
+    const g = S2.g = layout(w); c.width = w * dpr; c.height = g.H * dpr; c.style.height = g.H + 'px';
+    const x = c.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, g.H);
+    const pw = w - g.L - g.R, sw = pw / (S2.ve - S2.vs), X = i => g.L + (i - S2.vs + .5) * sw; g.sw = sw; g.X = X;
+    const i0 = Math.max(0, Math.floor(S2.vs)), i1 = Math.min(n - 1, Math.ceil(S2.ve) - 1);
+    const fcVis = fc && n >= S2.vs && n < S2.ve, mono = '11px ' + css('--num'), line = css('--line'), mut = css('--mut');
+    const green = css('--gain'), red = css('--loss'), bg = css('--panel') || css('--bg');
+    const overlays = d.indicators.filter(e => e.pane === 'price' && shown(e));
+    // ---- price scale from the visible window only
+    let lo = Infinity, hi = -Infinity;
+    for (let i = i0; i <= i1; i++) { lo = Math.min(lo, bars[i].l); hi = Math.max(hi, bars[i].h); }
+    for (const e of overlays) for (const k in e.lines) for (let i = i0; i <= i1; i++) { const v = e.lines[k][i]; if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+    if (fcVis) { lo = Math.min(lo, fc.low ?? fc.price); hi = Math.max(hi, fc.high ?? fc.price); }
+    if (!isFinite(lo)) return; const pad = (hi - lo) * .06 || Math.abs(hi) * .01 || 1; lo -= pad; hi += pad;
+    const P = g.panes[0], Y = v => P.top + (hi - v) / (hi - lo) * P.h; P.lo = lo; P.hi = hi; P.Y = Y;
+    x.font = mono; x.lineWidth = 1; x.strokeStyle = line; x.fillStyle = mut; x.textAlign = 'left';
+    const dec = hi < 2 ? 4 : 2;
+    for (const t of niceTicks(lo, hi, 6)) { const yy = Math.round(Y(t)) + .5; if (yy < P.top || yy > P.bot) continue; x.beginPath(); x.moveTo(g.L, yy); x.lineTo(w - g.R, yy); x.stroke(); x.fillText(nf(t, dec), w - g.R + 6, yy + 4); }
+    // session / day separators for intraday (they mark real breaks; nothing is drawn inside them)
+    if (d.intraday) { x.save(); x.strokeStyle = line; x.setLineDash([2, 4]);
+      for (let i = Math.max(1, i0); i <= i1; i++) if (bars[i].t.slice(0, 10) !== bars[i - 1].t.slice(0, 10)) { const xx = Math.round(g.L + (i - S2.vs) * sw) + .5; x.beginPath(); x.moveTo(xx, g.panes[0].top); x.lineTo(xx, g.panes[g.panes.length - 1].bot); x.stroke(); }
+      x.restore(); }
+    // ---- Bollinger fill, then overlays under the price
+    x.save(); x.beginPath(); x.rect(g.L, P.top, pw, P.h); x.clip();
+    for (const e of overlays.filter(e => e.type === 'bb')) { const U = e.lines.upper, Lw = e.lines.lower; x.globalAlpha = .07; x.fillStyle = css('--info');
+      let run = []; const flush = () => { if (run.length > 1) { x.beginPath(); run.forEach((i, k) => k ? x.lineTo(X(i), Y(U[i])) : x.moveTo(X(i), Y(U[i]))); for (let k = run.length - 1; k >= 0; k--) x.lineTo(X(run[k]), Y(Lw[run[k]])); x.closePath(); x.fill(); } run = []; };
+      for (let i = Math.max(0, i0 - 1); i <= Math.min(n - 1, i1 + 1); i++) { if (U[i] == null || Lw[i] == null) flush(); else run.push(i); } flush(); x.globalAlpha = 1; }
+    const path = (arr, col, dash, width, Yf) => { x.strokeStyle = col; x.lineWidth = width || 1.4; x.setLineDash(dash || []); x.beginPath(); let pen = false;
+      for (let i = Math.max(0, i0 - 1); i <= Math.min(n - 1, i1 + 1); i++) { const v = arr[i]; if (v == null) { pen = false; continue; } pen ? x.lineTo(X(i), Yf(v)) : x.moveTo(X(i), Yf(v)); pen = true; } x.stroke(); x.setLineDash([]); };
+    // ---- price
+    const type = S2.view.type, cw = Math.max(1, Math.min(14, sw * .7)), partialAt = d.last_bar_partial ? n - 1 : -1;
+    if (type === 'line') { path(bars.map(b => b.c), css('--acc'), null, 1.8, Y); }
+    else for (let i = i0; i <= i1; i++) { const b = bars[i], up = b.c >= b.o, col = up ? green : red, cx = Math.round(X(i)) + .5;
+      x.strokeStyle = col; x.fillStyle = col; x.lineWidth = 1; x.setLineDash(i === partialAt ? [3, 2] : []);
+      if (type === 'ohlc') { const t = Math.max(2, cw / 2); x.beginPath(); x.moveTo(cx, Y(b.h)); x.lineTo(cx, Y(b.l)); x.moveTo(cx - t, Math.round(Y(b.o)) + .5); x.lineTo(cx, Math.round(Y(b.o)) + .5); x.moveTo(cx, Math.round(Y(b.c)) + .5); x.lineTo(cx + t, Math.round(Y(b.c)) + .5); x.stroke(); }
+      else { x.beginPath(); x.moveTo(cx, Y(b.h)); x.lineTo(cx, Y(b.l)); x.stroke(); const top = Y(Math.max(b.o, b.c)), hh = Math.max(1, Math.abs(Y(b.o) - Y(b.c)));
+        if ((up || i === partialAt) && cw > 2) { x.fillStyle = bg; x.fillRect(cx - cw / 2, top, cw, hh); x.strokeRect(cx - cw / 2, top, cw, hh); } else x.fillRect(cx - cw / 2, top, cw, hh); }   // up = hollow, down = filled: direction is not colour-only
+      x.setLineDash([]); }
+    for (const e of overlays) { const col = colorOf(e);
+      if (e.type === 'bb') { path(e.lines.upper, col, [4, 3], 1.1, Y); path(e.lines.lower, col, [4, 3], 1.1, Y); path(e.lines.middle, col, [1, 3], 1, Y); }
+      else path(e.lines.value, col, e.type === 'ema' ? [6, 3] : null, 1.5, Y); }
+    if (fcVis) {   // MODEL ESTIMATE in its own slot to the right of the last observed bar: dashed whisker + open diamond, never a candle
+      const fx = Math.round(X(n)) + .5, dv = Math.round(g.L + (n - S2.vs) * sw) + .5; x.strokeStyle = mut; x.setLineDash([2, 4]); x.beginPath(); x.moveTo(dv, P.top); x.lineTo(dv, P.bot); x.stroke();
+      x.strokeStyle = css('--acc'); x.lineWidth = 1.6; x.setLineDash([5, 3]);
+      if (fc.low != null) { x.beginPath(); x.moveTo(fx, Y(fc.high)); x.lineTo(fx, Y(fc.low)); x.stroke(); }
+      x.setLineDash([]); const py = Y(fc.price), r = 6; x.beginPath(); x.moveTo(fx, py - r); x.lineTo(fx + r, py); x.lineTo(fx, py + r); x.lineTo(fx - r, py); x.closePath(); x.fillStyle = bg; x.fill(); x.stroke(); }
+    x.restore();
+    // ---- lower panes
+    for (const p of g.panes.slice(1)) {
+      x.strokeStyle = line; x.beginPath(); x.moveTo(g.L, p.top - 4.5); x.lineTo(w - g.R, p.top - 4.5); x.stroke(); x.fillStyle = mut; x.font = mono; x.textAlign = 'left';
+      if (p.id === 'volume') { let vmax = 0; for (let i = i0; i <= i1; i++) vmax = Math.max(vmax, bars[i].v || 0);
+        const vm = d.indicators.find(e => e.pane === 'volume' && shown(e)); if (vm) for (let i = i0; i <= i1; i++) vmax = Math.max(vmax, vm.lines.value[i] || 0);
+        vmax = vmax || 1; p.lo = 0; p.hi = vmax; p.Y = v => p.bot - v / vmax * (p.h - 4);
+        for (let i = i0; i <= i1; i++) { const b = bars[i]; if (b.v == null) continue; x.globalAlpha = .5; x.fillStyle = b.c >= b.o ? green : red; const hh = b.v / vmax * (p.h - 4); x.fillRect(Math.round(X(i) - cw / 2), p.bot - hh, Math.max(1, cw), hh); } x.globalAlpha = 1;
+        if (vm) path(vm.lines.value, colorOf(vm), null, 1.3, p.Y);
+        x.fillStyle = mut; x.fillText('Vol', g.L + 4, p.top + 11); x.fillText(big(vmax), w - g.R + 6, p.top + 10); x.fillText('0', w - g.R + 6, p.bot); }
+      else { p.lo = 0; p.hi = 100; p.Y = v => p.top + (100 - v) / 100 * p.h; x.save(); x.setLineDash([3, 3]);
+        [30, 70].forEach(v => { x.beginPath(); x.moveTo(g.L, Math.round(p.Y(v)) + .5); x.lineTo(w - g.R, Math.round(p.Y(v)) + .5); x.stroke(); x.fillText(v, w - g.R + 6, p.Y(v) + 4); }); x.restore();
+        x.save(); x.beginPath(); x.rect(g.L, p.top, pw, p.h); x.clip(); path(p.e.lines.value, colorOf(p.e), null, 1.4, p.Y); x.restore();
+        x.fillStyle = mut; x.fillText(indLabel(p.e), g.L + 4, p.top + 11); }
+    }
+    // ---- time axis: labels attached to absolute bar indices, so they move with the bars while panning
+    const last = g.panes[g.panes.length - 1], k = Math.max(1, Math.ceil(84 / sw)); x.fillStyle = mut; x.font = mono; x.textAlign = 'center'; let prev = null;
+    for (let i = Math.ceil(i0 / k) * k; i <= i1; i += k) { const p = tParts(bars[i].t); if (!p) continue;
+      const lab = d.intraday ? (prev && prev.d === p.d && prev.mo === p.mo ? p.hm : `${p.d} ${MON[p.mo - 1]}`) : d.timeframe === '1w' ? `${MON[p.mo - 1]} ${p.y}` : (prev && prev.y !== p.y ? String(p.y) : `${p.d} ${MON[p.mo - 1]}`);
+      const xx = X(i); if (xx > g.L + 20 && xx < w - g.R - 20) x.fillText(lab, xx, last.bot + 16); prev = p; }
+    // ---- crosshair
+    if (S2.cur != null && S2.cur >= S2.vs && S2.cur < S2.ve) { const cx = Math.round(X(S2.cur)) + .5; x.save(); x.strokeStyle = mut; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(cx, g.panes[0].top); x.lineTo(cx, last.bot); x.stroke();
+      const pane = S2.my == null ? null : g.panes.find(p => S2.my >= p.top && S2.my <= p.bot);
+      if (pane && pane.Y) { const yy = Math.round(S2.my) + .5, v = pane.lo + (pane.bot - S2.my) / (pane.bot - pane.top) * (pane.hi - pane.lo); x.beginPath(); x.moveTo(g.L, yy); x.lineTo(w - g.R, yy); x.stroke(); x.setLineDash([]);
+        const txt = pane.id === 'volume' ? big(v) : nf(v, pane.id === 'rsi' ? 1 : dec); x.fillStyle = css('--raise'); x.fillRect(w - g.R + 1, yy - 9, g.R - 2, 18); x.fillStyle = css('--tx'); x.textAlign = 'left'; x.fillText(txt, w - g.R + 5, yy + 4); }
+      const tt = S2.cur < n ? tFull(bars[S2.cur].t) : 'next trading day (model)'; x.setLineDash([]); x.font = mono; const tw = x.measureText(tt).width + 12, tx = Math.min(Math.max(g.L, cx - tw / 2), w - g.R - tw);
+      x.fillStyle = css('--raise'); x.fillRect(tx, last.bot + 4, tw, 18); x.fillStyle = css('--tx'); x.textAlign = 'left'; x.fillText(tt, tx + 6, last.bot + 16); x.restore(); }
+    readout();
+  }
+  function readout() {
+    const d = S2.d, bars = d.bars, n = bars.length, i = S2.cur == null || S2.cur >= n + (S2.view.fc ? 1 : 0) ? n - 1 : S2.cur;
+    if (i >= n) { const fc = S2.view.fc; ohlc.replaceChildren(h('b', { text: 'Model estimate (not an observation)' }), ` next trading day after ${fc.asOf}: ${nf(fc.price)}`, fc.low != null ? ` · interval ${nf(fc.low)} – ${nf(fc.high)}` : ' · interval unavailable');
+      tip.textContent = `MODEL ESTIMATE (not observed)\nnext trading day after ${fc.asOf}\n${nf(fc.price)}${fc.low != null ? `\ninterval ${nf(fc.low)} – ${nf(fc.high)}` : ''}`; return chipValues(null); }
+    const b = bars[i], pc = i > 0 ? bars[i - 1].c : null, ch = pc ? (b.c / pc - 1) * 100 : null, [cls, gl] = dir(ch || 0), partial = d.last_bar_partial && i === n - 1;
+    ohlc.replaceChildren(h('b', { text: tFull(b.t) }), partial ? h('span', { class: 'tag no', text: 'forming' }) : '', ' O ', h('span', { class: 'num', text: nf(b.o, 2) }), ' H ', h('span', { class: 'num', text: nf(b.h, 2) }), ' L ', h('span', { class: 'num', text: nf(b.l, 2) }), ' C ', h('span', { class: 'num', text: nf(b.c, 2) }),
+      ch != null ? h('span', { class: cls }, ' ', gl, ' ', pct(ch)) : '', ' Vol ', h('span', { class: 'num', text: b.v == null ? 'n/a' : big(b.v) }));
+    tip.textContent = `${tFull(b.t)}${partial ? ' (forming)' : ''}\nO ${nf(b.o)}  H ${nf(b.h)}\nL ${nf(b.l)}  C ${nf(b.c)}${ch != null ? `\nvs prev bar ${pct(ch)}` : ''}\nVol ${b.v == null ? 'n/a' : big(b.v)}`;
+    chipValues(i);
+  }
+  function chipValues(i) {
+    chips.querySelectorAll('[data-ind]').forEach(el => { const e = ind(el.dataset.ind), v = el.querySelector('.v'); if (!e || !v) return;
+      if (e.status !== 'ok') { v.textContent = `needs ${e.bars_needed} bars, have ${e.bars_available}`; return; }
+      const at = k => i == null ? null : e.lines[k][i];
+      v.textContent = e.type === 'bb' ? (at('upper') == null ? '—' : `${nf(at('upper'))} / ${nf(at('middle'))} / ${nf(at('lower'))}`) : (at('value') == null ? '—' : e.type === 'vma' ? big(at('value')) : nf(at('value'), e.type === 'rsi' ? 1 : 2));
+      v.title = at(e.type === 'bb' ? 'upper' : 'value') == null ? `No value: the first ${e.bars_needed} bars are warm-up` : ''; });
+  }
+  function renderChips() {
+    chips.replaceChildren(...S2.d.indicators.map(e => { const hid = S2.view.hidden.has(e.id), lab = indLabel(e);
+      return h('span', { class: 'pc-chip' + (hid || e.status !== 'ok' ? ' off' : ''), 'data-ind': e.id },
+        h('i', { class: 'sw', style: `border-color:${colorOf(e)};${e.type === 'ema' || e.type === 'bb' ? 'border-top-style:dashed' : ''}` }), lab, ' ', h('span', { class: 'v num' }),
+        e.status === 'ok' ? h('button', { type: 'button', class: 'pc-x', 'aria-pressed': String(!hid), 'aria-label': `${hid ? 'Show' : 'Hide'} ${lab}`, title: hid ? 'Show' : 'Hide', text: hid ? '○' : '◉', onclick: () => o.onToggle && o.onToggle(e.id) }) : '',
+        h('button', { type: 'button', class: 'pc-x', 'aria-label': `Remove ${lab}`, title: 'Remove', text: '×', onclick: () => o.onRemove && o.onRemove(e.id) })); }));
+  }
+  // ---- pointer / wheel / keyboard
+  const idxAt = px => { const g = S2.g; if (!g) return null; const i = Math.floor((px - g.L) / g.sw + S2.vs); return i >= 0 && i < nSlots() ? i : null; };
+  const placeTip = (px, py) => { const r = stage.getBoundingClientRect(); tip.style.display = 'block'; const tw = tip.offsetWidth || 170, th = tip.offsetHeight || 90;
+    tip.style.left = (px + 16 + tw > r.width ? Math.max(0, px - tw - 16) : px + 16) + 'px'; tip.style.top = Math.max(4, Math.min(py - th / 2, r.height - th - 4)) + 'px'; };
+  c.addEventListener('pointermove', ev => { if (!S2.d) return; const r = c.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
+    if (S2.drag) { const dx = px - S2.drag.x; if (Math.abs(dx) > 3) S2.drag.moved = true; setView(S2.drag.vs - dx / S2.g.sw, S2.drag.ve - dx / S2.g.sw); }
+    S2.cur = idxAt(px); S2.my = py; schedule(); if (S2.cur == null || S2.drag) tip.style.display = 'none'; else requestAnimationFrame(() => placeTip(px, py)); });
+  c.addEventListener('pointerleave', () => { if (S2.drag) return; S2.cur = null; S2.my = null; tip.style.display = 'none'; schedule(); });
+  c.addEventListener('pointerdown', ev => { if (!S2.d || ev.button !== 0) return; S2.drag = { x: ev.clientX - c.getBoundingClientRect().left, vs: S2.vs, ve: S2.ve, moved: false }; c.setPointerCapture(ev.pointerId); c.classList.add('grab'); });
+  const endDrag = () => { S2.drag = null; c.classList.remove('grab'); };
+  c.addEventListener('pointerup', endDrag); c.addEventListener('pointercancel', endDrag);
+  c.addEventListener('dblclick', () => { if (S2.d) fit(); });
+  c.addEventListener('wheel', ev => { if (!S2.d) return; ev.preventDefault(); const r = c.getBoundingClientRect(); zoom(ev.deltaY > 0 ? 1.15 : 1 / 1.15, idxAt(ev.clientX - r.left)); }, { passive: false });
+  let liveT = 0; const announce = () => { clearTimeout(liveT); liveT = setTimeout(() => { live.textContent = ohlc.textContent; }, 250); };
+  c.addEventListener('keydown', ev => { if (!S2.d || ev.ctrlKey || ev.metaKey || ev.altKey) return; const n = nSlots(), span = S2.ve - S2.vs, k = ev.key; let used = true;
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && ev.shiftKey) pan((k === 'ArrowLeft' ? -1 : 1) * Math.max(1, Math.round(span * .15)));
+    else if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Home' || k === 'End') {
+      const base = S2.cur == null ? Math.min(n - 1, Math.ceil(S2.ve) - 1) : S2.cur;
+      S2.cur = k === 'Home' ? 0 : k === 'End' ? n - 1 : Math.max(0, Math.min(n - 1, base + (k === 'ArrowLeft' ? -1 : 1))); S2.my = null;
+      if (S2.cur < S2.vs) setView(S2.cur, S2.cur + span); else if (S2.cur >= S2.ve) setView(S2.cur - span + 1, S2.cur + 1); else schedule();
+      const g = S2.g; if (g) requestAnimationFrame(() => placeTip(g.X(S2.cur), g.panes[0].top + g.panes[0].h / 2)); announce(); }
+    else if (k === '+' || k === '=') zoom(1 / 1.25, S2.cur); else if (k === '-' || k === '_') zoom(1.25, S2.cur);
+    else if (k === '0') fit(); else if (k === 'Escape') { S2.cur = null; tip.style.display = 'none'; schedule(); } else used = false;
+    if (used) { ev.preventDefault(); ev.stopPropagation(); } });
+  c.addEventListener('blur', () => { tip.style.display = 'none'; });
+  const ro = new ResizeObserver(() => { if (!box.isConnected) { ro.disconnect(); return; } schedule(); }); ro.observe(stage);
+
+  return {
+    setData(d, view, keepView) {   // view: {type, volume, hidden:Set, colors:{id:i}, fc}
+      const prevN = nSlots(); S2.d = d; S2.view = view; state.hidden = true; c.hidden = false;
+      if (!keepView || nSlots() !== prevN) fit(); else schedule();
+      const bars = d.bars, first = bars[0].t, lastT = bars[bars.length - 1].t;
+      c.setAttribute('aria-label', `${d.timeframe_label} ${view.type === 'line' ? 'line' : view.type === 'ohlc' ? 'OHLC bar' : 'candlestick'} chart for ${symLabel(d.instrument)}, ${bars.length} bars from ${tFull(first)} to ${tFull(lastT)}, exchange time (${d.timezone})${d.last_bar_partial ? '; the newest bar is still forming' : ''}${view.fc ? '; the dashed marker after the last bar is a model estimate for the next trading day, not an observation' : ''}. Arrow keys step through bars, plus and minus zoom.`);
+      renderChips(); tableSlot.replaceChildren();
+      const vis = d.indicators.filter(e => e.status === 'ok');
+      dataTable(tableSlot, `${d.timeframe_label} bars for ${symLabel(d.instrument)} (${d.timezone})`, ['Time', 'Open', 'High', 'Low', 'Close', 'Volume', ...vis.map(indLabel)],
+        () => bars.map((b, i) => [tFull(b.t), nf(b.o), nf(b.h), nf(b.l), nf(b.c), b.v == null ? 'n/a' : big(b.v), ...vis.map(e => { const v = e.lines[e.type === 'bb' ? 'middle' : 'value'][i]; return v == null ? 'n/a' : nf(v, 2); })]));
+    },
+    setState(node) { S2.d = null; c.hidden = true; tip.style.display = 'none'; chips.replaceChildren(); ohlc.replaceChildren(); tableSlot.replaceChildren(); state.replaceChildren(node); state.hidden = false; },
+    setBusy(on, text) { busy.hidden = !on; box.setAttribute('aria-busy', on ? 'true' : 'false'); busy.replaceChildren(h('span', { class: 'spin' }), text || 'Loading…'); },
+    zoomIn() { if (S2.d) zoom(1 / 1.25); }, zoomOut() { if (S2.d) zoom(1.25); }, fit() { if (S2.d) fit(); },
+    hasData: () => !!S2.d,
+  };
+}
+
 /* ---------------------------------------------------------------- shared UI pieces */
 const panel = (title, body, foot, right, cls) => h('section', { class: 'pan' + (cls ? ' ' + cls : '') }, h('header', {}, h('h2', { text: title }), right || ''), h('div', { class: 'bd' }, body), foot ? h('footer', { text: foot }) : '');
 const bento = (...tiles) => h('div', { class: 'bento' }, ...tiles);
@@ -332,6 +523,7 @@ function renderStrip() {
   pv.className = 'dim prov' + (q.is_stale ? ' dn' : '');
   updateRailFooter(q);
   refreshOverviewHero();
+  if (S.onQuote && cur() === 'research') S.onQuote();
 }
 function schedule() {
   clearTimeout(S.timers.q); const sec = Number(prefs.refresh);
@@ -647,39 +839,201 @@ async function loadWatchQuotes() {
   } catch (e) { box.replaceChildren(errBox(e)); }
 }
 
+// Chart configuration is validated against /api/v2/chart/capabilities every time it is loaded, so a stale or hand-edited
+// localStorage entry can never produce an invalid request or a duplicate indicator.
+const CHART_TYPES = [['candles', 'Candles'], ['ohlc', 'OHLC bars'], ['line', 'Line (close)']];
+const IND_TYPES = [['sma', 'SMA'], ['ema', 'EMA'], ['bb', 'Bollinger Bands'], ['rsi', 'RSI'], ['vma', 'Volume MA']];
+const SINGLE_IND = new Set(['bb', 'rsi', 'vma']);
+const chartDefaults = () => ({ tf: '1d', ranges: {}, type: 'candles', volume: true, benchmark: '',
+  ind: [{ type: 'sma', period: 20, visible: true }, { type: 'sma', period: 50, visible: true }] });
+const fmtK = k => Number.isInteger(+k) ? (+k).toFixed(1) : String(+k);
+const cfgIndId = x => x.type === 'bb' ? `bb:${x.period},${fmtK(x.k)}` : `${x.type}:${x.period}`;
+function indError(caps, list, x, skip) {   // returns a message, or '' when x may be added/kept
+  const L = caps.indicators[x.type]; if (!L) return 'Unknown indicator.';
+  const name = (IND_TYPES.find(t => t[0] === x.type) || [0, x.type])[1];
+  const lo = x.type === 'bb' ? L.period_min : L.min, hi = x.type === 'bb' ? L.period_max : L.max;
+  if (!Number.isInteger(x.period) || x.period < lo || x.period > hi) return `${name} period must be a whole number from ${lo} to ${hi}.`;
+  if (x.type === 'bb' && !(x.k >= L.k_min && x.k <= L.k_max)) return `Bollinger multiplier must be from ${L.k_min} to ${L.k_max}.`;
+  const others = list.filter(y => y !== skip);
+  if (SINGLE_IND.has(x.type) && others.some(y => y.type === x.type)) return `Only one ${name} can be shown; edit the existing one.`;
+  if (others.some(y => cfgIndId(y) === cfgIndId(x))) return `${name} ${x.period} is already on the chart.`;
+  if (L.max_count && others.filter(y => y.type === x.type).length >= L.max_count) return `At most ${L.max_count} ${name} lines.`;
+  return '';
+}
+function loadChartCfg(caps) {
+  let raw = store.get('ws.chart2', null);
+  if (!raw) { const old = store.get('ws.chart', null); raw = chartDefaults();   // one-time carry-over of the previous chart toggles
+    if (old) raw.ind = [old.sma20 !== false && { type: 'sma', period: 20 }, old.sma50 !== false && { type: 'sma', period: 50 }, old.bb && { type: 'bb', period: 20, k: 2 }, old.rsi && { type: 'rsi', period: 14 }].filter(Boolean).map(x => ({ ...x, visible: true })); }
+  const cfg = chartDefaults(), tfs = Object.fromEntries(caps.timeframes.map(t => [t.id, t]));
+  if (tfs[raw.tf]) cfg.tf = raw.tf;
+  for (const [k, v] of Object.entries(raw.ranges || {})) if (tfs[k] && tfs[k].ranges.includes(v)) cfg.ranges[k] = v;
+  if (!cfg.ranges['1d'] && tfs['1d'] && tfs['1d'].ranges.includes(prefs.period)) cfg.ranges['1d'] = prefs.period;   // Settings > default chart range
+  if (CHART_TYPES.some(t => t[0] === raw.type)) cfg.type = raw.type;
+  cfg.volume = raw.volume !== false;
+  if (!raw.benchmark || caps.benchmarks.some(b => b.symbol === raw.benchmark)) cfg.benchmark = raw.benchmark || '';
+  if (Array.isArray(raw.ind)) { cfg.ind = [];
+    for (const r of raw.ind) { const x = { type: r && r.type, period: r && +r.period, visible: !(r && r.visible === false) }; if (x.type === 'bb') x.k = +r.k || 2;
+      if (!indError(caps, cfg.ind, x)) cfg.ind.push(x); } }
+  return cfg;
+}
+
 VIEWS.research = async root => {
-  root.append(h('h1', { text: 'Instrument Research' }), h('p', { class: 'sub', text: `Deep-dive candlestick price action, technical overlays, range statistics, and news feeds for ${S.symbol || 'the selected instrument'}.` }));
+  root.append(h('h1', { text: 'Instrument Research' }), h('p', { class: 'sub', text: `Interactive price chart with selectable timeframes, technical indicators, benchmark comparison, price and volume statistics, data quality and news for ${S.symbol || 'the selected instrument'}.` }));
   if (!S.symbol) { root.append(needSymbol()); return; }
-  const opts = Object.assign({ sma20: true, sma50: true, bb: false, rsi: false }, store.get('ws.chart', {}));
-  const periods = ['1mo', '3mo', '6mo', '1y', '2y', '5y'], chart = h('div', {}), info = h('div', {}), news = h('div', {});
-  const ctl = h('div', { class: 'row' }, h('div', { class: 'fld' }, h('label', { for: 'per', text: 'Range' }), h('select', { class: 'sel', id: 'per', onchange: e => { prefs.period = e.target.value; store.set('ws.prefs', prefs); S.hist = null; render(); } }, periods.map(p => h('option', { value: p, selected: p === prefs.period, text: p })))),
-    [['sma20', 'SMA 20'], ['sma50', 'SMA 50'], ['bb', 'Bollinger (20, 2)'], ['rsi', 'RSI 14']].map(([k, l]) => h('label', { class: 'row', style: 'align-items:center;gap:4px' }, h('input', { type: 'checkbox', checked: opts[k], onchange: e => { opts[k] = e.target.checked; store.set('ws.chart', opts); if (S.hist) candleChart(chart, S.hist, S.chartOpts ? S.chartOpts() : opts); } }), l)));
-  root.append(bento(panel(`${S.symbol} — daily OHLC`, [ctl, chart], null, null, 'c12'), panel('Range statistics & data quality', info, null, null, 'c6'), panel('News', news, null, null, 'c6')));
-  chart.append(loading('Loading daily bars…')); news.append(loading('Checking configured news feeds…'));
-  api(`/news?symbol=${encodeURIComponent(S.symbol)}`).then(n => { news.replaceChildren(...newsList(n)); }).catch(e => news.replaceChildren(errBox(e)));
-  try {
-    S.hist = S.hist || await api(`/history?symbol=${encodeURIComponent(S.symbol)}&period=${prefs.period}`); if (cur() !== 'research') return;
-    const hs = S.hist, b = hs.bars || [];
-    if (!b.length) { chart.replaceChildren(empty('No historical bars', 'The provider returned no daily bars for this range.')); return; }
-    const last = b[b.length - 1], hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), avgv = b.reduce((a, x) => a + x.v, 0) / b.length;
-    const fcPayload = S.forecast && S.forecast.instrument && S.forecast.instrument.yahoo_symbol === hs.instrument.yahoo_symbol ? S.forecast : null;
-    const fcOpt = () => fcPayload ? { price: fcPayload.final_price, asOf: fcPayload.as_of_bar, level: (fcPayload.interval || {}).nominal_coverage || .8,
-      low: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.low : null, high: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.high : null } : null;
-    S.chartOpts = () => Object.assign({}, opts, { forecast: fcOpt() });
-    chart.replaceChildren(); candleChart(chart, hs, S.chartOpts());
-    chart.after(h('div', { class: 'dim', style: 'padding:6px 0 0' },
-      `Daily bars · dates are exchange-local trading days (${hs.instrument.timezone}) · adjusted prices · source ${hs.provider}, retrieved ${tsLocal(hs.retrieved_ts)}.`,
-      fcPayload ? h('div', {}, '◇ Dashed whisker/diamond = model estimate for the next trading day after ', fcPayload.as_of_bar, ' (',
-        nf(fcPayload.final_price), fcPayload.interval && fcPayload.interval.status === 'ok' ? `, interval ${nf(fcPayload.interval.low)} – ${nf(fcPayload.interval.high)}` : ', interval unavailable: insufficient evaluation data',
-        '), generated ', tsLocal(fcPayload.generated_ts), '. It is not an observation.') : h('div', {}, 'No forecast shown: run one in the Forecast Lab and it will appear here, visually separated from observed bars.')));
-    const dq = hs.data_quality, flags = [...(dq.issues || []).map(t => ['err', t]), ...(dq.warnings || []).map(t => ['warn', t])];
-    info.append(h('dl', { class: 'kv' }, h('dt', { text: 'Last completed bar' }), h('dd', { text: `${last.t} · close ${nf(last.c)}` }), h('dt', { text: 'Range high / low' }), h('dd', { class: 'num', text: `${nf(hi)} / ${nf(lo)}` }),
-      h('dt', { text: 'Average volume' }), h('dd', { class: 'num', text: big(avgv) }), h('dt', { text: 'Bars' }), h('dd', { text: `${hs.rows} (${hs.first_bar} → ${hs.last_bar})` }),
-      h('dt', { text: 'Adjustment' }), h('dd', { text: 'split/dividend adjusted' }), h('dt', { text: 'Provider' }), h('dd', { text: hs.provider + (hs.from_cache ? ` (cached ${age(hs.cache_age_seconds)})` : '') }),
-      h('dt', { text: 'RSI14 / SMA20' }), h('dd', { class: 'num', text: `${nf(hs.indicators.latest.rsi14, 1)} / ${nf(hs.indicators.latest.sma20)}` })),
-      flags.length ? flags.map(([k, t]) => note(k, t)) : note('ok', 'No data-quality issues found in these bars.'),
-      note('', 'The last bar may be an unfinished session if the market is open. The Forecast Lab removes it before modelling.'));
-  } catch (e) { chart.replaceChildren(errBox(e), note('', 'If this is a rate limit or outage, wait and press Refresh. The app never substitutes sample data.')); }
+  const sym = S.symbol, chartBox = h('div', {}), foot = h('div', { class: 'dim pc-foot' }), stats = h('div', {}), info = h('div', {}), news = h('div', {});
+  const benchBody = h('div', {}), benchPanel = panel('Benchmark comparison', benchBody, 'Percentage change from the first bar both series share. Bars present in only one series are left out, never filled in.', null, 'c12');
+  root.append(h('div', { class: 'bento' }, h('div', { class: 'c12' }, loading('Loading chart settings…'))));
+  let caps;
+  try { caps = S.chartCaps = S.chartCaps || await api('/chart/capabilities'); } catch (e) { root.lastChild.replaceWith(errBox(e)); return; }
+  if (cur() !== 'research' || S.symbol !== sym) return;
+  const cfg = loadChartCfg(caps), save = () => store.set('ws.chart2', cfg);
+  S.tfNoData = S.tfNoData && S.tfNoData.sym === sym ? S.tfNoData : { sym, set: new Set() };
+  const tfOf = id => caps.timeframes.find(t => t.id === id), rangeOf = () => cfg.ranges[cfg.tf] || tfOf(cfg.tf).default_range;
+
+  // ---- toolbar
+  const tfBtns = caps.timeframes.map(t => h('button', { type: 'button', class: 'btn sm', 'data-tf': t.id, text: t.id === '1d' ? '1D' : t.id === '1w' ? '1W' : t.id, title: t.label, onclick: () => { if (cfg.tf !== t.id) { cfg.tf = t.id; save(); syncToolbar(); load(false); } } }));
+  const rangeSel = h('select', { class: 'sel sm', id: 'pc-range', onchange: e => { cfg.ranges[cfg.tf] = e.target.value; save(); load(false); } });
+  const typeSel = h('select', { class: 'sel sm', id: 'pc-type', onchange: e => { cfg.type = e.target.value; save(); redraw(true); } }, CHART_TYPES.map(([v, l]) => h('option', { value: v, text: l })));
+  const volChk = h('input', { type: 'checkbox', id: 'pc-vol', onchange: e => { cfg.volume = e.target.checked; save(); redraw(true); } });
+  const benchSel = h('select', { class: 'sel sm', id: 'pc-bench', onchange: e => { cfg.benchmark = e.target.value; save(); loadBench(); } },
+    h('option', { value: '', text: 'None' }), caps.benchmarks.map(b => h('option', { value: b.symbol, text: b.label })));
+  const indBtn = h('button', { type: 'button', class: 'btn sm', 'aria-expanded': 'false', 'aria-controls': 'pc-ind', text: 'Indicators', onclick: () => { const open = indPanel.hidden; indPanel.hidden = !open; indBtn.setAttribute('aria-expanded', String(open)); indBtn.classList.toggle('act', open); if (open) renderIndPanel(); } });
+  const fld = (id, label, el) => h('div', { class: 'fld' }, h('label', { for: id, text: label }), el);
+  const toolbar = h('div', { class: 'pc-toolbar', role: 'toolbar', 'aria-label': 'Chart controls' },
+    h('div', { class: 'fld' }, h('span', { class: 'lbl', id: 'pc-tf-l', text: 'Timeframe' }), h('div', { class: 'btn-group pc-tf', role: 'group', 'aria-labelledby': 'pc-tf-l' }, tfBtns)),
+    fld('pc-range', 'Range', rangeSel), fld('pc-type', 'Chart type', typeSel),
+    h('div', { class: 'fld' }, h('span', { class: 'lbl', text: 'Panes' }), h('label', { class: 'pc-chk' }, volChk, 'Volume')),
+    h('div', { class: 'fld' }, h('span', { class: 'lbl', text: 'Studies' }), indBtn), fld('pc-bench', 'Benchmark', benchSel),
+    h('div', { class: 'fld pc-actions' }, h('span', { class: 'lbl', text: 'View' }), h('div', { class: 'btn-group' },
+      h('button', { type: 'button', class: 'btn sm', 'aria-label': 'Zoom out', title: 'Zoom out (−)', text: '−', onclick: () => pc.zoomOut() }),
+      h('button', { type: 'button', class: 'btn sm', 'aria-label': 'Zoom in', title: 'Zoom in (+)', text: '+', onclick: () => pc.zoomIn() }),
+      h('button', { type: 'button', class: 'btn sm', title: 'Show the whole range (0 or double-click)', text: 'Fit', onclick: () => pc.fit() }),
+      h('button', { type: 'button', class: 'btn sm', title: 'Restore the default timeframe, chart type, indicators and zoom', text: 'Reset chart', onclick: () => { Object.assign(cfg, chartDefaults()); save(); syncToolbar(); renderIndPanel(); load(false); loadBench(); } }),
+      h('button', { type: 'button', class: 'btn sm', title: 'Fetch again (the server may answer from its short-lived cache; the cache age is shown)', text: '↺ Refresh', onclick: () => { S.tfNoData.set.clear(); syncToolbar(); load(true); loadBench(); loadQuote(true); } }))));
+  function syncToolbar() {
+    tfBtns.forEach(b => { const on = b.dataset.tf === cfg.tf, nd = S.tfNoData.set.has(b.dataset.tf);
+      b.classList.toggle('act', on); b.setAttribute('aria-pressed', String(on)); b.disabled = nd && !on;
+      b.title = tfOf(b.dataset.tf).label + (nd ? ' — the provider returned no bars for this instrument (Refresh to retry)' : ''); });
+    rangeSel.replaceChildren(...tfOf(cfg.tf).ranges.map(r => h('option', { value: r, text: r, selected: r === rangeOf() })));
+    typeSel.value = cfg.type; volChk.checked = cfg.volume; benchSel.value = cfg.benchmark;
+  }
+
+  // ---- indicator settings
+  const indPanel = h('div', { class: 'pc-ind', id: 'pc-ind', hidden: true, role: 'region', 'aria-label': 'Indicator settings' }), indErr = h('div', { class: 'pc-err', role: 'alert' });
+  const num = (val, attrs) => h('input', Object.assign({ class: 'inp sm', type: 'number', value: val, style: 'width:72px' }, attrs));
+  function renderIndPanel() {
+    const L = caps.indicators, rows = cfg.ind.map((x, i) => {
+      const name = IND_TYPES.find(t => t[0] === x.type)[1], pid = `pc-ip-${i}`;
+      const per = num(x.period, { id: pid, min: x.type === 'bb' ? L.bb.period_min : L[x.type].min, max: x.type === 'bb' ? L.bb.period_max : L[x.type].max, step: 1 });
+      const kk = x.type === 'bb' ? num(x.k, { min: L.bb.k_min, max: L.bb.k_max, step: 0.5, 'aria-label': 'Bollinger multiplier' }) : null;
+      const apply = () => { const y = { ...x, period: +per.value, k: kk ? +kk.value : undefined }; if (!kk) delete y.k; const m = indError(caps, cfg.ind, y, x);
+        if (m) { indErr.textContent = m; per.value = x.period; if (kk) kk.value = x.k; return; } indErr.textContent = ''; cfg.ind[i] = y; save(); load(true); };
+      per.addEventListener('change', apply); if (kk) kk.addEventListener('change', apply);
+      return h('div', { class: 'pc-irow' }, h('label', { for: pid, class: 'pc-iname', text: name }), per, kk ? ['×σ', kk] : '',
+        h('label', { class: 'pc-chk' }, h('input', { type: 'checkbox', checked: x.visible, onchange: e => { x.visible = e.target.checked; save(); redraw(true); } }), 'Show'),
+        h('button', { type: 'button', class: 'btn sm', 'aria-label': `Remove ${name} ${x.period}`, text: 'Remove', onclick: () => { cfg.ind.splice(i, 1); save(); renderIndPanel(); load(true); } }));
+    });
+    const tsel = h('select', { class: 'sel sm', id: 'pc-add-type', onchange: () => { const t = tsel.value; aper.value = t === 'bb' ? L.bb.suggested[0] : t === 'rsi' ? L.rsi.suggested : t === 'vma' ? L.vma.suggested : 20; } },
+      IND_TYPES.map(([v, l]) => h('option', { value: v, text: l, disabled: SINGLE_IND.has(v) && cfg.ind.some(y => y.type === v) })));
+    const aper = num(20, { id: 'pc-add-period', min: 2, max: 400, step: 1 });
+    const add = () => { const t = tsel.value, x = { type: t, period: +aper.value, visible: true }; if (t === 'bb') x.k = L.bb.suggested[1];
+      const m = indError(caps, cfg.ind, x); if (m) { indErr.textContent = m; return; } indErr.textContent = ''; cfg.ind.push(x); save(); renderIndPanel(); load(true); };
+    indPanel.replaceChildren(rows.length ? rows : h('div', { class: 'dim', text: 'No indicators. Add one below.' }),
+      h('div', { class: 'pc-irow pc-add' }, h('label', { for: 'pc-add-type', class: 'pc-iname', text: 'Add' }), tsel, h('label', { for: 'pc-add-period', class: 'sr', text: 'Period' }), aper, h('button', { type: 'button', class: 'btn sm pri', text: 'Add', onclick: add })),
+      indErr, h('div', { class: 'dim', text: 'SMA/EMA overlay the price; Bollinger Bands use the population standard deviation; RSI uses Wilder smoothing in its own pane; Volume MA is drawn in the volume pane. Values appear only once a full window of bars exists.' }));
+  }
+
+  // ---- chart + data
+  const pc = proChart(chartBox, {
+    onToggle: id => { const x = cfg.ind.find(y => cfgIndId(y) === id); if (x) { x.visible = !x.visible; save(); redraw(true); if (!indPanel.hidden) renderIndPanel(); } },
+    onRemove: id => { const i = cfg.ind.findIndex(y => cfgIndId(y) === id); if (i >= 0) { cfg.ind.splice(i, 1); save(); if (!indPanel.hidden) renderIndPanel(); load(true); } } });
+  let hs = null, seq = 0;
+  const fcFor = d => { const f = S.forecast; if (!f || !f.instrument || d.timeframe !== '1d' || f.instrument.yahoo_symbol !== d.instrument.yahoo_symbol) return null;
+    const ok = f.interval && f.interval.status === 'ok'; return { price: f.final_price, asOf: f.as_of_bar, low: ok ? f.interval.low : null, high: ok ? f.interval.high : null }; };
+  function redraw(keep) {
+    if (!hs || hs.status !== 'ok') return;
+    const colors = {}; let k = 0; hs.indicators.forEach(e => { if (e.pane === 'price' && e.type !== 'bb') colors[e.id] = k++; });
+    pc.setData(hs, { type: cfg.type, volume: cfg.volume, hidden: new Set(cfg.ind.filter(x => !x.visible).map(cfgIndId)), colors, fc: fcFor(hs) }, keep);
+  }
+  function query() {
+    const by = t => cfg.ind.filter(x => x.type === t), one = t => by(t)[0], q = [`symbol=${encodeURIComponent(sym)}`, `timeframe=${cfg.tf}`, `range=${rangeOf()}`];
+    if (by('sma').length) q.push('sma=' + by('sma').map(x => x.period).join(',')); if (by('ema').length) q.push('ema=' + by('ema').map(x => x.period).join(','));
+    if (one('bb')) q.push(`bb=${one('bb').period},${one('bb').k}`); if (one('rsi')) q.push('rsi=' + one('rsi').period); if (one('vma')) q.push('vma=' + one('vma').period);
+    return q.join('&');
+  }
+  async function load(keep) {
+    const my = ++seq, tf = tfOf(cfg.tf); pc.setBusy(true, `Loading ${tf.label.toLowerCase()} bars…`);
+    try {
+      const d = await api('/chart?' + query()); if (my !== seq || !chartBox.isConnected) return;
+      const sameShape = keep && hs && hs.status === 'ok' && hs.timeframe === d.timeframe && hs.range === d.range; hs = d;
+      if (d.status !== 'ok') { S.tfNoData.set.add(d.timeframe); syncToolbar();
+        pc.setState(empty(`No ${tf.label.toLowerCase()} bars`, `${d.message} This timeframe may not be offered for this instrument; nothing is substituted.`)); }
+      else redraw(sameShape);
+      renderFoot(); renderStats(); renderInfo();
+    } catch (e) { if (my !== seq || !chartBox.isConnected) return; hs = null;
+      pc.setState(h('div', {}, errBox(e), note('', 'If this is a rate limit or outage, wait and press Refresh. The app never substitutes sample data.'))); renderFoot(); renderStats(); renderInfo(); }
+    finally { if (my === seq) pc.setBusy(false); }
+  }
+  function renderFoot() {
+    if (!hs || hs.status !== 'ok') { foot.replaceChildren(); return; }
+    const when = hs.intraday ? `times are exchange-local (${hs.instrument.timezone})` : `dates are exchange-local trading days (${hs.instrument.timezone})`;
+    foot.replaceChildren(h('div', {}, `${hs.timeframe_label} bars · ${when} · adjusted prices · source ${hs.provider}, retrieved ${tsLocal(hs.retrieved_ts)}`, hs.from_cache ? ` (served from cache, ${age(hs.cache_age_seconds)} old)` : '', '. ', hs.freshness_note),
+      hs.truncated ? h('div', {}, `Showing the newest ${hs.max_bars} bars of a longer series (indicators were computed on the full series).`) : '',
+      fcFor(hs) ? (fc => h('div', {}, '◇ The dashed whisker/diamond after the last bar is a model estimate for the next trading day after ', S.forecast.as_of_bar, ' (', nf(fc.price),
+        fc.low != null ? `, interval ${nf(fc.low)} – ${nf(fc.high)}` : ', interval unavailable: insufficient evaluation data', '), generated ', tsLocal(S.forecast.generated_ts), '. It is not an observation.'))(fcFor(hs)) : '');
+  }
+  function renderStats() {
+    const q = S.quote && S.quote.symbol ? S.quote : null, dl = h('dl', { class: 'kv' }), row = (t, v, cls) => dl.append(h('dt', { text: t }), h('dd', { class: cls || '' }, v));
+    row('Quote', q && q.price != null ? [nf(q.price, 2), ' ', badge(q)] : h('span', { class: 'dim', text: q && q.error ? 'unavailable' : 'not loaded' }));
+    const s = hs && hs.status === 'ok' ? hs.summary : null;
+    if (!s) { stats.replaceChildren(dl, note('', 'Chart statistics appear once bars load.')); return; }
+    const [cls, g] = dir(s.change || 0);
+    row(`Last bar close (${FRESH[hs.freshness][1].toLowerCase()})`, [nf(s.last_close), s.last_bar_partial ? h('span', { class: 'tag no', text: 'forming' }) : '']);
+    row('Last bar', tFull(s.last_bar_time)); row(s.prev_close_label, nf(s.prev_close));
+    row('Change', s.change == null ? '—' : h('span', { class: cls }, g, ' ', nf(s.change), ' (', pct(s.change_pct), ')'));
+    row(`${s.session_label} open / high / low`, `${nf(s.session_open)} / ${nf(s.session_high)} / ${nf(s.session_low)}`);
+    row(`${s.session_label} volume`, s.session_volume == null ? 'not reported' : big(s.session_volume));
+    row('Range high', `${nf(s.range_high)} · ${tFull(s.range_high_time)}`); row('Range low', `${nf(s.range_low)} · ${tFull(s.range_low_time)}`);
+    row(`Change over range (${hs.range})`, pct(s.range_return_pct)); row('Avg volume / bar (last 20)', s.avg_volume_20 == null ? 'n/a' : big(s.avg_volume_20));
+    stats.replaceChildren(dl, h('div', { class: 'dim', style: 'margin-top:8px' }, 'Quote = the quote service (freshness badge shows live / delayed / cached). Every other row is computed from the chart bars, which are ',
+      hs.intraday ? 'intraday bars with an unverified provider delay.' : 'historical bars.'), s.volume_reported ? '' : note('warn', 'The provider reports no volume for this instrument (common for indices), so volume statistics and the volume pane are not shown.'));
+  }
+  function renderInfo() {
+    if (!hs || !hs.quality) { info.replaceChildren(hs && hs.status === 'no_data' ? note('warn', hs.message) : note('', 'No bars loaded.')); return; }
+    const qd = hs.quality, dr = qd.dropped, removed = Object.entries(dr).filter(([, v]) => v > 0), gp = qd.gaps || {};
+    const names = { missing_columns: 'missing OHLC columns', non_finite: 'NaN / infinite price', non_positive: 'zero or negative price', ohlc_inconsistent: 'impossible OHLC (high/low)', duplicate_timestamp: 'duplicate timestamp (kept the last)', invalid_time: 'unparseable or non-existent local time' };
+    info.replaceChildren(h('dl', { class: 'kv' }, h('dt', { text: 'Bars from provider' }), h('dd', { text: String(qd.input_rows) }), h('dt', { text: 'Bars shown' }), h('dd', { text: String(hs.bars.length) }),
+      h('dt', { text: 'Period' }), h('dd', { text: hs.bars.length ? `${tFull(hs.bars[0].t)} → ${tFull(hs.bars[hs.bars.length - 1].t)}` : '—' }), h('dt', { text: 'Freshness' }), h('dd', {}, badge(hs)),
+      h('dt', { text: 'Gaps' }), h('dd', { text: gp.count ? `${gp.count}${gp.missing_intraday_slots ? ` (${gp.missing_intraday_slots} missing slots)` : ''}` : 'none' })),
+      removed.length ? note('warn', 'Removed (never repaired): ' + removed.map(([k, v]) => `${v} × ${names[k] || k}`).join('; ') + '.') : note('ok', 'No bars were removed by the data-quality checks.'),
+      qd.volume_missing ? note('', `${qd.volume_missing} bar(s) have no usable volume; they are kept with volume shown as n/a.`) : '',
+      gp.count ? note('', gp.detail + ' ' + gp.note) : '',
+      hs.last_bar_partial ? note('warn', 'The newest bar is still forming: its values, and indicator values on it, will change until the period ends.') : '');
+  }
+  async function loadBench() {
+    if (!cfg.benchmark) { benchPanel.hidden = true; return; }
+    benchPanel.hidden = false; benchBody.replaceChildren(loading('Loading benchmark…'));
+    const my = ++loadBench.seq;
+    try {
+      const r = await api(`/chart/compare?symbol=${encodeURIComponent(sym)}&benchmark=${encodeURIComponent(cfg.benchmark)}&timeframe=${cfg.tf}&range=${rangeOf()}`); if (my !== loadBench.seq || !benchBody.isConnected) return;
+      if (r.status !== 'ok') { benchBody.replaceChildren(empty('No comparison', r.message)); return; }
+      const box = h('div', {}), label = r.benchmark.label, [cls, g] = dir(r.relative_pct_points);
+      benchBody.replaceChildren(h('div', { class: 'grid g4' }, metric(symLabel(r.instrument), pct(r.instrument_return_pct)), metric(label, pct(r.benchmark_return_pct)),
+        metric('Difference', `${g} ${nf(r.relative_pct_points)} pp`, cls, 'Instrument return minus benchmark return, in percentage points'), metric('Common bars', String(r.common_points), '', `Base: ${tFull(r.base_time)}`)), box,
+        h('div', { class: 'dim', style: 'margin-top:6px' }, `Method: ${r.method}; base ${tFull(r.base_time)}, end ${tFull(r.end_time)}. Excluded: ${r.excluded.instrument_only} instrument-only and ${r.excluded.benchmark_only} benchmark-only bar(s).`),
+        r.warnings.map(w => note('warn', w)));
+      lineChart(box, { labels: r.points.map(p => tFull(p.t)), height: 220, zero: 0, yFmt: v => nf(v, 1) + '%', aria: `Percentage change of ${symLabel(r.instrument)} and ${label} from ${tFull(r.base_time)}`,
+        series: [{ name: symLabel(r.instrument), color: css('--acc'), data: r.points.map(p => p.instrument_pct), width: 2 }, { name: label, color: css('--c1'), data: r.points.map(p => p.benchmark_pct), dash: [5, 3] }] });
+    } catch (e) { if (my === loadBench.seq && benchBody.isConnected) benchBody.replaceChildren(errBox(e), note('', 'The benchmark failed on its own; the price chart above is unaffected.')); }
+  }
+  loadBench.seq = 0;
+
+  root.lastChild.replaceWith(bento(panel(`${symLabel(S.quote) || sym} — interactive chart`, [toolbar, indPanel, chartBox, foot], null, null, 'c12'), benchPanel,
+    panel('Price & volume', stats, null, null, 'c4'), panel('Data quality & coverage', info, null, null, 'c4'), panel('News', news, null, null, 'c4')));
+  S.onQuote = () => { if (stats.isConnected) renderStats(); };
+  syncToolbar(); renderStats(); load(false); loadBench();
+  news.append(loading('Checking configured news feeds…'));
+  api(`/news?symbol=${encodeURIComponent(sym)}`).then(n => { news.replaceChildren(...newsList(n)); }).catch(e => news.replaceChildren(errBox(e)));
 };
 function newsList(n) {
   if (n.status === 'not_configured') return [empty('No news source configured', n.message)];
@@ -1089,7 +1443,7 @@ VIEWS.health = async root => {
     body.append(bento(
       panel('Market-data providers', table([{ h: 'Provider', f: p => p.provider }, { h: 'Configured', f: p => p.configured ? 'yes' : 'no' }, { h: 'Real-time entitlement', f: p => p.supplies_realtime ? 'yes (per credential)' : 'no — never labelled Live' }, { h: 'Coverage', f: p => Array.isArray(p.covers_exchanges) ? p.covers_exchanges.join(', ') : p.covers_exchanges },
         { h: 'OK / fail', num: 1, f: p => `${p.successes} / ${p.failures}` }, { h: 'Circuit', f: p => p.circuit_open ? h('span', { class: 'dn', text: 'open (cooling down)' }) : 'closed' }, { h: 'Last error', f: p => p.last_error ? h('span', { class: 'dn', text: p.last_error }) : '—' }], m.providers), `Measured latency — quotes: ${L('quote')}; history: ${L('history')}`, null, 'c12'),
-      panel('Caches & coalescing', h('dl', { class: 'kv' }, ...['quote', 'history'].flatMap(k => [h('dt', { text: `${k} cache` }), h('dd', { text: `${m.caches[k].entries}/${m.caches[k].maxsize} entries · ${m.caches[k].hits} hits · ${m.caches[k].misses} misses` })]), h('dt', { text: 'Coalesced upstream requests' }), h('dd', { text: m.coalesced_requests }), h('dt', { text: 'Cached forecasts' }), h('dd', { text: d.forecast_cache_entries }), h('dt', { text: 'News feeds configured' }), h('dd', { text: d.news_feeds_configured })), null, null, 'c6'),
+      panel('Caches & coalescing', h('dl', { class: 'kv' }, ...['quote', 'history', 'candles'].filter(k => m.caches[k]).flatMap(k => [h('dt', { text: `${k} cache` }), h('dd', { text: `${m.caches[k].entries}/${m.caches[k].maxsize} entries · ${m.caches[k].hits} hits · ${m.caches[k].misses} misses` })]), h('dt', { text: 'Coalesced upstream requests' }), h('dd', { text: m.coalesced_requests }), h('dt', { text: 'Cached forecasts' }), h('dd', { text: d.forecast_cache_entries }), h('dt', { text: 'News feeds configured' }), h('dd', { text: d.news_feeds_configured })), null, null, 'c6'),
       panel('AI providers', table([{ h: 'Provider', f: p => p.label }, { h: 'State', f: p => p.state.replace(/_/g, ' ') }, { h: 'Calls / fails', num: 1, f: p => `${p.calls} / ${p.failures}` }, { h: 'Cooling down', f: p => p.cooling_down ? 'yes' : 'no' }], d.ai), null, null, 'c6'),
       panel('Measured performance (this server process only)', Object.keys(d.performance).length ? table([{ h: 'Operation', f: r => r.k }, { h: 'Samples', num: 1, f: r => r.v.samples }, { h: 'Median', num: 1, f: r => nf(r.v.median_ms, 1) + ' ms' }, { h: 'p95', num: 1, f: r => nf(r.v.p95_ms, 1) + ' ms' }, { h: 'Max', num: 1, f: r => nf(r.v.max_ms, 1) + ' ms' }], Object.entries(d.performance).map(([k, v]) => ({ k, v })), { label: 'Measured latencies' }) : empty('Nothing measured yet', 'Latencies appear here after the operations run. No value is pre-filled.'), 'Wall-clock times recorded by the app itself (quote/history upstream calls, feature engineering, model train/load/inference, AI requests, backtests, API endpoints).', null, 'c12'),
       panel('Provider verification records (real requests only)', (d.verification.records.length ? table([{ h: 'Provider', f: r => r.provider }, { h: 'Endpoint class', f: r => r.endpoint_class }, { h: 'Instrument', f: r => r.instrument || '—' }, { h: 'Outcome', f: r => h('span', { class: 'tag ' + (r.outcome === 'PASS' ? 'ok' : r.outcome === 'FAIL' ? 'no' : '') , text: r.outcome }) }, { h: 'UTC time', f: r => r.utc }, { h: 'Evidence / detail', f: r => r.detail || (r.evidence && r.evidence.freshness_category ? `freshness: ${r.evidence.freshness_category}` : r.evidence && r.evidence.rows ? `${r.evidence.rows} bars to ${r.evidence.last_bar}` : r.evidence && r.evidence.model ? `model ${r.evidence.model}` : '') }], d.verification.records)
