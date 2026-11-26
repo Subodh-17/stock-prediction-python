@@ -23,10 +23,13 @@ sys.path.insert(0, str(ROOT))
 
 # --------------------------------------------------------------------------- 1. shared secret
 
-def test_reproduction_sessions_do_not_survive_a_different_secret_key():
+def test_reproduction_sessions_do_not_survive_a_different_secret_key(tmp_path, monkeypatch):
     """Documents the failure mode: what a second worker with its own random key does to the UI."""
     import secrets
+    import config
     from webapp.app import app
+    monkeypatch.setattr(config, "PAPER_PORTFOLIO_PATH", str(tmp_path / "paper.json"))
+    monkeypatch.setattr(config, "TRADE_LOG_PATH", str(tmp_path / "trade_log.csv"))
     c = app.test_client()
     tok = c.get("/api/v2/meta").get_json()["csrf_token"]
     original = app.secret_key

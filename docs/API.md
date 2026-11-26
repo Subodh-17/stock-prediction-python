@@ -272,6 +272,7 @@ covered, q_return, n_calibration}` -- the interval shown for a past day *is* the
 
 ---
 
-# Calibrated Ensemble & Workstation Shell Updates
+# Calibrated Ensemble, Workstation Shell & Paper Persistence Updates
 * `POST /api/v2/forecast/calibrated` and `POST /api/v2/backtest/calibrated`: evaluate and backtest `CalibratedEnsemblePipeline` across `target_type` in `{open_to_open, open_to_close, next_close_to_close, close_to_close}` (paired causally with `execution_mode`: `next_close` for `next_close_to_close`, `next_open` otherwise). Validates `conviction_threshold` (`[0, 1]`, finite), `initial_capital` (`> 0`, finite), and `cost_bps` (`>= 0`, finite); returns `equity_curve` as `[{date, equity}, ...]`, summary metrics, and `risk_warning`.
 * `GET /api/v2/meta`: returns `trading` (`default_mode`, `live_orders_via_this_api`, `live_trading_enabled_in_env`) so the workstation UI reflects actual server capability flags rather than static text.
+* `POST /api/v2/paper/order`, `POST /api/v2/paper/reset`, and `GET /api/v2/portfolio`: serialized within a single process via `paper_broker._STATE_LOCK` and atomic `os.replace` JSON persistence (`flush` + `fsync`). A malformed existing portfolio file raises `PaperStateError` and returns `500 {"error": "internal_error"}` without overwriting disk state (`POST /api/v2/paper/reset` atomically replaces it). Failed portfolio writes return `result.status == "ERROR"` without changing cash/holdings; if a fill commits to `.paper_portfolio.json` and the subsequent CSV audit write fails, HTTP `200` returns the true `FILLED` outcome with an `audit_log_warning` field. Cross-process locking (CLI + web server, or multiple Gunicorn workers) is not provided.

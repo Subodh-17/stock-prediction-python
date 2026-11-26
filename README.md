@@ -752,6 +752,13 @@ Paper trading/simulation is always safe by construction (`.paper_portfolio.json`
 no real money). Live trading requires the full opt-in chain described below
 -- it is never automatic.
 
+### Paper portfolio persistence & concurrency boundaries
+
+- **Single-process locking:** [`PaperBroker`](trading/brokers/paper_broker.py) uses a process-wide `threading.RLock()` (`_STATE_LOCK`) covering portfolio loads, saves, resets (`PaperBroker.reset`), and order transactions (`transaction()`), and [`trade_log`](trading/trade_log.py) uses a leaf `threading.Lock()` (`_LOG_LOCK`) acquired strictly after `_STATE_LOCK` (`_STATE_LOCK -> _LOG_LOCK`). This matches the single-worker threaded Gunicorn deployment (`--workers 1 --threads 4`).
+- **Cross-process limitation:** Locks are process-local. Running the CLI (`trade.py`) concurrently with the web server or scaling to `--workers > 1` is **not** serialized across processes (atomic writes still prevent partial JSON, but lost updates across separate processes remain possible).
+- **Atomic writes & corrupt-state refusal:** Portfolio updates serialize copy-on-write to a sibling temp file, `flush` + `fsync`, and replace via `os.replace` (with bounded retry on Windows `PermissionError`). Existing malformed or non-portfolio files raise `PaperStateError` (`500 internal_error` on the API) and are never overwritten.
+- **Separate files & failure semantics:** `.paper_portfolio.json` and `outputs/trade_log.csv` are separate files without cross-file distributed transactions. If saving the portfolio fails, the order returns `ERROR` and no cash/holdings change. If the portfolio fill commits and the subsequent CSV audit append fails, the order still returns its actual `FILLED` outcome alongside `audit_log_warning` (API) / `audit_log_error` (`trade_executor`) so callers are not invited to retry and double-execute; a crash strictly between those two writes leaves the fill persisted without its CSV audit row.
+
 ## Trading -- turning a prediction into a buy/sell decision
 
 ```bash
@@ -901,7 +908,7 @@ project works before ever touching real credentials:
 
 **Browser & UI workstation tests** (`tests/test_ux1_shell_static.py`, `tests/test_ux1_shell_e2e.py`, `tests/test_s2_ui_integrity.py`, `tests/test_s2b_overview_truthfulness.py`, `tests/test_s3_e2e_workstation.py`, `tests/test_v22_ui.py`) verify template parity (`webapp/templates/workstation.html` vs `public/index.html`), truthful status telemetry, ticker tape accessibility, keyboard shortcuts, and responsive desktop (`1440px`), tablet (`1024px`), and phone (`390px`) layouts in real locally installed Chrome/Edge via Playwright (`pip install playwright`; no `playwright install` browser download is needed when Chrome or Edge is present). Browser specs start the app on a random local port with `tests/offline_market.py` / fixture data, abort non-local requests, and skip automatically when Playwright or a browser is unavailable. `STOCK_E2E=0` turns them off, and `STOCK_E2E_ARTIFACTS=<dir>` saves screenshots.
 
-**Offline calibrated & security verification** (`tests/test_p1_7_integration.py`, `tests/test_p0_security_and_lstm.py`, `tests/test_antigravity_fixes.py`, `tests/test_s1_deploy_consistency.py`, `tests/test_csrf_contract.py`) use `tests/offline_market.py` (`no_network` + `offline_market`) and temporary `.ai_monthly_spend.json` ledgers to guarantee deterministic offline execution without touching real market feeds or persisted spend logs.
+**Offline calibrated, security & paper-concurrency verification** (`tests/test_p1_7_integration.py`, `tests/test_p0_security_and_lstm.py`, `tests/test_antigravity_fixes.py`, `tests/test_s1_deploy_consistency.py`, `tests/test_csrf_contract.py`, `tests/test_paper_concurrency.py`, `tests/test_v20_security.py`) use `tests/offline_market.py` (`no_network` + `offline_market`), isolated temporary `.paper_portfolio.json` / `trade_log.csv` / `.ai_monthly_spend.json` paths, and drained background workers (`forecast_service`) so tests remain deterministic offline and never overwrite user-owned local state files.
 
 ```bash
 python tests/test_pipeline_synthetic.py         # LR + LSTM + ensemble + charts, synthetic data
@@ -936,11 +943,14 @@ pytest tests/test_final_pass.py -v
 # size limits and security headers:
 pytest tests/test_hardening.py -v
 
+# Paper-broker & trade-log concurrency, atomic persistence, and failure semantics:
+pytest tests/test_paper_concurrency.py -v
+
 # Or run everything pytest can collect at once:
 pytest tests/ webapp/test_app.py -v
 ```
 
-**Last full run (current branch, Windows / Python 3.11.0, CPU): 880 passed, 0 failed, 0 skipped** via `python -m pytest -q`, plus **52 passed** via `python webapp/test_app.py`, all executed offline. Previously recorded baseline (V20): 545 passed, 0 failed, 0 skipped via `python scripts/release_gate.py --tests-only` in `requirements-dev-lock.txt` (Python 3.12.3, Linux x86_64). Full V20 gate results: `docs/V20_ENGINEERING_AUDIT.md` section 8.
+Previously recorded V20 baseline: 545 passed, 0 failed, 0 skipped via `python scripts/release_gate.py --tests-only` in `requirements-dev-lock.txt` (Python 3.12.3, Linux x86_64; see `docs/V20_ENGINEERING_AUDIT.md` section 8). Local test runs use `python -m pytest -q` and `python webapp/test_app.py` (52 checks) offline.
 
 ## Logging
 

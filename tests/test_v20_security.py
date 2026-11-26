@@ -11,6 +11,7 @@ sys.path[:0] = [os.path.join(ROOT, "webapp"), ROOT]
 
 import checkpoints as ck
 import config
+from tests.offline_market import no_network  # noqa: F401  (fixture used by name)
 
 
 @pytest.fixture
@@ -67,9 +68,10 @@ VALID = ["AAPL", "RELIANCE.NS", "M&M.NS", "BAJAJ-AUTO.NS", "BRK-B", "^NSEI", "^G
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, no_network):
     """A client whose background compute is REPLACED, so no test here can reach a real provider."""
     import app as webapp
+    import forecast_service as fs
     from webapp import api_v2
     api_v2._hits.clear(); monkeypatch.setattr(config, "WEBAPP_EXPENSIVE_RPM", 100000)
     called = []
@@ -78,7 +80,17 @@ def client(monkeypatch):
     monkeypatch.setattr(webapp, "_compute_api_predict", lambda *a: (called.append(a[0]), a[-1].__setitem__("_payload", {}), "x")[2])
     monkeypatch.setattr(webapp, "_compute_api_backtest", lambda *a: (called.append(a[0]), a[-1].__setitem__("_payload", {}), "x")[2])
     c = webapp.app.test_client()
-    return c, c.get("/api/v2/meta").get_json()["csrf_token"], called
+    try:
+        yield c, c.get("/api/v2/meta").get_json()["csrf_token"], called
+    finally:
+        # Drain any queued/running jobs before monkeypatch restores real compute functions.
+        import time
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            pending = [j for j in fs.recent_jobs(20) if j.get("status") in ("queued", "running")]
+            if not pending:
+                break
+            time.sleep(0.02)
 
 
 @pytest.mark.parametrize("bad", HOSTILE)
@@ -95,11 +107,22 @@ def test_hostile_ticker_text_is_rejected_on_every_route_and_never_reaches_the_pr
 
 @pytest.mark.parametrize("good", VALID)
 def test_legitimate_tickers_are_still_accepted_everywhere(client, good):
-    c, tok, called = client
-    assert c.post("/predict", data={"ticker": good, "csrf_token": tok, "async": "1"}).status_code == 202
-    assert c.post("/api/signal", json={"ticker": good, "async": True}, headers={"X-CSRF-Token": tok}).status_code == 202
+    import re
     import time
+    import forecast_service as fs
+    c, tok, called = client
+    r_pred = c.post("/predict", data={"ticker": good, "csrf_token": tok, "async": "1"})
+    r_sig = c.post("/api/signal", json={"ticker": good, "async": True}, headers={"X-CSRF-Token": tok})
+    assert r_pred.status_code == 202 and r_sig.status_code == 202
+    jid_pred = re.search(r'data-job-id="(\w+)"', r_pred.get_data(as_text=True)).group(1)
+    jid_sig = r_sig.get_json()["job_id"]
     deadline = time.time() + 5
-    while good not in called and time.time() < deadline:                  # the compute runs on the background worker
+    while (
+        called.count(good) < 2
+        or (fs.get_job(jid_pred) or {}).get("status") in ("queued", "running")
+        or (fs.get_job(jid_sig) or {}).get("status") in ("queued", "running")
+    ) and time.time() < deadline:
         time.sleep(0.02)
-    assert good in called
+    assert called.count(good) == 2
+    assert (fs.get_job(jid_pred) or {}).get("status") == "done"
+    assert (fs.get_job(jid_sig) or {}).get("status") == "done"

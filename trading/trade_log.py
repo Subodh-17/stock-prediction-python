@@ -5,13 +5,31 @@ A simple append-only CSV audit log of every trade decision (including HOLDs)
 and every order execution attempt (successful or not). This is what
 risk_manager's daily trade-count limit reads from, and what you'd review to
 answer "what did this thing actually do" after the fact.
+
+Concurrency (P1 reliability sprint): ``_LOG_LOCK`` serialises every append
+and every read pass in this process, so rows never interleave, the header is
+created exactly once, and the daily-trade count never sees a half-written row.
+It is a LEAF lock: nothing else is acquired while holding it (callers holding
+paper_broker's state lock may take it; never the other way round). The file
+format -- columns, header, CRLF row endings, platform-default encoding -- is
+unchanged.
 """
 
 import csv
+import io
+import locale
 import os
+import threading
 from datetime import datetime, date, timedelta
 
 import config
+
+_LOG_LOCK = threading.Lock()
+_ROW_END = "\r\n"            # csv module's default line terminator; every row has always ended with it
+# The encoding open(path, "a") has always used (platform default), so existing logs stay readable.
+_FILE_ENCODING = locale.getpreferredencoding(False)
+# abspath -> file size right after this process's last append (guarded by _LOG_LOCK).
+_SIZE_AFTER_OUR_LAST_WRITE: dict = {}
 
 FIELDNAMES = [
     "timestamp", "ticker", "action", "mode", "broker",
@@ -22,11 +40,35 @@ FIELDNAMES = [
 
 def _ensure_log_exists(path: str = None):
     path = path or config.TRADE_LOG_PATH
+    with _LOG_LOCK:
+        _ensure_log_exists_locked(path)
+
+
+def _ensure_log_exists_locked(path: str):
+    # Only called with _LOG_LOCK held: two first writers can no longer both create (and truncate) the file.
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     if not os.path.exists(path):
         with open(path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
             writer.writeheader()
+
+
+def _ends_mid_line(path: str) -> bool:
+    """True if the file's last byte is not a newline, i.e. a previous write was cut off (crash mid-row)."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() == 0:
+            return False
+        f.seek(-1, os.SEEK_END)
+        return f.read(1) != _ROW_END[-1].encode("ascii")
+
+
+def _read_rows(path: str) -> list:
+    with _LOG_LOCK:
+        if not os.path.exists(path):
+            return []
+        with open(path, newline="") as f:
+            return list(csv.DictReader(f))
 
 
 def _fmt_num(val, spec: str) -> str:
@@ -44,17 +86,39 @@ def log_trade(ticker: str, action: str, mode: str, broker: str,
               quantity: int = 0, order_value: float = 0.0, status: str = "N/A",
               broker_order_id: str = "", message: str = "", path: str = None):
     path = path or config.TRADE_LOG_PATH
-    _ensure_log_exists(path)
-    with open(path, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
-        writer.writerow({
-            "timestamp": datetime.now().isoformat(),
-            "ticker": ticker, "action": action, "mode": mode, "broker": broker,
-            "predicted_pct_change": _fmt_num(predicted_pct_change, ".4f"),
-            "current_price": _fmt_num(current_price, ".4f"), "predicted_price": _fmt_num(predicted_price, ".4f"),
-            "quantity": quantity if quantity is not None else 0, "order_value": _fmt_num(order_value, ".2f"),
-            "status": status, "broker_order_id": broker_order_id, "message": message,
-        })
+    row = {
+        "ticker": ticker, "action": action, "mode": mode, "broker": broker,
+        "predicted_pct_change": _fmt_num(predicted_pct_change, ".4f"),
+        "current_price": _fmt_num(current_price, ".4f"), "predicted_price": _fmt_num(predicted_price, ".4f"),
+        "quantity": quantity if quantity is not None else 0, "order_value": _fmt_num(order_value, ".2f"),
+        "status": status, "broker_order_id": broker_order_id, "message": message,
+    }
+    with _LOG_LOCK:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        # Timestamp taken under the lock, so file order is chronological order.
+        row["timestamp"] = datetime.now().isoformat()
+        buf = io.StringIO()
+        csv.DictWriter(buf, fieldnames=FIELDNAMES).writerow(row)   # identical row text to the previous writer
+        text = buf.getvalue()
+        key = os.path.abspath(path)
+        try:
+            size = os.path.getsize(path)
+        except FileNotFoundError:
+            size = 0
+        if size == 0:                                           # new (or empty) log: header first
+            head = io.StringIO()
+            csv.DictWriter(head, fieldnames=FIELDNAMES).writeheader()
+            text = head.getvalue() + text
+        elif _SIZE_AFTER_OUR_LAST_WRITE.get(key) != size and _ends_mid_line(path):
+            # The file was last written by someone else (another process, or this one before a restart/crash)
+            # and its last row was cut off: end it so this record is not merged into it. The damaged row is
+            # kept as-is for the audit trail, never deleted. (Only checked when the size is unexpected: opening a
+            # just-written file for reading costs ~15 ms on Windows with on-access scanning.)
+            text = _ROW_END + text
+        data = text.encode(_FILE_ENCODING)                      # bytes exactly as text-mode "a" wrote them
+        with open(path, "ab") as f:
+            f.write(data)                                       # one write per row
+        _SIZE_AFTER_OUR_LAST_WRITE[key] = size + len(data)
 
 
 def count_trades_today(path: str = None) -> int:
@@ -70,26 +134,19 @@ def count_trades_today(path: str = None) -> int:
     the limit.
     """
     path = path or config.TRADE_LOG_PATH
-    if not os.path.exists(path):
-        return 0
     today_str = date.today().isoformat()
     count = 0
-    with open(path, newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if (row["timestamp"].startswith(today_str)
-                    and row["action"] in ("BUY", "SELL")
-                    and row["status"] in ("FILLED", "OPEN")):
-                count += 1
+    for row in _read_rows(path):
+        if ((row["timestamp"] or "").startswith(today_str)
+                and row["action"] in ("BUY", "SELL")
+                and row["status"] in ("FILLED", "OPEN")):
+            count += 1
     return count
 
 
 def read_all_trades(path: str = None) -> list:
     path = path or config.TRADE_LOG_PATH
-    if not os.path.exists(path):
-        return []
-    with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+    return _read_rows(path)
 
 
 def find_recent_duplicate(ticker: str, action: str, quantity: int, mode: str,
@@ -113,22 +170,18 @@ def find_recent_duplicate(ticker: str, action: str, quantity: int, mode: str,
         return None
 
     path = path or config.TRADE_LOG_PATH
-    if not os.path.exists(path):
-        return None
-
     cutoff = datetime.now() - timedelta(seconds=window_seconds)
     newest = None
-    with open(path, newline="") as f:
-        for row in csv.DictReader(f):
-            if (row.get("ticker") != ticker or row.get("action") != action.upper()
-                    or row.get("mode") != mode or row.get("status") not in ("FILLED", "OPEN")):
+    for row in _read_rows(path):
+        if (row.get("ticker") != ticker or row.get("action") != action.upper()
+                or row.get("mode") != mode or row.get("status") not in ("FILLED", "OPEN")):
+            continue
+        try:
+            if int(float(row.get("quantity") or 0)) != int(quantity):
                 continue
-            try:
-                if int(float(row.get("quantity") or 0)) != int(quantity):
-                    continue
-                stamp = datetime.fromisoformat(row["timestamp"])
-            except (ValueError, TypeError, KeyError):
-                continue
-            if stamp >= cutoff and (newest is None or stamp > newest[0]):
-                newest = (stamp, row)
+            stamp = datetime.fromisoformat(row["timestamp"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        if stamp >= cutoff and (newest is None or stamp > newest[0]):
+            newest = (stamp, row)
     return newest[1] if newest else None

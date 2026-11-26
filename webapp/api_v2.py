@@ -670,7 +670,6 @@ def portfolio():
 @state_changing
 @rate_limited
 def paper_reset():
-    import os
     body = request.get_json(silent=True) or {}
     try:
         cash = float(body.get("starting_cash"))
@@ -678,11 +677,10 @@ def paper_reset():
         raise _Bad("starting_cash must be a number")
     if not (1 <= cash <= 1e12) or body.get("confirm") is not True:
         raise _Bad("starting_cash must be between 1 and 1e12 and confirm must be true")
-    path = config.PAPER_PORTFOLIO_PATH
-    if os.path.exists(path):
-        os.remove(path)
     from trading.brokers.paper_broker import PaperBroker
-    PaperBroker(starting_cash=cash)
+    # One atomic replace under the portfolio lock (was: remove, then re-create -- a concurrent order could
+    # re-create the old portfolio in between, or this reset could load a default-cash file instead).
+    PaperBroker.reset(starting_cash=cash)
     return jsonify({"ok": True, "starting_cash": cash})
 
 
@@ -705,22 +703,37 @@ def paper_order():
         return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
                     f"{q.error or ''}", 409)
     b = _broker()
-    try:
-        risk_manager.check_daily_trade_limit()
-        held = b.get_position(inst.yahoo_symbol)
-        risk_manager.validate_order(qty, q.price, b.get_available_capital(), action=side, held_quantity=held)
-    except (risk_manager.RiskLimitError, ValueError) as e:
-        trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
-                            predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
-                            quantity=qty, order_value=qty * q.price, status="BLOCKED", message=str(e))
-        return _err("risk_blocked", str(e), 422)
-    res = b.place_order(inst.yahoo_symbol, side, qty, price=q.price)
-    trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
-                        predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
-                        quantity=qty, order_value=qty * q.price, status=res["status"],
-                        broker_order_id=res["broker_order_id"], message=res["message"])
-    return jsonify({"simulated": True, "result": res, "price_used": q.price, "quote_freshness": q.freshness,
-                    "quote_source_ts": q.source_ts, "quote_provider": q.provider})
+    audit_warning = None
+    # Admission is one critical section (the quote was fetched above, outside it): daily-cap check, risk
+    # validation against the CURRENT cash/holdings, fill and audit row cannot interleave with another order.
+    with b.transaction():
+        try:
+            risk_manager.check_daily_trade_limit()
+            held = b.get_position(inst.yahoo_symbol)
+            risk_manager.validate_order(qty, q.price, b.get_available_capital(), action=side, held_quantity=held)
+        except (risk_manager.RiskLimitError, ValueError) as e:
+            trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
+                                predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
+                                quantity=qty, order_value=qty * q.price, status="BLOCKED", message=str(e))
+            return _err("risk_blocked", str(e), 422)
+        res = b.place_order(inst.yahoo_symbol, side, qty, price=q.price)
+        try:
+            trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
+                                predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
+                                quantity=qty, order_value=qty * q.price, status=res["status"],
+                                broker_order_id=res["broker_order_id"], message=res["message"])
+        except (OSError, ValueError) as e:
+            # The order outcome stands (a fill already happened): report it truthfully instead of a 500,
+            # which would invite a retry that double-executes. The gap in the audit trail is stated.
+            _log.error("paper order %s but the audit-log write failed: %s", res["status"],
+                       security.redact(f"{type(e).__name__}: {e}"))
+            audit_warning = (f"The order result is {res['status']}, but it could not be written to the audit log "
+                             f"({type(e).__name__}). Today's trade count may be understated.")
+    out = {"simulated": True, "result": res, "price_used": q.price, "quote_freshness": q.freshness,
+           "quote_source_ts": q.source_ts, "quote_provider": q.provider}
+    if audit_warning:
+        out["audit_log_warning"] = audit_warning
+    return jsonify(out)
 
 
 @bp.get("/risk")

@@ -34,6 +34,17 @@ app.config["TESTING"] = True
 
 
 @pytest.fixture(autouse=True)
+def isolated_paper_state(tmp_path, monkeypatch):
+    """No test in this module may touch the developer's real paper portfolio or trade log.
+
+    test_rate_limiting_triggers_429 posts /api/v2/paper/reset (starting_cash=10000), which used to overwrite the
+    real .paper_portfolio.json on every full test run.
+    """
+    monkeypatch.setattr(config, "PAPER_PORTFOLIO_PATH", str(tmp_path / "paper_portfolio.json"))
+    monkeypatch.setattr(config, "TRADE_LOG_PATH", str(tmp_path / "trade_log.csv"))
+
+
+@pytest.fixture(autouse=True)
 def isolated_ai_spend_ledger(tmp_path, monkeypatch):
     """Every test in this module gets its own empty AI spend ledger.
 
