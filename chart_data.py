@@ -485,7 +485,15 @@ def build_comparison(symbol: str, benchmark: str, tf: Timeframe, rng: str, *, sv
     now = now or _now()
     label = dict(BENCHMARKS).get(binst.yahoo_symbol, binst.yahoo_symbol)
     base = {"instrument": inst.to_dict(), "benchmark": {**binst.to_dict(), "label": label}, "timeframe": tf.id, "range": rng}
-    bars_a, _ = normalize_candles(_fetch(svc, symbol, tf, rng)["frame"], tz_name=inst.timezone, intraday=tf.intraday)
+    try:
+        got_a = _fetch(svc, symbol, tf, rng)
+    except market_data.ProviderError as e:
+        if getattr(e, "kind", "") != "no_data":
+            raise
+        return {**base, "status": "no_data", "message": f"The provider returned no bars for {symbol}."}
+    bars_a, _ = normalize_candles(got_a["frame"], tz_name=inst.timezone, intraday=tf.intraday)
+    if not bars_a:
+        return {**base, "status": "no_data", "message": f"No usable bars remained for {symbol} after data quality checks."}
     try:
         got_b = _fetch(svc, benchmark, tf, rng)
     except market_data.ProviderError as e:
@@ -493,6 +501,8 @@ def build_comparison(symbol: str, benchmark: str, tf: Timeframe, rng: str, *, sv
             raise
         return {**base, "status": "no_data", "message": f"The provider returned no bars for the benchmark {label}."}
     bars_b, _ = normalize_candles(got_b["frame"], tz_name=binst.timezone, intraday=tf.intraday)
+    if not bars_b:
+        return {**base, "status": "no_data", "message": f"No usable bars remained for the benchmark {label} after data quality checks."}
     res = compare(bars_a, bars_b, tf)
     warnings = ["The instrument's prices are split/dividend-adjusted; index levels are price indices without "
                 "reinvested dividends, so the comparison slightly favours the instrument by its dividend yield."]
