@@ -27,6 +27,8 @@ import data_loader
 import market_data
 import indicators
 import chart_data
+import screener
+import watchlists
 import forecast_service
 import news_feed
 import research
@@ -107,8 +109,9 @@ def prune_rate_limits(now: float = None) -> int:
         return len(to_delete)
 
 
-def check_rate(bucket: str):
-    """Sliding 60 s window per (client IP, bucket). Returns a 429 response, or None if allowed."""
+def check_rate(bucket: str, limit: int = None):
+    """Sliding 60 s window per (client IP, bucket). Returns a 429 response, or None if allowed.
+    `limit` overrides config.WEBAPP_EXPENSIVE_RPM for cheap-but-writing routes (watchlist edits)."""
     global _last_limiter_prune
     ip, now = request.remote_addr or "?", time.monotonic()
     with _hits_lock:
@@ -127,7 +130,7 @@ def check_rate(bucket: str):
         q = _hits[(ip, bucket)]
         while q and now - q[0] > 60:
             q.popleft()
-        if len(q) >= config.WEBAPP_EXPENSIVE_RPM:
+        if len(q) >= (config.WEBAPP_EXPENSIVE_RPM if limit is None else limit):
             retry = max(1, int(60 - (now - q[0])))
             r = jsonify({"error": "rate_limited", "message": f"Too many requests. Retry in {retry}s."})
             r.status_code, r.headers["Retry-After"] = 429, str(retry)
@@ -284,6 +287,139 @@ def chart_compare():
     if not bench:
         raise chart_data.ChartRequestError("benchmark is required, for example ^NSEI.")
     return jsonify(chart_data.build_comparison(raw, bench, tf, rng))
+
+
+# ---------------------------------------------------------------- watchlists (Sprint 3; persisted server-side)
+WATCHLIST_WRITE_RPM = 120          # per client IP; edits are cheap but each one rewrites the file
+_MAX_JSON_BYTES = 16 * 1024
+
+
+def _json_body() -> dict:
+    if (request.content_length or 0) > _MAX_JSON_BYTES:
+        raise _Bad("Request body too large.")
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        raise _Bad("The request body must be a JSON object.")
+    return body
+
+
+def _revision_param(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        if not value.isdigit() or len(value) > 12:
+            raise _Bad("revision must be a non-negative integer.")
+        return int(value)
+    return value                    # watchlists validates the type of a JSON value
+
+
+def _wl_route(write: bool = False):
+    """Maps WatchlistError to its status; write routes are additionally rate limited (separate bucket)."""
+    def deco(fn):
+        @wraps(fn)
+        def wrapper(*a, **kw):
+            if write:
+                limited = check_rate("watchlist_write", WATCHLIST_WRITE_RPM)
+                if limited:
+                    return limited
+            try:
+                return fn(*a, **kw)
+            except watchlists.WatchlistError as e:
+                return _err(e.code, str(e), e.status)
+        return wrapper
+    return deco
+
+
+@bp.get("/watchlists")
+@_wl_route()
+def watchlists_list():
+    return jsonify(watchlists.list_all())
+
+
+@bp.post("/watchlists")
+@state_changing
+@_wl_route(write=True)
+def watchlists_create():
+    return jsonify(watchlists.create(_json_body().get("name"))), 201
+
+
+@bp.post("/watchlists/recover")
+@state_changing
+@_wl_route(write=True)
+def watchlists_recover():
+    return jsonify(watchlists.recover())
+
+
+@bp.get("/watchlists/<wid>")
+@_wl_route()
+def watchlists_get(wid):
+    return jsonify(watchlists.get(wid))
+
+
+@bp.put("/watchlists/<wid>")
+@state_changing
+@_wl_route(write=True)
+def watchlists_rename(wid):
+    body = _json_body()
+    return jsonify(watchlists.rename(wid, body.get("name"), _revision_param(body.get("revision"))))
+
+
+@bp.delete("/watchlists/<wid>")
+@state_changing
+@_wl_route(write=True)
+def watchlists_delete(wid):
+    return jsonify(watchlists.delete(wid, _revision_param(request.args.get("revision"))))
+
+
+@bp.post("/watchlists/<wid>/default")
+@state_changing
+@_wl_route(write=True)
+def watchlists_set_default(wid):
+    return jsonify(watchlists.set_default(wid))
+
+
+@bp.post("/watchlists/<wid>/symbols")
+@state_changing
+@_wl_route(write=True)
+def watchlists_add_symbol(wid):
+    body = _json_body()
+    return jsonify(watchlists.add_symbol(wid, body.get("symbol"), _revision_param(body.get("revision")))), 201
+
+
+@bp.delete("/watchlists/<wid>/symbols/<symbol>")
+@state_changing
+@_wl_route(write=True)
+def watchlists_remove_symbol(wid, symbol):
+    return jsonify(watchlists.remove_symbol(wid, symbol, _revision_param(request.args.get("revision"))))
+
+
+# ---------------------------------------------------------------- screener (Sprint 3; read-only market data)
+@bp.get("/screener/capabilities")
+def screener_capabilities():
+    return jsonify(screener.capabilities())
+
+
+@bp.post("/screener/scan")
+@state_changing             # not a state change, but it can trigger provider downloads: same-origin + CSRF required
+@rate_limited
+@_wl_route()
+def screener_scan():
+    try:
+        req = screener.resolve_request(_json_body())
+    except screener.ScreenerError as e:
+        return _err("invalid_input", str(e), 400)
+    job = screener.submit_scan(req)
+    return jsonify({**_job_json(job), "universe_size": len(req["symbols"])}), 202
+
+
+@bp.get("/screener/result")
+def screener_result():
+    res = screener.get_result(request.args.get("key", ""))
+    if not res:
+        return _err("not_found", "No stored scan for this key (results expire after 15 minutes). Scan again.", 404)
+    return jsonify(res)
 
 
 @bp.get("/news")

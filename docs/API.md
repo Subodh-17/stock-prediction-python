@@ -165,7 +165,7 @@ the tested environment. This is not a formal guarantee; see the README's
 
 # V17 workstation API (`/api/v2`)
 
-JSON, same-origin. `GET` routes are read-only and never return secrets. Every `POST` requires the header
+JSON, same-origin. `GET` routes are read-only and never return secrets. Every `POST`, `PUT` and `DELETE` requires the header
 `X-CSRF-Token` (fetch it from `GET /api/v2/meta`) and, if an `Origin` header is sent, it must match the host.
 Expensive routes are rate limited per IP (`WEBAPP_EXPENSIVE_RPM`, default 12/min) and return `429` + `Retry-After`.
 Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route can place a live order.
@@ -179,6 +179,14 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | GET | `/chart?symbol=&timeframe=&range=&sma=&ema=&bb=&rsi=&vma=` | Interactive-chart candles (1m–1W), indicators, price/volume summary, data quality (see [Interactive chart API](#interactive-chart-api-apiv2chart)) |
 | GET | `/chart/compare?symbol=&benchmark=&timeframe=&range=` | Instrument vs benchmark, % change from the first common bar |
 | GET | `/chart/capabilities` | Timeframes, allowed ranges, indicator limits, benchmark presets |
+| GET, POST | `/watchlists` | List watchlists; create one `{name}` -> `201` (see [Watchlists and screener API](#watchlists-and-screener-api)) |
+| GET, PUT, DELETE | `/watchlists/<id>` | One watchlist; rename `{name, revision}`; delete `?revision=` |
+| POST | `/watchlists/<id>/default` | Make it the default list (shown on Market Overview) |
+| POST, DELETE | `/watchlists/<id>/symbols`, `/watchlists/<id>/symbols/<symbol>` | Add `{symbol, revision?}` -> `201`; remove |
+| POST | `/watchlists/recover` | Only when the stored file is unreadable: set it aside, restore backup or start fresh |
+| GET | `/screener/capabilities` | Universes, filter bounds, defaults, request limits |
+| POST | `/screener/scan` | `{universe, watchlist_id?, symbols?, filters, as_of?}` -> `202` + job (progress in `/jobs/<id>`) |
+| GET | `/screener/result?key=` | Scan rows (the job's `result_key`; kept 15 minutes) |
 | GET | `/news?symbol=` | Headlines from `NEWS_FEEDS`, or `status: not_configured` |
 | POST | `/forecast` | `{symbol, period, epochs, walk_forward}` -> `202` + job (background) |
 | POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`) |
@@ -361,3 +369,80 @@ Response: `instrument`, `benchmark` (+`label`), `status` (`ok | insufficient_ove
 `benchmark_return_pct`, `relative_pct_points`, `points[]` (`t, instrument_pct, benchmark_pct`), `warnings[]`.
 A benchmark failure returns its own error and never affects `/chart`.
 
+# Watchlists and screener API
+
+Sprint 3. Code: `watchlists.py`, `screener.py`, routes in `webapp/api_v2.py`. Tests: `tests/test_screener_watchlists.py`,
+`tests/test_screener_e2e.py`. Neither area can place, modify or read orders, portfolios or broker state.
+
+## Watchlists (`/api/v2/watchlists*`)
+
+Stored on the server in one local JSON file (`WATCHLIST_PATH`, default `.watchlists.json`); single-user. Writes need the
+CSRF header, are rate limited separately (120 per minute per IP, `429` + `Retry-After`), and are atomic. Reads never
+create the file.
+
+Watchlist object: `id` (`wl_…`), `name`, `symbols[]` (canonical: `NSE:TCS`, `BSE:TCS`, otherwise the Yahoo symbol such
+as `AAPL`, `VOD.L`, `^GSPC`), `count`, `revision`, `is_default`, `created_at`, `updated_at`.
+`GET /watchlists` returns `{watchlists[], default_id, revision, limits{max_watchlists, max_symbols, name_max_length,
+symbol_max_length}, storage}`. A fresh install has one list, `Default` (`wl_default`).
+
+| Request | Success | Errors |
+|---|---|---|
+| `POST /watchlists {name}` | `201` watchlist | `400 invalid_name` (empty, > 40 chars, control or unusual characters), `400 limit_reached` (20 lists), `409 duplicate_name` (case-insensitive) |
+| `PUT /watchlists/<id> {name, revision?}` | `200` watchlist | `404 not_found`, `409 duplicate_name`, `409 stale_revision` |
+| `DELETE /watchlists/<id>?revision=` | `200 {deleted, default_id}` | `404`, `409 stale_revision`, `409 last_watchlist` (the last list cannot be deleted). Deleting the default makes the oldest remaining list the default |
+| `POST /watchlists/<id>/default` | `200` watchlist | `404` |
+| `POST /watchlists/<id>/symbols {symbol, revision?}` | `201` watchlist + `added` | `400 invalid_symbol` (syntax, unsupported exchange prefix, > 24 chars), `400 limit_reached` (50 symbols), `404`, `409 duplicate_symbol`, `409 stale_revision` |
+| `DELETE /watchlists/<id>/symbols/<symbol>?revision=` | `200` watchlist + `removed` | `404 symbol_not_found`, `409 stale_revision` |
+| `POST /watchlists/recover` | `200` listing + `recovered_from` (`backup` or `fresh`) + `preserved_as` (file name only) | `409 nothing_to_recover` when the file is readable |
+
+`revision` is optional; when sent and not current, the change is refused (`409 stale_revision`) rather than
+overwriting an edit made elsewhere. Any request while the stored file is unreadable returns `503 state_unreadable`; the
+file is left untouched until `recover`. A failed write returns `500 storage_error` and changes nothing. Messages never
+include file paths.
+
+## Screener (`/api/v2/screener*`)
+
+`GET /screener/capabilities`: `provider`, `timeframe` (`1d`), `lookback` (`1y`), `bar_basis`, `freshness`
+(`historical`), `universes[]` (`id`, `label`, `description`, `size`, `symbols` for fixed universes), `bounds`,
+`cross_conditions`, `bollinger_positions`, `defaults`, `limits` (`max_symbols`, `max_fetches_per_scan`, `concurrency`,
+`deadline_seconds`).
+
+`POST /screener/scan` (CSRF; rate limited per IP with `WEBAPP_EXPENSIVE_RPM`; body ≤ 16 KB; unknown fields rejected):
+
+```json
+{"universe": "us_large_caps | nse_large_caps | indices_etfs | configured | watchlist | custom",
+ "watchlist_id": "wl_…",                       // universe = watchlist
+ "symbols": ["AAPL", "NSE:TCS"],               // universe = custom, at most SCREENER_MAX_SYMBOLS (50)
+ "as_of": "2026-05-29",                        // optional; within the last year, not in the future
+ "filters": {
+   "price_min": 10, "price_max": 500, "change_pct_min": -2, "change_pct_max": 5, "change_min": -3, "change_max": 3,
+   "volume_min": 100000,
+   "price_vs_sma": {"period": 50, "side": "above | below"},
+   "sma_cross": {"fast": 50, "slow": 200, "condition": "above | below | crossed_up | crossed_down", "within": 5},
+   "ema_cross": {"fast": 12, "slow": 26, "condition": "...", "within": 5},
+   "rsi": {"period": 14, "min": 30, "max": 70, "zone": "oversold | overbought", "oversold": 30, "overbought": 70},
+   "rvol": {"period": 20, "min": 2, "max": 10},
+   "bollinger": {"period": 20, "k": 2, "position": "above_upper | below_lower | inside", "pctb_min": 0, "pctb_max": 1,
+                 "squeeze": true, "squeeze_lookback": 120}}}
+```
+
+Bounds: periods 2–200 (RSI 2–100, relative-volume 5–100, Bollinger 5–100), `within` 1–20, `k` 0.5–4, RSI values
+0–100, `%B` −10–10, squeeze look-back 20–200, price 0–10⁷, change % −100–1000. Fast must be shorter than slow; a
+minimum above its maximum is rejected; booleans are not accepted as numbers. Errors: `400 invalid_input` (no provider
+request is made), `404 not_found` (unknown watchlist), `403 csrf`, `429 rate_limited`.
+
+Success: `202` with the job (`id`, `kind: "screener"`, `status`, `progress {total, done, provider_requests,
+cache_hits}`, `universe_size`). Identical scans submitted while one is running share that job. Poll
+`GET /jobs/<id>` (status `queued | running | done | cancelled | failed`); `POST /jobs/<id>/cancel` stops new symbols
+from starting (downloads already in flight finish) and keeps the rows evaluated so far. When finished,
+`GET /screener/result?key=<result_key>` returns:
+
+`status` (`complete | partial | cancelled`), `scan_ts`, `timeframe`, `lookback`, `bar_basis`, `as_of`,
+`universe {id, label, size}`, `filters` (normalised), `counts` (`match, no_match, insufficient_data, no_data,
+provider_error, rate_limited, invalid_symbol, skipped, evaluated, total`), `evaluated_bars[]`, `provider_requests`,
+`cache_hits`, `duration_ms`, `freshness` (`historical`), `provider`, `notes[]`, `limits`, and `rows[]` in universe
+order: `symbol`, `exchange`, `currency`, `timezone`, `status`, `reason` (sanitised), `evaluated_bar`,
+`partial_bar_excluded`, `from_cache`, `cache_age_seconds`, `bars_available`, `dropped_bars`, `metrics` (`close,
+prev_close, change, change_pct, volume, avg_volume, rvol, rvol_period, rsi, rsi_period, sma_50, sma_200, trend,
+volatility_20d, bb_upper, bb_middle, bb_lower, pctb, bandwidth`, plus the SMA/EMA values a filter used; `null` when
+not computable) and `checks[]` (`id, label, pass: true | false | null`). Unknown or expired key: `404`.

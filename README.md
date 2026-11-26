@@ -25,6 +25,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Market data (yfinance, Upstox and Groww fallbacks for Indian tickers) | Implemented; tested with mocks. **Not verified against live provider endpoints** in this repository's test environment |
 | Web app: Quant Workstation (`/`, `/api/v2/*`) and the classic forms (`/predict`, `/results`, `/trade`) | Implemented; Flask test client + optional Playwright browser tests |
 | Interactive research chart: candles / OHLC / line, 1m–1W timeframes, zoom, pan, crosshair, SMA, EMA, Bollinger, RSI, volume MA, benchmark comparison | Implemented; offline unit, API and Playwright browser tests. Chart data comes from Yahoo via yfinance only (delayed/historical, never live) |
+| Watchlists (server-side, multiple lists, default list) and a technical screener over a bounded universe (price, change, SMA/EMA, RSI, volume / relative volume, Bollinger filters) | Implemented; offline unit, API and Playwright browser tests. Screener values come from completed daily bars (historical), never live |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -51,6 +52,7 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── models/  ai_integrations/   LR + LSTM models, LLM provider clients and panel
 ├── ensemble.py validation.py confidence.py backtest.py checkpoints.py evaluation.py
 ├── market_data.py chart_data.py indicators.py   quotes/history with freshness; chart candles, indicators, benchmark
+├── watchlists.py screener.py   persistent watchlists (atomic, locked JSON file); bounded technical screener
 ├── trading/
 │   ├── signal_generator.py  risk_manager.py  trade_log.py
 │   ├── trade_executor.py    the only code path that can place an order
@@ -96,10 +98,13 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `LIVE_CONFIRMATION_TTL_SECONDS` | 300 | Lifetime of a web live-trade confirmation |
 | `LIVE_IDEMPOTENCY_KEY_TTL_SECONDS` / `LIVE_PENDING_STALE_SECONDS` | 86400 / 120 | Key expiry; when an in-flight order is presumed interrupted |
 | `PAPER_PORTFOLIO_PATH` / `TRADE_LOG_PATH` | `.paper_portfolio.json` / `outputs/trade_log.csv` | Local state |
+| `WATCHLIST_PATH` / `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` | `.watchlists.json` / 20 / 50 | Server-side watchlists |
+| `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
+| `SCREENER_CUSTOM_UNIVERSE` | empty | Optional operator-defined universe (comma-separated symbols, capped at `SCREENER_MAX_SYMBOLS`) |
 | `WEBAPP_SECRET_KEY` | random per process | Required (32+ chars) in production; `wsgi.py` refuses to start otherwise |
 
-Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, broker token caches,
-`outputs/`, `checkpoints/`) are git-ignored and must never be committed.
+Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, `.watchlists.json`, broker token
+caches, `outputs/`, `checkpoints/`) are git-ignored and must never be committed.
 
 ## Usage
 
@@ -110,8 +115,8 @@ python trade.py --ticker AAPL --skip-llm                      # forecast, then p
 python webapp/app.py                                          # http://127.0.0.1:5000
 ```
 
-The web app serves the **Quant Workstation** at `/` (market overview, research, forecast lab, evaluation,
-backtesting, AI research, paper portfolio, risk, health, settings) backed by `/api/v2/*`, plus the classic
+The web app serves the **Quant Workstation** at `/` (market overview, research, watchlists, market screener, forecast
+lab, evaluation, backtesting, AI research, paper portfolio, risk, health, settings) backed by `/api/v2/*`, plus the classic
 server-rendered flow (`/predict` → `/results` → CSV/PDF export, Paper Trade, gated Live Trade).
 
 ## Market analytics and charting
@@ -139,13 +144,42 @@ CDN; the app's CSP allows only same-origin scripts):
 
 The Market Overview chart still uses the daily `/api/v2/history` endpoint.
 
+## Watchlists and market screener
+
+**Watchlists** (`#/watchlists`, shortcut `g w`) are saved on the server in one local JSON file (`WATCHLIST_PATH`):
+up to 20 lists of up to 50 symbols, one of them the *default* list shown on Market Overview. Create, rename, delete
+(with confirmation; the last list cannot be deleted), make default, add and remove symbols. Symbols are validated
+(syntax and supported exchange) and stored in canonical form, so `TCS.NS`, `nse:tcs` and `NSE:TCS` are one entry and a
+duplicate is refused. Each row shows the quote (last, change, volume, freshness badge, provider) and, from completed
+daily bars, RSI 14, trend (close vs SMA 50 vs SMA 200), distance from SMA 50 and the bar those values describe.
+Missing values are shown as "—", never as zero. Writes are atomic and locked; a stale edit from another tab is
+refused (409) instead of overwriting it; an unreadable file is never overwritten and can be recovered from the UI
+(the bad file is kept). A browser-only list from earlier versions can be imported once, on request.
+
+**Market Screener** (`#/screener`, shortcut `g n`) evaluates technical filters over a **small, bounded universe, not
+the whole market**: NSE large caps (curated, 25), US large caps (curated, 25), indices & ETFs (10), any watchlist, a
+custom list of up to 50 symbols, or an operator-configured list. Filters (combined with AND): price and change
+(percent and absolute), close above/below an SMA, SMA and EMA fast/slow position or cross within N bars, RSI range and
+oversold/overbought zones, minimum volume, relative volume (bar volume ÷ mean of the previous N bars), Bollinger
+position, %B and squeeze. Results are sortable (missing values always last), paged (25 rows), and each row can be added
+to a watchlist or opened in Instrument Research. Every value is computed from **completed daily bars** (a bar whose
+session is still trading is excluded) and each row states its bar; an optional *as of* date evaluates an earlier bar
+using only data up to that date. Definitions: [docs/METHODOLOGY.md](docs/METHODOLOGY.md#watchlists-and-market-screener).
+
+Provider load is bounded: at most 50 symbols per scan, at most 30 new downloads per scan (further uncached symbols are
+reported as *skipped*; scanning again continues from the cache), 3 downloads in flight across all scans, one scan at a
+time, a 90 s time limit, and no further downloads after a provider rate limit. Downloads share the Research chart's
+daily cache, so repeated scans make no provider requests. Scans run as background jobs with progress and cancellation;
+a symbol that fails is labelled (no data, provider error, rate limited, insufficient data, skipped) and never hidden.
+
 ## API overview
 
 Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
 
 - Legacy JSON API: `GET /api/health`, `POST /api/predict`, `POST /api/signal`, `POST /api/backtest`.
 - Workstation API (`/api/v2`): `meta`, `health`, `quote(s)`, `history`, `chart`, `chart/compare`,
-  `chart/capabilities` (read-only), `news`, background `forecast` jobs
+  `chart/capabilities` (read-only), `watchlists` (CRUD), `screener/capabilities`, `screener/scan` (background job),
+  `screener/result`, `news`, background `forecast` jobs
   (`/jobs/<id>`), calibrated `forecast/calibrated` and `backtest/calibrated`, `ai/*`, `portfolio`,
   `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`.
 - State-changing requests from a browser need the CSRF token (`X-CSRF-Token`); see `tests/test_csrf_contract.py`.
@@ -243,14 +277,15 @@ under one process-wide lock. An unreadable portfolio file is refused, never over
 
 No API keys, broker credentials or internet access are needed. Tests use synthetic data and mocks, keep
 every state file in temporary directories, and the safety tests fail on any outbound network attempt
-(`tests/offline_market.py`). `tests/conftest.py` additionally points the live-order ledger at a temp path
-for every pytest test.
+(`tests/offline_market.py`). `tests/conftest.py` additionally points the live-order ledger and the watchlist
+file at temp paths for every pytest test.
 
 ```bash
 python -m pytest tests -q                          # full pytest suite (~25 min; includes TensorFlow training)
 python -m pytest tests/test_live_order_safety.py   # live-order idempotency / confirmation / ambiguity (mock brokers)
 python -m pytest tests/test_paper_concurrency.py   # paper portfolio + audit log concurrency
 python -m pytest tests/test_chart_analytics.py tests/test_chart_e2e.py   # chart data, indicators, API, browser
+python -m pytest tests/test_screener_watchlists.py tests/test_screener_e2e.py   # watchlists, screener, API, browser
 python webapp/test_app.py                          # classic web routes and live-trade gates (52 checks)
 python tests/test_trading.py                       # script-style trading checks
 python tests/test_brokers.py                       # Upstox/Groww request building, mocked
@@ -292,6 +327,12 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   known after a request; exchange holidays and early closes are not modelled (missing weekdays are reported, not
   explained); the timeframe look-back limits follow Yahoo's documented limits and were not re-verified live.
   Benchmark returns are price-index returns without dividends and without currency conversion.
+- **Screener and watchlists:** the screener covers only its bounded universe (the curated lists are fixed in
+  `screener.py`, not index replicas, and not rebalanced); daily timeframe only; values are historical daily bars, not
+  live prices; no fundamental data. A cold scan of more than 30 uncached symbols is reported as partial until scanned
+  again. A cancelled scan stops starting new symbols but downloads already in progress finish. Watchlists are
+  single-user and stored on the server's local disk (lost on hosts with an ephemeral filesystem, not shared between
+  servers). Symbol existence at the provider is not checked when adding; an unknown ticker shows "no data".
 - Market-data and AI providers have not been verified against live endpoints by this repository's tests
   (`scripts/verify_providers.py` checks them with your own credentials).
 - The web app's operator secret is a single shared secret, not a user-account system. Do not expose the app

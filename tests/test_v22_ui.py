@@ -57,7 +57,7 @@ def test_bento_grid_helper_and_views_usage_in_js():
     for view_name in ("overview", "research", "forecast", "evaluation", "backtest", "ai", "portfolio", "risk", "health", "settings"):
         assert f"VIEWS.{view_name}" in JS, f"Missing view VIEWS.{view_name}"
     # Overview specifically features the bento grid with hero card, chart, watchlist, and model benchmark
-    body_overview = JS[JS.index("VIEWS.overview"):JS.index("async function loadWatchQuotes()")]
+    body_overview = JS[JS.index("VIEWS.overview"):JS.index("async function loadWatchQuotes(")]
     assert "bento(heroCard" in body_overview or "bento(" in body_overview
     assert "hero-card" in body_overview
     assert "wlPanel" in body_overview

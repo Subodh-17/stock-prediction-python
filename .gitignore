@@ -70,3 +70,9 @@ outputs/*
 *.manifest.json
 .paper_portfolio.json
 .vercel
+
+# Sprint 3: server-side watchlists (instance state, like the paper portfolio)
+.watchlists.json
+.watchlists.json.lock
+.watchlists.json.corrupt-*
+.watchlists.json.bak

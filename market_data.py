@@ -271,6 +271,12 @@ class TTLCache:
             self.misses += 1
             return None
 
+    def peek(self, key) -> bool:
+        """True if `key` holds an unexpired value. Does not count as a hit/miss and does not change LRU order."""
+        with self._lock:
+            item = self._d.get(key)
+            return item is not None and time.monotonic() - item[1] <= item[2]
+
     def set(self, key, value, ttl: float):
         with self._lock:
             self._d[key] = (value, time.monotonic(), ttl)
@@ -860,6 +866,12 @@ class MarketDataService:
             raise
         self.candle_cache.set(key, payload, ttl)
         return {**payload, "from_cache": False, "cache_age_seconds": 0.0}
+
+    def candles_cached(self, raw_symbol: str, interval: str, period: str) -> bool:
+        """True when get_candles would answer WITHOUT contacting the provider (a fresh cached frame, or a recent failure
+        still in the negative cache). The screener uses this to keep uncached downloads within its per-scan budget."""
+        key = f"c|{resolve_instrument(raw_symbol).key}|{period}|{interval}"
+        return self.candle_cache.peek(key) or self.failure_cache.peek(key)
 
     def health(self) -> dict:
         def pct(dq, p):

@@ -361,3 +361,20 @@ DROP_OPEN_SESSION_BAR = os.getenv("DROP_OPEN_SESSION_BAR", "true").lower() != "f
 
 # V19: warm TensorFlow/LSTM tracing in a background thread when the web server starts (the first forecast otherwise pays it).
 WARMUP_ON_START = os.getenv("WARMUP_ON_START", "true").lower() != "false"
+
+# Sprint 3: watchlists and screener.
+# Watchlists are stored server-side in one local JSON file (single-user workstation; see watchlists.py). Like the paper
+# portfolio, it is instance state: gitignored, and lost on hosts with an ephemeral filesystem.
+WATCHLIST_PATH = os.getenv("WATCHLIST_PATH", ".watchlists.json")
+WATCHLIST_MAX_LISTS = int(_env_float("WATCHLIST_MAX_LISTS", 20))
+WATCHLIST_MAX_SYMBOLS = int(_env_float("WATCHLIST_MAX_SYMBOLS", 50))
+# The screener never asks the provider for more than this: at most SCREENER_MAX_SYMBOLS per scan, at most
+# SCREENER_MAX_FETCHES uncached daily-history downloads per scan (the rest are reported "skipped"), at most
+# SCREENER_CONCURRENCY downloads at a time across ALL scans, and a scan stops starting new symbols after
+# SCREENER_SCAN_DEADLINE_SECONDS. Scans run one at a time on their own worker.
+SCREENER_MAX_SYMBOLS = int(_env_float("SCREENER_MAX_SYMBOLS", 50))
+SCREENER_MAX_FETCHES = int(_env_float("SCREENER_MAX_FETCHES", 30))
+SCREENER_CONCURRENCY = max(1, min(8, int(_env_float("SCREENER_CONCURRENCY", 3))))
+SCREENER_SCAN_DEADLINE_SECONDS = _env_float("SCREENER_SCAN_DEADLINE_SECONDS", 90)
+# Optional server-configured universe: comma-separated symbols (validated, capped at SCREENER_MAX_SYMBOLS).
+SCREENER_CUSTOM_UNIVERSE = os.getenv("SCREENER_CUSTOM_UNIVERSE", "")

@@ -52,7 +52,10 @@ def _new_job(kind, key) -> dict:
     with _lock:
         JOBS[job["id"]] = job
         while len(JOBS) > _MAX_JOBS:
-            JOBS.popitem(last=False)
+            # Evict the oldest FINISHED job first, so frequent short jobs (screener scans) can never push out a forecast
+            # that is still queued or running and being polled. Only if every job is active does the oldest go.
+            victim = next((k for k, j in JOBS.items() if j["status"] not in ("queued", "running")), None)
+            JOBS.pop(victim if victim is not None else next(iter(JOBS)))
     return job
 
 
@@ -112,8 +115,9 @@ class TaskError(Exception):
         self.user_message, self.http_status, self.code = message, http_status, code
 
 
-def submit_task(kind: str, key: str, fn: Callable) -> dict:
-    """Run `fn(job)` on the background worker. Identical in-flight `key`s share one job (no duplicates). The return
+def submit_task(kind: str, key: str, fn: Callable, executor: Optional[ThreadPoolExecutor] = None) -> dict:
+    """Run `fn(job)` on the background worker (or on `executor`, e.g. the screener's own worker, so short scans never
+    queue behind a model fit). Identical in-flight `key`s share one job (no duplicates). The return
     value of fn becomes job['result_key']. A failed job NEVER exposes a previous result."""
     with _lock:
         running = _ACTIVE_BY_KEY.get(key)
@@ -121,7 +125,7 @@ def submit_task(kind: str, key: str, fn: Callable) -> dict:
             return JOBS[running]
         job = _new_job(kind, key)
         _ACTIVE_BY_KEY[key] = job["id"]
-    _EXEC.submit(_task_worker, job, key, fn)
+    (executor or _EXEC).submit(_task_worker, job, key, fn)
     return job
 
 
