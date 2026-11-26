@@ -167,7 +167,7 @@ def test_api_predict_returns_202_with_job_id_then_result(client, monkeypatch):
     def compute(*a):
         job = a[-1]; gate.wait(10); job["_payload"] = {"ticker": "AAPL", "final_ensemble": {"ok": True}}; return "api_predict"
     monkeypatch.setattr(webapp, "_compute_api_predict", compute)
-    r = c.post("/api/predict", json={"ticker": "AAPL"})
+    r = c.post("/api/predict", json={"ticker": "AAPL"}, headers=hdr)
     assert r.status_code == 202 and r.get_json()["job_id"]
     jid = r.get_json()["job_id"]
     assert c.get(f"/api/predict/result/{jid}").status_code == 202
@@ -182,7 +182,7 @@ def test_api_predict_failure_keeps_its_status_and_code(client, monkeypatch):
     def compute(*a):
         raise fs.TaskError("Not enough data.", 422, "insufficient_data")
     monkeypatch.setattr(webapp, "_compute_api_predict", compute)
-    r = c.post("/api/predict", json={"ticker": "AAPL"})
+    r = c.post("/api/predict", json={"ticker": "AAPL"}, headers=hdr)
     assert r.status_code == 422 and r.get_json()["error"] == "insufficient_data"
 
 
@@ -247,6 +247,6 @@ def test_programmatic_clients_keep_the_synchronous_contract_within_a_bounded_wai
     def compute(*a):
         a[-1]["_payload"] = {"ticker": "AAPL"}; return "api_predict"
     monkeypatch.setattr(webapp, "_compute_api_predict", compute)
-    assert c.post("/api/predict", json={"ticker": "AAPL"}).status_code == 200
-    r = c.post("/api/predict", json={"ticker": "AAPL", "async": True})
+    assert c.post("/api/predict", json={"ticker": "AAPL"}, headers=hdr).status_code == 200
+    r = c.post("/api/predict", json={"ticker": "AAPL", "async": True}, headers=hdr)
     assert r.status_code == 202 and r.get_json()["job_id"]

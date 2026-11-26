@@ -33,7 +33,7 @@ def test_signal_and_backtest_run_as_background_jobs_and_async_returns_immediatel
     gate = threading.Event()
     monkeypatch.setattr(webapp, fn, slow(payload, gate))
     t0 = time.time()
-    r = c.post(path, json={**body, "async": True})
+    r = c.post(path, json={**body, "async": True}, headers=hdr)
     assert r.status_code == 202 and time.time() - t0 < 5
     j = r.get_json()
     assert re.fullmatch(r"[0-9a-f]{24}", j["job_id"]) and j["result_url"] == f"/api/jobs/{j['job_id']}/result"
@@ -50,7 +50,7 @@ def test_without_async_the_old_contract_holds_within_the_bounded_wait(client, mo
     monkeypatch.setattr(webapp, "_compute_api_signal", slow({"signal": "ok"}, threading.Event()))
     gate = threading.Event(); gate.set()
     monkeypatch.setattr(webapp, "_compute_api_signal", slow({"signal": "ok"}, gate))
-    r = c.post("/api/signal", json={"ticker": "AAPL"})
+    r = c.post("/api/signal", json={"ticker": "AAPL"}, headers=hdr)
     assert r.status_code == 200 and r.get_json() == {"signal": "ok"}
 
 
@@ -59,10 +59,10 @@ def test_background_failures_keep_their_original_status_and_error_code(client, m
     def boom(*a):
         raise fs.TaskError("Not enough rows.", 422, "insufficient_data")
     monkeypatch.setattr(webapp, "_compute_api_backtest", boom)
-    r = c.post("/api/backtest", json={"ticker": "AAPL"})
+    r = c.post("/api/backtest", json={"ticker": "AAPL"}, headers=hdr)
     assert r.status_code == 422 and r.get_json() == {"error": "insufficient_data", "message": "Not enough rows."}
     monkeypatch.setattr(webapp, "_compute_api_signal", lambda *a: (_ for _ in ()).throw(RuntimeError("secret path /srv/x.py")))
-    r = c.post("/api/signal", json={"ticker": "AAPL"})
+    r = c.post("/api/signal", json={"ticker": "AAPL"}, headers=hdr)
     assert r.status_code == 500 and "/srv/x.py" not in r.get_data(as_text=True)
 
 
@@ -72,7 +72,7 @@ def test_identical_signal_requests_share_one_job(client, monkeypatch):
     def comp(*a):
         calls.append(1); gate.wait(10); a[-1]["_payload"] = {"s": 1}; return "x"
     monkeypatch.setattr(webapp, "_compute_api_signal", comp)
-    ids = {c.post("/api/signal", json={"ticker": "AAPL", "async": True}).get_json()["job_id"] for _ in range(5)}
+    ids = {c.post("/api/signal", json={"ticker": "AAPL", "async": True}, headers=hdr).get_json()["job_id"] for _ in range(5)}
     gate.set(); time.sleep(0.4)
     assert len(ids) == 1 and len(calls) == 1
 
@@ -83,7 +83,7 @@ def test_a_slow_job_never_blocks_quotes_health_or_other_endpoints(client, monkey
     gate = threading.Event()
     monkeypatch.setattr(webapp, "_compute_api_signal", slow({"s": 1}, gate))
     monkeypatch.setattr(webapp, "_compute_legacy_predict", lambda p: (gate.wait(10), webapp._store_result({"created_at": time.time()}))[1])
-    assert c.post("/api/signal", json={"ticker": "AAPL", "async": True}).status_code == 202
+    assert c.post("/api/signal", json={"ticker": "AAPL", "async": True}, headers=hdr).status_code == 202
     assert c.post("/predict", data={"ticker": "AAPL", "async": "1", "csrf_token": hdr["X-CSRF-Token"]}).status_code == 202
     for path in ("/api/v2/quote?symbol=AAPL&force=1", "/api/v2/health", "/api/v2/history?symbol=AAPL&period=1y", "/api/v2/ai/status", "/api/health"):
         t0 = time.time()

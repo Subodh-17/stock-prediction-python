@@ -144,15 +144,15 @@ def _payload_too_large(e):
 # state-changing browser route additionally requires an explicit,
 # session-bound token, checked in constant time.
 #
-# Every GET stays completely unaffected. `/api/*` routes are deliberately
-# EXCLUDED: they carry no session-based authentication or capability at all
-# (no cookie is read or required to use them; they don't call
-# _get_cached_result, touch `session`, or gate on `_operator_is_authenticated`
-# the way the browser routes do), so there is no ambient browser credential
-# for a forged cross-site request to ride on -- a CSRF token would protect
-# nothing there that a curl script without a browser doesn't already bypass
-# just as easily. This mirrors the "stateless API auth" carve-out: an /api/*
-# caller authenticates (or doesn't) independently of this browser session.
+# Every GET stays completely unaffected. The only exemptions (see
+# `_enforce_csrf`) are: a valid API key (no ambient browser credential), and
+# the legacy stateless compute API (/api/predict, /api/signal, /api/backtest)
+# when the caller presents NO session state at all -- a cookie-less curl
+# script gains nothing from a forged browser request. Once a caller holds a
+# session (a CSRF token was issued or it is authenticated, which matters when
+# WEBAPP_AUTH_ENABLED gates /api/* on the session) it must send the token like
+# every other state-changing request. /api/v2 POSTs always require it
+# (`api_v2.state_changing`). Pinned by tests/test_csrf_contract.py.
 # ---------------------------------------------------------------------------
 def _get_csrf_token() -> str:
     token = session.get("csrf_token")
@@ -277,9 +277,11 @@ def is_origin_allowed(origin: str, host: str) -> bool:
             p_clean = p.split("://", 1)[-1].split(":", 1)[0].rstrip("/")
             if origin_host == p_clean:
                 return True
+            # Subdomain wildcards are an explicit opt-in ("https://*.example.com"). There is deliberately no
+            # implicit vercel.app rule: one used to trust EVERY *.vercel.app site (anyone can deploy there)
+            # as soon as any configured origin merely contained "vercel.app". The Vercel frontend calls this
+            # API same-origin through its /api rewrite, so it never depends on CORS. tests/test_s1_deploy_consistency.py
             if p_clean.startswith("*.") and (origin_host.endswith(p_clean[1:]) or origin_host == p_clean[2:]):
-                return True
-            if "vercel.app" in p_clean and origin_host.endswith(".vercel.app"):
                 return True
     return False
 
@@ -384,9 +386,10 @@ def _store_result(payload: dict) -> str:
 
 def _get_cached_result():
     result_id = session.get("result_id")
-    if not result_id or result_id not in _RESULTS_CACHE:
+    if not result_id:
         return None
-    return _RESULTS_CACHE[result_id]
+    with _RESULTS_LOCK:
+        return _RESULTS_CACHE.get(result_id)
 
 
 # ---------------------------------------------------------------------------

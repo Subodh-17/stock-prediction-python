@@ -12,10 +12,38 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from webapp.app import app
+MIN_SECRET_LENGTH = 32
+
+
+def _is_production(environ) -> bool:
+    return environ.get("FLASK_ENV") == "production" or bool(environ.get("RENDER"))
+
+
+def check_production_secret(environ=None) -> None:
+    """Refuse to serve production traffic with a per-process random session secret.
+
+    webapp/app.py falls back to secrets.token_hex(32) when WEBAPP_SECRET_KEY is unset, which is fine
+    for a single local process but breaks every session and CSRF token as soon as a restart happens or
+    a second process serves the next request (403 "csrf" in the UI). Local development is unaffected.
+    """
+    environ = os.environ if environ is None else environ
+    if not _is_production(environ):
+        return
+    key = (environ.get("WEBAPP_SECRET_KEY") or "").strip()
+    if len(key) < MIN_SECRET_LENGTH:
+        raise RuntimeError(
+            f"WEBAPP_SECRET_KEY must be set to a stable random value of at least {MIN_SECRET_LENGTH} "
+            "characters in production (Render: generateValue: true). Without it each process signs "
+            "sessions with its own random key and CSRF tokens fail after restarts."
+        )
+
+
+check_production_secret()
+
+from webapp.app import app  # noqa: E402  (imported after the secret check on purpose)
 
 # Ensure session cookie security is enabled in production
-if os.getenv("FLASK_ENV") == "production" or os.getenv("RENDER"):
+if _is_production(os.environ):
     app.config["SESSION_COOKIE_SECURE"] = True
 
 if __name__ == "__main__":

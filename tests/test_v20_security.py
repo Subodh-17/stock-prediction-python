@@ -88,7 +88,7 @@ def test_hostile_ticker_text_is_rejected_on_every_route_and_never_reaches_the_pr
     body = r.get_data(as_text=True)
     assert r.status_code == 400 and "<script>alert(1)" not in body and "onerror=alert(2)>" not in body
     for path in ("/api/predict", "/api/signal", "/api/backtest"):
-        assert c.post(path, json={"ticker": bad}).status_code == 400, path
+        assert c.post(path, json={"ticker": bad}, headers={"X-CSRF-Token": tok}).status_code == 400, path
     assert c.get("/api/v2/quote", query_string={"symbol": bad}).status_code == 400
     assert called == []                                                    # nothing was ever handed to a compute/provider path
 
@@ -97,7 +97,7 @@ def test_hostile_ticker_text_is_rejected_on_every_route_and_never_reaches_the_pr
 def test_legitimate_tickers_are_still_accepted_everywhere(client, good):
     c, tok, called = client
     assert c.post("/predict", data={"ticker": good, "csrf_token": tok, "async": "1"}).status_code == 202
-    assert c.post("/api/signal", json={"ticker": good, "async": True}).status_code == 202
+    assert c.post("/api/signal", json={"ticker": good, "async": True}, headers={"X-CSRF-Token": tok}).status_code == 202
     import time
     deadline = time.time() + 5
     while good not in called and time.time() < deadline:                  # the compute runs on the background worker

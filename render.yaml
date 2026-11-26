@@ -5,7 +5,9 @@ services:
     plan: free
     region: oregon
     buildCommand: pip install -r requirements.txt -r webapp/requirements.txt gunicorn
-    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+    # ONE worker process, several threads: background jobs (forecast_service.JOBS), the rate limiter and
+    # the quote pool live in process memory, so a second worker would not see the first one's jobs.
+    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -19,5 +21,10 @@ services:
         value: "false"
       - key: DATA_SOURCE
         value: auto
+      # Signs sessions and CSRF tokens. Must be stable across restarts and shared by every worker;
+      # wsgi.py refuses to start in production without it.
+      - key: WEBAPP_SECRET_KEY
+        generateValue: true
+      # Exact origins only. The Vercel frontend reaches the API same-origin via its /api rewrite.
       - key: CORS_ALLOWED_ORIGINS
-        value: "https://stockpredictionpython.vercel.app,https://*.vercel.app"
+        value: "https://stockpredictionpython.vercel.app"
