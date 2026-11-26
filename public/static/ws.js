@@ -174,7 +174,7 @@ function axes(x, w, ht, L, R, T, B, lo, hi, labels, yf) {
   // labels instead of overlapping into an unreadable run of text.
   const n = labels.length, fitK = Math.max(2, Math.floor((w - L - R) / 78)), k = Math.min(6, n, fitK);
   for (let i = 0; i < k; i++) { const idx = k === 1 ? 0 : Math.round(i * (n - 1) / (k - 1)); x.textAlign = i === 0 ? 'left' : i === k - 1 ? 'right' : 'center';   // edge labels stay inside the canvas
-    x.fillText(String(labels[idx]).slice(0, 10), L + (w - L - R) * (n === 1 ? .5 : idx / (n - 1)), ht - 6); }
+    x.fillText(String(labels[idx]).slice(0, 16), L + (w - L - R) * (n === 1 ? .5 : idx / (n - 1)), ht - 6); }
   return y;
 }
 function hover(m, labels, textFor, xOf) {
@@ -427,7 +427,7 @@ function proChart(box, o = {}) {
   }
   // ---- pointer / wheel / keyboard
   const idxAt = px => { const g = S2.g; if (!g) return null; const i = Math.floor((px - g.L) / g.sw + S2.vs); return i >= 0 && i < nSlots() ? i : null; };
-  const placeTip = (px, py) => { const r = stage.getBoundingClientRect(); tip.style.display = 'block'; const tw = tip.offsetWidth || 170, th = tip.offsetHeight || 90;
+  const placeTip = (px, py) => { if (!S2.d || S2.cur == null || S2.drag) return; const r = stage.getBoundingClientRect(); tip.style.display = 'block'; const tw = tip.offsetWidth || 170, th = tip.offsetHeight || 90;
     tip.style.left = (px + 16 + tw > r.width ? Math.max(0, px - tw - 16) : px + 16) + 'px'; tip.style.top = Math.max(4, Math.min(py - th / 2, r.height - th - 4)) + 'px'; };
   c.addEventListener('pointermove', ev => { if (!S2.d) return; const r = c.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
     if (S2.drag) { const dx = px - S2.drag.x; if (Math.abs(dx) > 3) S2.drag.moved = true; setView(S2.drag.vs - dx / S2.g.sw, S2.drag.ve - dx / S2.g.sw); }

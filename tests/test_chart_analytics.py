@@ -561,3 +561,15 @@ def test_existing_daily_history_endpoint_is_unchanged(client):
     assert "sma20" in h["indicators"]["series"]
     with pytest.raises(ValueError):
         md.MarketDataService([]).get_history("AAPL", "1y", interval="1m")
+
+
+def test_compare_api_returns_no_data_when_primary_or_normalized_series_empty(client, svc):
+    from data_sources.base import DataSourceError
+    svc["error"] = DataSourceError("No data returned for symbol")
+    r = client.get("/api/v2/chart/compare?symbol=NSE:TCS&benchmark=^NSEI")
+    assert r.status_code == 200 and r.get_json()["status"] == "no_data"
+    svc["error"] = None
+    svc["frames"][("TCS.NS", "1wk")] = frame([[0, 0, 0, 0, 0]], ["2024-01-02"])
+    r2 = client.get("/api/v2/chart/compare?symbol=NSE:TCS&benchmark=^NSEI&timeframe=1w&range=1y")
+    assert r2.status_code == 200 and r2.get_json()["status"] == "no_data"
+    assert "No usable bars remained" in r2.get_json()["message"]
