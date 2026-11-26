@@ -63,6 +63,41 @@ def macd(c, fast=12, slow=26, sig=9):
     return out_line, out_sig, out_line - out_sig
 
 
+# ---------------------------------------------------------------- interactive-chart variants (chart_data.py)
+# Stricter than the functions above, which the forecast pages keep using unchanged: a value exists only once a FULL window
+# of finite inputs is available, so warm-up and gaps render as "no value" rather than a partial-window number.
+def sma_strict(x, n):
+    """Trailing simple mean of the last n values; NaN until n finite values are in the window (a NaN input voids every
+    window containing it). Uses only x[i-n+1..i] for point i, so appending later bars never changes earlier values."""
+    x = np.asarray(x, float)
+    out = np.full(len(x), np.nan)
+    if n < 1 or len(x) < n:
+        return out
+    ok = np.isfinite(x)
+    vals = np.where(ok, x, 0.0)
+    cs = np.cumsum(np.insert(vals, 0, 0.0))
+    cnt = np.cumsum(np.insert(ok.astype(int), 0, 0))
+    win_sum, win_cnt = cs[n:] - cs[:-n], cnt[n:] - cnt[:-n]
+    out[n - 1:] = np.where(win_cnt == n, win_sum / n, np.nan)
+    return out
+
+
+def ema_seeded(x, n):
+    """Exponential moving average, alpha = 2/(n+1), seeded with the simple mean of the first n values (the common
+    TA-Lib / charting convention). NaN before index n-1. Inputs must be finite (chart_data drops invalid bars first)."""
+    x = np.asarray(x, float)
+    out = np.full(len(x), np.nan)
+    if n < 1 or len(x) < n:
+        return out
+    a = 2.0 / (n + 1)
+    prev = float(np.mean(x[:n]))
+    out[n - 1] = prev
+    for i in range(n, len(x)):
+        prev = a * x[i] + (1 - a) * prev
+        out[i] = prev
+    return out
+
+
 def compute(bars):
     c = [b["c"] for b in bars]
     lo, mid, up = bollinger(c)

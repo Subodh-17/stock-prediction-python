@@ -24,6 +24,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Forecasting pipeline (LR, LSTM, LLM panel, fixed/dynamic ensemble, walk-forward validation, confidence summary, backtest) | Implemented; covered by offline tests with synthetic data |
 | Market data (yfinance, Upstox and Groww fallbacks for Indian tickers) | Implemented; tested with mocks. **Not verified against live provider endpoints** in this repository's test environment |
 | Web app: Quant Workstation (`/`, `/api/v2/*`) and the classic forms (`/predict`, `/results`, `/trade`) | Implemented; Flask test client + optional Playwright browser tests |
+| Interactive research chart: candles / OHLC / line, 1m–1W timeframes, zoom, pan, crosshair, SMA, EMA, Bollinger, RSI, volume MA, benchmark comparison | Implemented; offline unit, API and Playwright browser tests. Chart data comes from Yahoo via yfinance only (delayed/historical, never live) |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -49,6 +50,7 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── data_sources/            yfinance, Upstox, Groww data access
 ├── models/  ai_integrations/   LR + LSTM models, LLM provider clients and panel
 ├── ensemble.py validation.py confidence.py backtest.py checkpoints.py evaluation.py
+├── market_data.py chart_data.py indicators.py   quotes/history with freshness; chart candles, indicators, benchmark
 ├── trading/
 │   ├── signal_generator.py  risk_manager.py  trade_log.py
 │   ├── trade_executor.py    the only code path that can place an order
@@ -112,12 +114,38 @@ The web app serves the **Quant Workstation** at `/` (market overview, research, 
 backtesting, AI research, paper portfolio, risk, health, settings) backed by `/api/v2/*`, plus the classic
 server-rendered flow (`/predict` → `/results` → CSV/PDF export, Paper Trade, gated Live Trade).
 
+## Market analytics and charting
+
+**Instrument Research** (`#/research`) shows an interactive chart drawn in-house on a canvas (no chart library or
+CDN; the app's CSP allows only same-origin scripts):
+
+- **Chart types:** candles (up hollow, down filled), OHLC bars, close line. Volume pane with its own scale; RSI pane
+  (0–100, 30/70 guides) when RSI is on.
+- **Timeframes:** 1m, 5m, 15m, 30m, 1h, 1D, 1W, each with only the ranges the provider serves (for example 1m: 1d/5d;
+  1h: up to 1y). A timeframe for which the provider returns no bars is shown as an empty state and disabled for that
+  instrument until Refresh. Times are exchange-local.
+- **Indicators:** SMA and EMA (up to 3 each), Bollinger Bands, RSI, volume MA; configurable periods, show/hide,
+  remove, duplicates and out-of-range values refused. Default: SMA 20 and SMA 50. Formulas and defaults:
+  [docs/METHODOLOGY.md](docs/METHODOLOGY.md#interactive-chart-candles-indicators-and-benchmark-comparison).
+- **Interaction:** hover crosshair with axis labels and tooltip, data window with OHLCV and indicator values, wheel or
+  `+`/`−` to zoom, drag or Shift+arrows to pan, arrow keys step through bars (announced to screen readers), `0` or
+  double-click to fit. Reset restores defaults. Every chart has a data-table equivalent.
+- **Price & volume panel:** last bar close, previous close, change, session open/high/low/volume, range high/low,
+  20-bar average volume, beside the quote and its live/delayed/cached badge.
+- **Benchmark comparison** (optional): NIFTY 50, SENSEX, NIFTY Bank, S&P 500 or NASDAQ Composite, as percentage
+  change from the first bar both series share. A benchmark failure never affects the main chart.
+- **Data quality:** invalid bars are dropped and counted (never repaired), gaps are reported (never filled), a
+  still-forming bar is marked. Intraday bars are labelled *unverified* because Yahoo's delay is not guaranteed.
+
+The Market Overview chart still uses the daily `/api/v2/history` endpoint.
+
 ## API overview
 
 Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
 
 - Legacy JSON API: `GET /api/health`, `POST /api/predict`, `POST /api/signal`, `POST /api/backtest`.
-- Workstation API (`/api/v2`): `meta`, `health`, `quote(s)`, `history`, `news`, background `forecast` jobs
+- Workstation API (`/api/v2`): `meta`, `health`, `quote(s)`, `history`, `chart`, `chart/compare`,
+  `chart/capabilities` (read-only), `news`, background `forecast` jobs
   (`/jobs/<id>`), calibrated `forecast/calibrated` and `backtest/calibrated`, `ai/*`, `portfolio`,
   `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`.
 - State-changing requests from a browser need the CSRF token (`X-CSRF-Token`); see `tests/test_csrf_contract.py`.
@@ -222,6 +250,7 @@ for every pytest test.
 python -m pytest tests -q                          # full pytest suite (~25 min; includes TensorFlow training)
 python -m pytest tests/test_live_order_safety.py   # live-order idempotency / confirmation / ambiguity (mock brokers)
 python -m pytest tests/test_paper_concurrency.py   # paper portfolio + audit log concurrency
+python -m pytest tests/test_chart_analytics.py tests/test_chart_e2e.py   # chart data, indicators, API, browser
 python webapp/test_app.py                          # classic web routes and live-trade gates (52 checks)
 python tests/test_trading.py                       # script-style trading checks
 python tests/test_brokers.py                       # Upstox/Groww request building, mocked
@@ -258,6 +287,11 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
 - The Groww status mapping (`NEW`/`ACKED`/... → `OPEN`, `EXECUTED`/`COMPLETED` → `FILLED`,
   `REJECTED`/`FAILED`/`CANCELLED` → `REJECTED`) and the Upstox HTTP classification are based on the
   documented API shapes and mock tests, not on live responses.
+- **Chart data:** one provider (Yahoo via the unofficial yfinance library) for every timeframe. Intraday bars are
+  delayed by an unguaranteed amount and are never presented as live; intraday availability per instrument is only
+  known after a request; exchange holidays and early closes are not modelled (missing weekdays are reported, not
+  explained); the timeframe look-back limits follow Yahoo's documented limits and were not re-verified live.
+  Benchmark returns are price-index returns without dividends and without currency conversion.
 - Market-data and AI providers have not been verified against live endpoints by this repository's tests
   (`scripts/verify_providers.py` checks them with your own credentials).
 - The web app's operator secret is a single shared secret, not a user-account system. Do not expose the app

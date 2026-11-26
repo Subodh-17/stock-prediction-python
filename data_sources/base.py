@@ -38,14 +38,17 @@ def period_to_daterange(period: str, end: date = None) -> tuple:
     return start, end
 
 
-def standardize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+def standardize_dataframe(df: pd.DataFrame, keep_tz: bool = False) -> pd.DataFrame:
     """
     Ensures every source returns the same shape: a DatetimeIndex named
     implicitly by the index, and exactly the columns in REQUIRED_COLUMNS,
     sorted chronologically ascending, with no NaN rows.
+
+    keep_tz=True leaves a timezone-aware index aware (the interactive chart needs the provider's zone to place intraday
+    bars exactly); the default keeps the historical behaviour of every other caller.
     """
     df = df[REQUIRED_COLUMNS].copy()
-    if getattr(df.index, "tz", None) is not None:
+    if not keep_tz and getattr(df.index, "tz", None) is not None:
         # Yahoo can return a timezone-AWARE daily index. Everything downstream compares against naive dates, so a mix would
         # raise TypeError. Dropping the zone keeps the exchange-local wall-clock date (00:00 New York stays that trading date).
         df.index = df.index.tz_localize(None)

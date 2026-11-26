@@ -26,6 +26,7 @@ import security
 import data_loader
 import market_data
 import indicators
+import chart_data
 import forecast_service
 import news_feed
 import research
@@ -234,6 +235,55 @@ def history():
         return _err("rate_limited", str(e), 429)
     ind = indicators.compute(h["bars"])
     return jsonify({**h, "indicators": ind})
+
+
+# ---------------------------------------------------------------- interactive chart (read-only)
+@bp.get("/chart/capabilities")
+def chart_capabilities():
+    return jsonify(chart_data.capabilities())
+
+
+def _chart_errors(fn):
+    """Maps chart/provider failures to JSON. Only GET routes use this: nothing here can trade or write state."""
+    @wraps(fn)
+    def wrapper(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except chart_data.ChartRequestError as e:
+            return _err("invalid_input", str(e), 400)
+        except market_data.InvalidSymbol as e:
+            return _err("invalid_input", str(e), 400)
+        except market_data.RateLimited as e:
+            return _err("rate_limited", chart_data.safe_error_message(e), 429)
+        except market_data.ProviderError as e:
+            return _err("data_unavailable", chart_data.safe_error_message(e), 502)
+    return wrapper
+
+
+def _chart_args():
+    if len(request.args) > 12 or len(request.query_string or b"") > 600:
+        raise chart_data.ChartRequestError("Too many or too long query parameters.")
+    raw, _ = _symbol()
+    tf, rng = chart_data.resolve_timeframe(request.args.get("timeframe"), request.args.get("range"))
+    return raw, tf, rng
+
+
+@bp.get("/chart")
+@_chart_errors
+def chart():
+    raw, tf, rng = _chart_args()
+    spec = chart_data.parse_indicator_spec(request.args)
+    return jsonify(chart_data.build_chart(raw, tf, rng, spec))
+
+
+@bp.get("/chart/compare")
+@_chart_errors
+def chart_compare():
+    raw, tf, rng = _chart_args()
+    bench = (request.args.get("benchmark") or "").strip()
+    if not bench:
+        raise chart_data.ChartRequestError("benchmark is required, for example ^NSEI.")
+    return jsonify(chart_data.build_comparison(raw, bench, tf, rng))
 
 
 @bp.get("/news")
