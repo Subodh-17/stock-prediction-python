@@ -177,6 +177,7 @@ check("/" in resp.headers.get("Location", ""), "GET /results redirects toward in
 config.PAPER_STARTING_CASH = 100000
 config.PAPER_PORTFOLIO_PATH = "/tmp/webapp_test_portfolio.json"
 config.TRADE_LOG_PATH = "/tmp/webapp_test_trade_log.csv"
+config.LIVE_ORDER_LEDGER_PATH = "/tmp/webapp_test_live_order_ledger.json"
 if os.path.exists(config.PAPER_PORTFOLIO_PATH):
     os.remove(config.PAPER_PORTFOLIO_PATH)
 

@@ -15,6 +15,9 @@ secrets.json
 .upstox_instruments_cache_*.json
 .groww_token_cache.json
 trade_log.csv
+.live_order_ledger.json
+.live_order_ledger.json.lock
+*.tmp
 
 # --- Generated output (reports, charts) -- regenerate, don't version ---
 outputs/*

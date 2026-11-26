@@ -1,7 +1,7 @@
 # Quant Workstation V23 — Comprehensive Baseline Engineering Audit
 
 **Audit Date:** 2026-10-19  
-**Repository Path:** `E:\Projects\stock_prediction_python`  
+**Repository Path:** `.`  
 **Baseline Git Commit:** `c394361` (`master` V22 UI Redesign)  
 **Development Branch:** `v23-audit-repair`  
 **Lead Engineer / Auditor:** Principal Quantitative Software Engineer, Security Auditor & QA Automation Lead  

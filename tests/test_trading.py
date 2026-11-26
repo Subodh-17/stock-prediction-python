@@ -20,6 +20,7 @@ from trading.brokers.paper_broker import PaperBroker
 # artifacts behind.
 TMP_DIR = tempfile.mkdtemp()
 config.TRADE_LOG_PATH = os.path.join(TMP_DIR, "trade_log.csv")
+config.LIVE_ORDER_LEDGER_PATH = os.path.join(TMP_DIR, "live_order_ledger.json")  # never the real ledger
 config.PAPER_PORTFOLIO_PATH = os.path.join(TMP_DIR, "paper_portfolio.json")
 
 # ---------------------------------------------------------------------------
@@ -336,7 +337,10 @@ with patch("trading.trade_executor._get_broker", return_value=broken_broker2):
                                       auto_confirm=True, verbose=False)
     assert outcome["executed"] is False
     logged = trade_log.read_all_trades()
-    assert logged[-1]["status"] == "ERROR"
+    # A LIVE broker call that raised may still have reached the broker: it is recorded as UNKNOWN (counted
+    # against the daily cap, identical orders blocked until resolved), not as a plain ERROR.
+    assert logged[-1]["status"] == "UNKNOWN"
+    assert outcome["order_state"] == "UNKNOWN" and outcome["outcome_unknown"] is True
     assert logged[-1]["ticker"] == "BROKENY"
     print("Test 33 (trade_executor: place_order() crash still produces an audit log entry, "
           "guaranteeing no trade attempt goes unrecorded) passed")

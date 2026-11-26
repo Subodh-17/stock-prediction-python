@@ -1,7 +1,7 @@
 # Quant Workstation V21 — Baseline Engineering & System Audit
 
 **Audit Date:** 2026-10-19  
-**Repository Path:** `E:\Projects\stock_prediction_python`  
+**Repository Path:** `.`  
 **Initial Baseline Commit:** `8abdcc8` (`master` root commit)  
 **Active Development Branch:** `v21-development`  
 **Execution Environment:** Windows 10/11 x86_64, Python 3.11.0, NumPy 2.4.6, TensorFlow 2.20.0, Pytest 9.0.2  

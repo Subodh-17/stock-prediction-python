@@ -3,9 +3,9 @@
 > [!IMPORTANT]
 > **Release Candidate Status: VERIFIED & PACKAGED**  
 > **Release Target**: Quant Workstation V23.1 (Integrity Repaired & Real-App Verified)  
-> **Archive File**: [`stock_prediction_python_v23_1_FINAL.zip`](file:///E:/Projects/stock_prediction_python/stock_prediction_python_v23_1_FINAL.zip)  
-> **Manifest**: [`stock_prediction_python_v23_1_FINAL.zip.manifest.json`](file:///E:/Projects/stock_prediction_python/stock_prediction_python_v23_1_FINAL.zip.manifest.json)  
-> **SHA-256**: [`stock_prediction_python_v23_1_FINAL.zip.sha256`](file:///E:/Projects/stock_prediction_python/stock_prediction_python_v23_1_FINAL.zip.sha256)  
+> **Archive File**: [`stock_prediction_python_v23_1_FINAL.zip`](stock_prediction_python_v23_1_FINAL.zip)  
+> **Manifest**: [`stock_prediction_python_v23_1_FINAL.zip.manifest.json`](stock_prediction_python_v23_1_FINAL.zip.manifest.json)  
+> **SHA-256**: [`stock_prediction_python_v23_1_FINAL.zip.sha256`](stock_prediction_python_v23_1_FINAL.zip.sha256)  
 > **Repository Branch**: `master`  
 
 ---
@@ -66,7 +66,7 @@ Browser runtime acceptance was conducted via Playwright headless Chromium direct
 
 ### 20 Real-App Screenshot Deliverables
 
-All 20 screenshots captured against the real application are stored in [`docs/screenshots/v23_1/`](file:///E:/Projects/stock_prediction_python/docs/screenshots/v23_1):
+All 20 screenshots captured against the real application are stored in [`docs/screenshots/v23_1/`](docs/screenshots/v23_1):
 - **Desktop (10 views, 1440x900)**:
   - `docs/screenshots/v23_1/desktop_overview.png` (172,081 bytes)
   - `docs/screenshots/v23_1/desktop_research.png` (149,961 bytes)
@@ -94,7 +94,7 @@ All 20 screenshots captured against the real application are stored in [`docs/sc
 
 ## 4. Release Tool Verification & Tampering Regression
 
-Automated tests in [`tests/test_v20_release_tools.py`](file:///E:/Projects/stock_prediction_python/tests/test_v20_release_tools.py) (30 passed) and [`tests/test_v23_audit_repairs.py`](file:///E:/Projects/stock_prediction_python/tests/test_v23_audit_repairs.py) (9 passed) verified the packaging engine:
+Automated tests in [`tests/test_v20_release_tools.py`](tests/test_v20_release_tools.py) (30 passed) and [`tests/test_v23_audit_repairs.py`](tests/test_v23_audit_repairs.py) (9 passed) verified the packaging engine:
 - **Exclusion Verification**: Confirmed that temporary artifacts, old release archives (`*.zip`), caches, `.env`, `.paper_portfolio.json`, `*.manifest.json`, and `*.sha256` are never packaged.
 - **Tampering Detection**: Deliberately flipped bits in test archives, corrupted manifest sizes, injected stale member counts, and removed companion manifests; confirmed that `verify_archive()` detects all discrepancies and fails with exit code 1.
 - **Companion Checksum Creation**: Verified that packaging automatically emits `<archive>.manifest.json` and `<archive>.sha256` outside the archive.

@@ -124,7 +124,8 @@ def log_trade(ticker: str, action: str, mode: str, broker: str,
 def count_trades_today(path: str = None) -> int:
     """
     Counts logged rows from today where an order was actually EXECUTED
-    (status FILLED or OPEN) -- used to enforce the daily trade cap.
+    (status FILLED or OPEN) or MAY have been (status UNKNOWN: a live order
+    whose broker response was lost) -- used to enforce the daily trade cap.
 
     Deliberately does NOT count BLOCKED/REJECTED/CANCELLED/ERROR attempts:
     the daily limit exists to cap real trading activity, not to penalize
@@ -139,7 +140,7 @@ def count_trades_today(path: str = None) -> int:
     for row in _read_rows(path):
         if ((row["timestamp"] or "").startswith(today_str)
                 and row["action"] in ("BUY", "SELL")
-                and row["status"] in ("FILLED", "OPEN")):
+                and row["status"] in ("FILLED", "OPEN", "UNKNOWN")):
             count += 1
     return count
 

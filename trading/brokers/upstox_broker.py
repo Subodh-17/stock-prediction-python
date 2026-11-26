@@ -32,6 +32,22 @@ POSITIONS_URL = "https://api.upstox.com/v2/portfolio/short-term-positions"
 REQUEST_TIMEOUT = 30
 
 
+def submission_for_http_status(code: int) -> str:
+    """How far an order got, judged from a non-2xx HTTP status of the order endpoint.
+
+    4xx (other than 408 Request Timeout) is the broker refusing the request: the order was not placed.
+    408 and 5xx may come from a gateway after the request was forwarded, so the outcome is unknown.
+    """
+    if 400 <= code < 500 and code != 408:
+        return "rejected"
+    return "unknown"
+
+
+def submission_for_network_error(exc) -> str:
+    """A connect timeout means the request never left this machine; any other failure may follow a send."""
+    return "not_sent" if isinstance(exc, requests.exceptions.ConnectTimeout) else "unknown"
+
+
 class UpstoxBroker(BaseBroker):
     broker_name = "upstox"
 
@@ -82,12 +98,14 @@ class UpstoxBroker(BaseBroker):
                      product: str = "D", order_type: str = "MARKET", exchange: str = "NSE") -> dict:
         action = action.upper()
         if action not in ("BUY", "SELL"):
-            return {"status": "REJECTED", "broker_order_id": "", "message": f"Unknown action '{action}'."}
+            return {"status": "REJECTED", "broker_order_id": "", "submission": "not_sent",
+                    "message": f"Unknown action '{action}'."}
 
         try:
             instrument_key = _resolve_instrument_key(ticker, exchange)
         except Exception as e:
-            return {"status": "ERROR", "broker_order_id": "", "message": f"Could not resolve instrument: {security.safe_exception_text(e)}"}
+            return {"status": "ERROR", "broker_order_id": "", "submission": "not_sent",
+                    "message": f"Could not resolve instrument: {security.safe_exception_text(e)}"}
 
         payload = {
             "quantity": int(quantity),
@@ -114,22 +132,41 @@ class UpstoxBroker(BaseBroker):
                 timeout=REQUEST_TIMEOUT,
             )
         except requests.exceptions.RequestException as e:
-            return {"status": "ERROR", "broker_order_id": "",
+            submission = submission_for_network_error(e)
+            if submission == "not_sent":
+                return {"status": "ERROR", "broker_order_id": "", "submission": submission,
+                        "message": f"Upstox order request failed before reaching Upstox (connection timed out); "
+                                   f"no order was sent: {security.safe_exception_text(e)}"}
+            return {"status": "ERROR", "broker_order_id": "", "submission": submission,
                     "message": f"Upstox order request failed (network error, order may or may not "
                                f"have gone through -- check your Upstox account): {security.safe_exception_text(e)}"}
 
         if resp.status_code not in (200, 201):
             return {"status": "ERROR", "broker_order_id": "",
+                    "submission": submission_for_http_status(resp.status_code),
                     "message": f"Upstox order request failed: {security.safe_upstream_detail(resp.text, resp.status_code)}"}
 
         try:
             body = resp.json()
-            order_ids = body.get("data", {}).get("order_ids", [])
-            order_id = order_ids[0] if order_ids else ""
-        except (ValueError, KeyError, TypeError) as e:
-            return {"status": "ERROR", "broker_order_id": "",
+            if not isinstance(body, dict):
+                raise ValueError("response is not a JSON object")
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            return {"status": "ERROR", "broker_order_id": "", "submission": "unknown",
                     "message": f"Upstox order was likely submitted but the response couldn't be "
                                f"parsed ({security.safe_exception_text(e)}) -- check your Upstox account directly."}
 
-        return {"status": "OPEN", "broker_order_id": order_id,
+        if str(body.get("status", "")).lower() == "error":
+            detail = body.get("errors") or body.get("message") or body
+            return {"status": "ERROR", "broker_order_id": "", "submission": "rejected",
+                    "message": f"Upstox order error: {security.safe_upstream_detail(str(detail))}"}
+
+        data = body.get("data")
+        order_ids = data.get("order_ids") if isinstance(data, dict) else None
+        order_id = str(order_ids[0]).strip() if isinstance(order_ids, list) and order_ids and order_ids[0] else ""
+        if not order_id:
+            return {"status": "ERROR", "broker_order_id": "", "submission": "unknown",
+                    "message": "Upstox HTTP 200 response did not include an order id -- "
+                               "check your Upstox account directly."}
+
+        return {"status": "OPEN", "broker_order_id": order_id, "submission": "accepted",
                 "message": f"[LIVE - UPSTOX] {action} order for {quantity} {ticker} submitted."}

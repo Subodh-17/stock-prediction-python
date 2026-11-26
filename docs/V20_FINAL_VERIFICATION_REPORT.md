@@ -217,8 +217,8 @@ Evaluation period: **2026-05-28 to 2026-10-16** (1-day forward forecast horizon,
 
 ## 12. Final Release Artifact Details
 
-- **Archive Path**: `C:\Users\Subodh\.gemini\antigravity\scratch\v20_release\stock_prediction_python_v20_FINAL.zip`
-- **Manifest Path**: `C:\Users\Subodh\.gemini\antigravity\scratch\v20_release\stock_prediction_python_v20_FINAL.zip.manifest.json`
+- **Archive Path**: `<scratch-dir>/v20_release/stock_prediction_python_v20_FINAL.zip`
+- **Manifest Path**: `<scratch-dir>/v20_release/stock_prediction_python_v20_FINAL.zip.manifest.json`
 - **File Count**: 132 files
 - **Required Files Count**: 19
 - **Integrity**: Clean (`testzip` returned `None`; 0 duplicate paths; 0 corrupt members)

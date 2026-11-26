@@ -242,6 +242,22 @@ PAPER_PORTFOLIO_PATH = os.getenv("PAPER_PORTFOLIO_PATH", ".paper_portfolio.json"
 
 TRADE_LOG_PATH = os.getenv("TRADE_LOG_PATH", "outputs/trade_log.csv")
 
+# Live-order safety (trading/order_ledger.py). Every LIVE order is reserved in this local ledger under an
+# idempotency key BEFORE the broker is contacted, and its outcome (ACKNOWLEDGED / REJECTED / NOT_SUBMITTED /
+# UNKNOWN) is recorded afterwards. A key is single-use: a retry with the same key replays the recorded
+# result instead of submitting again. An order whose outcome is UNKNOWN (timeout, lost response) blocks
+# identical orders until an operator resolves it -- see `python -m trading.order_ledger --help`.
+LIVE_ORDER_LEDGER_PATH = os.getenv("LIVE_ORDER_LEDGER_PATH", ".live_order_ledger.json")
+# A key older than this is refused outright (neither replayed nor resubmitted).
+LIVE_IDEMPOTENCY_KEY_TTL_SECONDS = int(os.getenv("LIVE_IDEMPOTENCY_KEY_TTL_SECONDS", 86400))
+# A PENDING reservation older than this (well past the 30 s broker timeout) means the process was interrupted
+# mid-submission: it is treated as UNKNOWN, never resubmitted automatically.
+LIVE_PENDING_STALE_SECONDS = int(os.getenv("LIVE_PENDING_STALE_SECONDS", 120))
+# Finished records (ACKNOWLEDGED / REJECTED / NOT_SUBMITTED) are pruned after this; UNKNOWN never is.
+LIVE_ORDER_LEDGER_RETENTION_SECONDS = int(os.getenv("LIVE_ORDER_LEDGER_RETENTION_SECONDS", 7 * 86400))
+# The web confirmation page (/trade/confirm) is valid for this long and for one submission only.
+LIVE_CONFIRMATION_TTL_SECONDS = int(os.getenv("LIVE_CONFIRMATION_TTL_SECONDS", 300))
+
 # ---------------------------------------------------------------------------
 # Additional risk controls (Phase 6) -- ALL DISABLED BY DEFAULT (0 means "off").
 # Existing behavior is unchanged unless a user explicitly sets these in .env.

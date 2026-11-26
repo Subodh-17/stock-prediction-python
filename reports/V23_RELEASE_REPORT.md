@@ -4,7 +4,7 @@
 > **Release Candidate Status: VERIFIED & PACKAGED**  
 > **Release Target**: Quant Workstation V23 (Zero-Known-Defects Release)  
 > **Archive File**: `stock_prediction_python_v23_FINAL.zip`  
-> **Manifest**: [stock_prediction_python_v23_FINAL.zip.manifest.json](file:///E:/Projects/stock_prediction_python/stock_prediction_python_v23_FINAL.zip.manifest.json)  
+> **Manifest**: [stock_prediction_python_v23_FINAL.zip.manifest.json](stock_prediction_python_v23_FINAL.zip.manifest.json)  
 > **Target Git Branch**: `master` (merged from `v23-audit-repair`)  
 
 ---
@@ -54,8 +54,8 @@ The full automated test suite was executed via `python scripts/release_gate.py -
 - **Failed**: 0
 - **Errors**: 0
 - **Duration**: 1321.21s (reported by pytest), 1354.9s wall time
-- **Full Report**: [`reports/V23_TEST_REPORT.md`](file:///E:/Projects/stock_prediction_python/reports/V23_TEST_REPORT.md)
-- **JSON Telemetry**: [`outputs/release_gate_tests.json`](file:///E:/Projects/stock_prediction_python/outputs/release_gate_tests.json)
+- **Full Report**: [`reports/V23_TEST_REPORT.md`](reports/V23_TEST_REPORT.md)
+- **JSON Telemetry**: [`outputs/release_gate_tests.json`](outputs/release_gate_tests.json)
 
 ---
 
@@ -85,7 +85,7 @@ Automated browser capture via Playwright headless Chromium against the determini
   - `docs/screenshots/v23/mobile_risk.png`
   - `docs/screenshots/v23/mobile_health.png`
   - `docs/screenshots/v23/mobile_settings.png`
-- **Full Report**: [`reports/V23_RUNTIME_ACCEPTANCE.md`](file:///E:/Projects/stock_prediction_python/reports/V23_RUNTIME_ACCEPTANCE.md)
+- **Full Report**: [`reports/V23_RUNTIME_ACCEPTANCE.md`](reports/V23_RUNTIME_ACCEPTANCE.md)
 
 ---
 
@@ -101,8 +101,8 @@ Automated browser capture via Playwright headless Chromium against the determini
 
 ## 6. Release Artifact Documentation Index
 
-1. [`reports/V23_BASELINE_AUDIT.md`](file:///E:/Projects/stock_prediction_python/reports/V23_BASELINE_AUDIT.md) — Comprehensive pre-repair inventory, audit methodology, and defect discovery.
-2. [`reports/V23_DEFECT_REGISTER.md`](file:///E:/Projects/stock_prediction_python/reports/V23_DEFECT_REGISTER.md) — Granular defect records (P0–P3), root causes, corrective actions, and code diffs.
-3. [`reports/V23_TEST_REPORT.md`](file:///E:/Projects/stock_prediction_python/reports/V23_TEST_REPORT.md) — Pytest suite execution results, timings, module breakdowns, and assertions.
-4. [`reports/V23_RUNTIME_ACCEPTANCE.md`](file:///E:/Projects/stock_prediction_python/reports/V23_RUNTIME_ACCEPTANCE.md) — Visual acceptance log across 10 views in desktop and mobile viewports.
-5. [`reports/V23_RELEASE_REPORT.md`](file:///E:/Projects/stock_prediction_python/reports/V23_RELEASE_REPORT.md) — Release scorecard, verification results, and operational readiness.
+1. [`reports/V23_BASELINE_AUDIT.md`](reports/V23_BASELINE_AUDIT.md) — Comprehensive pre-repair inventory, audit methodology, and defect discovery.
+2. [`reports/V23_DEFECT_REGISTER.md`](reports/V23_DEFECT_REGISTER.md) — Granular defect records (P0–P3), root causes, corrective actions, and code diffs.
+3. [`reports/V23_TEST_REPORT.md`](reports/V23_TEST_REPORT.md) — Pytest suite execution results, timings, module breakdowns, and assertions.
+4. [`reports/V23_RUNTIME_ACCEPTANCE.md`](reports/V23_RUNTIME_ACCEPTANCE.md) — Visual acceptance log across 10 views in desktop and mobile viewports.
+5. [`reports/V23_RELEASE_REPORT.md`](reports/V23_RELEASE_REPORT.md) — Release scorecard, verification results, and operational readiness.

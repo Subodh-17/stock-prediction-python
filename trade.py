@@ -5,16 +5,17 @@ Runs the full prediction pipeline (LR + LSTM + LLM panel + ensemble, same as
 main.py) and then acts on it: generates a BUY/SELL/HOLD signal and, unless
 told otherwise, executes it against the PAPER (simulated) broker.
 
-SAFE BY DEFAULT: every run is paper trading unless you pass --live AND have
-set ENABLE_LIVE_TRADING=true in your .env. See README.md's "Trading" section
-before ever using --live.
+SAFE BY DEFAULT: every run is paper trading unless you pass --mode live AND
+have set ENABLE_LIVE_TRADING=true in your .env. See README.md's "Trading" and
+"Live-order safety" sections before ever using --mode live.
 
 Examples:
     python trade.py --ticker AAPL                       # predict + paper trade
     python trade.py --ticker AAPL --skip-llm             # faster, LR+LSTM only
-    python trade.py --ticker RELIANCE --source upstox --broker upstox --live
+    python trade.py --ticker RELIANCE --source upstox --broker upstox --mode live
                                                            # REAL order via Upstox
                                                            # (requires ENABLE_LIVE_TRADING=true in .env)
+    python -m trading.order_ledger unresolved             # live orders whose outcome is UNKNOWN
 """
 
 import argparse
@@ -53,6 +54,11 @@ def parse_args():
                          help="Skip the interactive confirmation prompt for live orders. "
                               "Only use this in reviewed, unattended automation -- it removes "
                               "the last human checkpoint before a real order is submitted.")
+    parser.add_argument("--idempotency-key", type=str, default=None,
+                         help="Live mode: identifies this order intent (16-128 chars of A-Z a-z 0-9 _ -). "
+                              "Re-running with the same key never submits a second order; it reports the "
+                              "recorded outcome instead. Use it in automation that may retry. Default: a new "
+                              "random key per run.")
     return parser.parse_args()
 
 
@@ -85,10 +91,14 @@ def main():
         quantity_override=args.quantity,
         auto_confirm=args.auto_confirm,
         verbose=True,
+        idempotency_key=args.idempotency_key if args.mode == "live" else None,
     )
 
     print(f"\n{'=' * 60}")
-    print(f"Executed: {outcome['executed']}")
+    print("Executed: UNKNOWN -- may have been executed; check your broker account"
+          if outcome.get("outcome_unknown") else f"Executed: {outcome['executed']}")
+    if outcome.get("order_state"):
+        print(f"Order:    {outcome['order_state']} (idempotency key {outcome['idempotency_key']})")
     print(f"Reason:   {outcome['reason']}")
     print(f"{'=' * 60}\n")
     return outcome

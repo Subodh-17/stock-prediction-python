@@ -16,10 +16,15 @@ The prediction and backtest endpoints are **unauthenticated** — they are
 read-only analysis over public market data and carry the same trust model as
 the CLI (bind to `127.0.0.1`, single user).
 
-**No API endpoint can place a trade of any kind.** Trading is reachable only
-through the HTML routes (`/trade`, `/trade/confirm`, `/trade/execute`), and
-live trading there additionally requires `ENABLE_LIVE_TRADING=true` plus the
-`WEBAPP_LIVE_TRADING_TOKEN` operator secret. See the README's "Safety model".
+**No `/api/*` endpoint can place a trade of any kind**, and `/api/v2` places
+**paper** orders only (`/api/v2/paper/order`). Live trading is reachable only
+through the HTML routes (`/trade`, `/trade/confirm`, `/trade/execute`) and
+additionally requires `ENABLE_LIVE_TRADING=true` plus the
+`WEBAPP_LIVE_TRADING_TOKEN` operator secret. Each live confirmation is held
+server-side, bound to the confirmed order, expires after
+`LIVE_CONFIRMATION_TTL_SECONDS`, and can be submitted once (a replay gets
+`409` with the recorded outcome). See the README's "Trading and live-order
+safety" section.
 
 ---
 

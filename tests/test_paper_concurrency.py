@@ -1,6 +1,6 @@
 """PaperBroker / trade-log concurrency and persistence-integrity tests (P1 reliability sprint).
 
-Design: E:\\Projects\\_PORTFOLIO_QUALITY_PROGRAM\\CLAUDE_STOCK_PAPERBROKER_CONCURRENCY_DESIGN.md (risk ids C1-C11).
+Design scope: risk ids C1-C11 (concurrent PaperBroker updates, daily caps, atomic persistence, CSV lock).
 
 Methodology
 * Every test uses temp files (never the real .paper_portfolio.json / outputs/trade_log.csv) and the offline

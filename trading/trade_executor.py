@@ -16,6 +16,16 @@ so that happens only when every one of these is true:
   5. EITHER the caller passes auto_confirm=True explicitly (meant for
      pre-reviewed automated/scheduled runs) OR the person interactively
      types the exact confirmation phrase when prompted
+  6. (live) The order is admitted by trading/order_ledger.py: its idempotency
+     key is new (or replays the recorded outcome instead of resubmitting), no
+     identical order is in flight or UNRESOLVED, it is not a duplicate, and
+     the daily cap still holds -- all decided atomically and persisted as a
+     PENDING reservation BEFORE the broker is contacted.
+
+Live outcomes are classified explicitly (order_state): ACKNOWLEDGED, REJECTED,
+NOT_SUBMITTED or UNKNOWN. A timeout or lost response is UNKNOWN -- reported as
+"may have been executed", never as a rejection, counted against the daily cap,
+and never resubmitted automatically.
 
 Every decision -- including HOLDs, and including rejected/blocked orders --
 is written to the audit log via trade_log.py.
@@ -24,7 +34,8 @@ is written to the audit log via trade_log.py.
 import contextlib
 
 import config
-from . import signal_generator, risk_manager, trade_log
+import security
+from . import order_ledger, signal_generator, risk_manager, trade_log
 from .brokers.paper_broker import PaperBroker
 
 DISCLAIMER = (
@@ -64,13 +75,20 @@ def _get_broker(mode: str, broker_name: str):
 def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper",
                             broker_name: str = None, capital_override: float = None,
                             quantity_override: int = None, auto_confirm: bool = False,
-                            verbose: bool = True) -> dict:
+                            verbose: bool = True, idempotency_key: str = None) -> dict:
     """
     Runs the full decision -> execution -> logging flow for one ticker.
     Returns a dict describing what happened (always succeeds in the sense
     of returning a result, even if the outcome was "blocked" or "rejected"
     -- exceptions are reserved for programming errors, not normal trading
     outcomes like insufficient funds).
+
+    Live mode only: `idempotency_key` (16-128 chars of A-Z a-z 0-9 _ -) identifies
+    this order intent; a retry with the same key never submits a second order.
+    When omitted, a fresh key is generated (identical orders are still guarded
+    by the in-flight / unresolved / duplicate-window checks). Live outcomes
+    carry `order_state` and `idempotency_key`, plus `outcome_unknown`,
+    `replayed` and `ledger_warning` when they apply.
     """
     mode = mode.lower()
     broker_name = broker_name or config.DEFAULT_BROKER
@@ -140,6 +158,21 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
             status="N/A", message=signal["reasoning"],
         )
         return {"executed": False, "reason": "HOLD signal -- no order placed.", "signal": signal}
+
+    live_key = None
+    if mode == "live":
+        # Validated before anything else touches a broker, so a malformed key can never reach one.
+        try:
+            live_key = (order_ledger.validate_key(idempotency_key) if idempotency_key is not None
+                        else order_ledger.new_key())
+        except ValueError as e:
+            trade_log.log_trade(
+                ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
+                predicted_pct_change=signal["predicted_pct_change"],
+                current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+                status="BLOCKED", message=str(e),
+            )
+            return {"executed": False, "reason": str(e), "signal": signal}
 
     try:
         broker = _get_broker(mode, broker_name)
@@ -226,7 +259,13 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
         # double-submit is refused rather than asking the user to confirm an
         # order that should not be placed at all.
         if mode == "live":
-            recent = trade_log.find_recent_duplicate(
+            # A key the ledger already knows is a retry: skip straight to admission, which replays its
+            # recorded outcome (or refuses a different order) instead of reporting a generic duplicate.
+            try:
+                key_known = order_ledger.get(live_key) is not None
+            except order_ledger.LedgerError:
+                key_known = False                       # admission below fails closed with the reason
+            recent = None if key_known else trade_log.find_recent_duplicate(
                 ticker=ticker, action=signal["action"], quantity=quantity, mode=mode,
             )
             if recent is not None:
@@ -267,6 +306,9 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                 if verbose:
                     print("Order cancelled -- confirmation phrase did not match.")
                 return {"executed": False, "reason": "Not confirmed by user.", "signal": signal}
+
+        if mode == "live":
+            return _submit_live(broker, broker_name, ticker, signal, quantity, order_value, live_key, verbose)
 
         # --- execute ---
         # This call is wrapped even though the broker classes already normalize
@@ -318,3 +360,149 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
         if audit_log_error:
             outcome["audit_log_error"] = audit_log_error
         return outcome
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Live submission: atomic admission -> one broker call -> explicit outcome
+# ---------------------------------------------------------------------------------------------------------------
+_ACK_STATUSES = ("FILLED", "OPEN")
+
+
+def classify_live_result(result: dict) -> str:
+    """Maps a broker result to an order_ledger state. Anything not provably safe is UNKNOWN.
+
+    Brokers report `submission` ("accepted" / "rejected" / "not_sent" / "unknown"). A result without it
+    (an older or third-party broker) is ACKNOWLEDGED only for FILLED/OPEN, REJECTED only for an explicit
+    REJECTED, and otherwise UNKNOWN: an unexplained ERROR from a live broker may follow a sent order.
+    """
+    status = str(result.get("status", "")).upper()
+    submission = result.get("submission")
+    if status in _ACK_STATUSES or submission == "accepted":
+        return order_ledger.ACKNOWLEDGED
+    if submission == "not_sent":
+        return order_ledger.NOT_SUBMITTED
+    if submission == "rejected" or (submission is None and status == "REJECTED"):
+        return order_ledger.REJECTED
+    return order_ledger.UNKNOWN
+
+
+def _submit_live(broker, broker_name: str, ticker: str, signal: dict, quantity: int, order_value: float,
+                 key: str, verbose: bool) -> dict:
+    mode = "live"
+    base = {"signal": signal, "quantity": quantity, "order_value": order_value, "idempotency_key": key}
+
+    def audit(status: str, message: str, broker_order_id: str = ""):
+        trade_log.log_trade(
+            ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
+            predicted_pct_change=signal["predicted_pct_change"],
+            current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+            quantity=quantity, order_value=order_value,
+            status=status, broker_order_id=broker_order_id, message=message,
+        )
+
+    def admission_checks(pending_today: int):
+        # Re-checked INSIDE the ledger's critical section: the earlier checks ran before the broker-capital
+        # lookup and the confirmation prompt, so a concurrent order may have been admitted since.
+        trades = trade_log.count_trades_today() + pending_today
+        if trades >= config.MAX_TRADES_PER_DAY:
+            return (f"Daily trade limit reached ({trades}/{config.MAX_TRADES_PER_DAY} trades today, including "
+                    f"orders still being submitted). Raise MAX_TRADES_PER_DAY in .env if this is intentional.")
+        recent = trade_log.find_recent_duplicate(ticker=ticker, action=signal["action"], quantity=quantity,
+                                                 mode=mode)
+        if recent is not None:
+            return (f"Duplicate order blocked: an identical live {signal['action']} of {quantity} {ticker} was "
+                    f"already executed at {recent['timestamp']} (within the "
+                    f"{config.DUPLICATE_ORDER_WINDOW_SECONDS}s duplicate window).")
+        return None
+
+    intent = {"mode": mode, "broker": broker_name, "ticker": ticker, "action": signal["action"],
+              "quantity": quantity, "reference_price": signal["current_price"]}
+    try:
+        admission = order_ledger.admit(key, intent, extra_check=admission_checks)
+    except (order_ledger.LedgerError, ValueError) as e:
+        reason = f"Live order NOT submitted (nothing was sent to the broker): {e}"
+        audit("BLOCKED", reason)
+        if verbose:
+            print(f"BLOCKED: {reason}")
+        return {**base, "executed": False, "reason": reason, "order_state": order_ledger.NOT_SUBMITTED}
+
+    if not admission.admitted:
+        rec = admission.record
+        same_key = (rec is not None and rec["key"] == key
+                    and admission.code in (order_ledger.REPLAY, order_ledger.IN_PROGRESS))
+        state = rec["effective_state"] if same_key else order_ledger.NOT_SUBMITTED
+        reason = admission.message
+        if state == order_ledger.UNKNOWN:
+            reason += (" The earlier submission MAY HAVE BEEN EXECUTED: check your broker account and resolve "
+                       f"it with `python -m trading.order_ledger resolve {key} ACKNOWLEDGED|REJECTED`.")
+        audit("BLOCKED", reason)
+        if verbose:
+            print(f"BLOCKED: {reason}")
+        out = {**base, "executed": same_key and state == order_ledger.ACKNOWLEDGED, "reason": reason,
+               "order_state": state}
+        if same_key and admission.code == order_ledger.REPLAY:
+            out["replayed"] = True
+            out["broker_result"] = {"status": rec["broker_status"], "broker_order_id": rec["broker_order_id"],
+                                    "message": rec["message"]}
+        if state == order_ledger.UNKNOWN:
+            out["outcome_unknown"] = True
+        return out
+
+    # --- the one broker call; no lock is held here ---
+    try:
+        result = broker.place_order(ticker, signal["action"], quantity, price=signal["current_price"])
+        if not isinstance(result, dict):
+            raise TypeError(f"broker returned {type(result).__name__}, not a result dict")
+    except Exception as e:  # noqa: BLE001 -- a live call that raised may still have reached the broker
+        result = {"status": "ERROR", "broker_order_id": "", "submission": "unknown",
+                  "message": f"Unexpected error placing order: {security.safe_exception_text(e)}"}
+    state = classify_live_result(result)
+    broker_message = str(result.get("message", ""))
+    broker_order_id = str(result.get("broker_order_id") or "")
+
+    if state == order_ledger.ACKNOWLEDGED:
+        status = str(result.get("status", "")).upper()
+        log_status = status if status in _ACK_STATUSES else "OPEN"
+        reason = broker_message
+    elif state == order_ledger.REJECTED:
+        log_status, reason = "REJECTED", f"Order REJECTED by the broker (not executed): {broker_message}"
+    elif state == order_ledger.NOT_SUBMITTED:
+        log_status = str(result.get("status") or "ERROR").upper()
+        reason = f"Order NOT submitted (nothing reached the broker): {broker_message}"
+    else:
+        log_status = "UNKNOWN"
+        reason = (f"OUTCOME UNKNOWN -- the order may have been executed. Do NOT retry: check your broker account, "
+                  f"then record the result with `python -m trading.order_ledger resolve {key} "
+                  f"ACKNOWLEDGED|REJECTED`. Identical orders are blocked until then. Broker said: {broker_message}")
+
+    # Audit row first, then the ledger: between the two, a concurrent daily-cap check over-counts (safe) and
+    # never under-counts.
+    audit_log_error = None
+    try:
+        audit(log_status, reason, broker_order_id)
+    except (OSError, ValueError) as e:
+        audit_log_error = f"Order outcome could not be written to the audit log: {type(e).__name__}: {e}"
+        if verbose:
+            print(f"WARNING: {audit_log_error}")
+    ledger_warning = None
+    try:
+        order_ledger.record_outcome(key, state, broker_status=str(result.get("status", "")),
+                                    broker_order_id=broker_order_id, message=broker_message)
+    except order_ledger.LedgerError as e:
+        ledger_warning = (f"The outcome could not be saved to the live-order ledger ({e}). The order stays "
+                          f"recorded as in progress, so it will be treated as UNRESOLVED and identical orders "
+                          f"stay blocked until it is resolved.")
+        if verbose:
+            print(f"WARNING: {ledger_warning}")
+    if verbose:
+        print(reason)
+
+    outcome = {**base, "executed": state == order_ledger.ACKNOWLEDGED, "reason": reason, "broker_result": result,
+               "order_state": state}
+    if state == order_ledger.UNKNOWN:
+        outcome["outcome_unknown"] = True
+    if audit_log_error:
+        outcome["audit_log_error"] = audit_log_error
+    if ledger_warning:
+        outcome["ledger_warning"] = ledger_warning
+    return outcome

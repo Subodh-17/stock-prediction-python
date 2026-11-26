@@ -191,7 +191,14 @@ def test_paper_broker_liquidates_position_cleanly_on_float_tolerance(tmp_path):
 # ============================================================================
 # DEF-V23-07: paper_order outage-cached quote rejection
 # ============================================================================
-def test_paper_order_rejects_outage_cached_quote():
+def test_paper_order_rejects_outage_cached_quote(tmp_path, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "PAPER_PORTFOLIO_PATH", str(tmp_path / "paper.json"))
+    monkeypatch.setattr(config, "TRADE_LOG_PATH", str(tmp_path / "trade_log.csv"))
+    for modname in ("webapp.api_v2", "api_v2"):
+        mod = sys.modules.get(modname)
+        if mod is not None and hasattr(mod, "_hits"):
+            mod._hits.clear()
     client = flask_app.app.test_client()
     with client.session_transaction() as sess:
         sess["csrf_token"] = "fake_csrf_token_for_test_32_chars"

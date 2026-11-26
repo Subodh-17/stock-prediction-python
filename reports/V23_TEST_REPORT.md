@@ -73,7 +73,7 @@ Additionally, **DEF-V23-09** resolved the timing race in `tests/test_v19_routes.
 
 ## 4. Verification Evidence & Artifact References
 
-- Test Gate Summary JSON: [`outputs/release_gate_tests.json`](file:///E:/Projects/stock_prediction_python/outputs/release_gate_tests.json)
+- Test Gate Summary JSON: [`outputs/release_gate_tests.json`](outputs/release_gate_tests.json)
 - Test Log File: `outputs/release_gate_tests.log` / Pytest terminal stdout
 - Pytest Version: 8.2.0+
 - Seed Reproducibility: Confirmed deterministic across fixed random seeds (42) for ML model tests and synthetic fixture generators.

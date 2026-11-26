@@ -58,7 +58,7 @@ from data_sources.base import DataSourceError
 from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
-from trading import trade_log
+from trading import order_ledger, trade_log
 from webapp.api_v2 import bp as api_v2_bp
 import forecast_service
 import perf
@@ -459,6 +459,117 @@ def _check_operator_secret(submitted: str) -> bool:
     return secrets.compare_digest(str(submitted), str(expected))
 
 
+# ---------------------------------------------------------------------------
+# Live-order confirmations (server-side, single use, expiring).
+#
+# The confirmation that /trade issues used to live only in Flask's signed COOKIE session. Popping it there
+# changes only the cookie in the response, so a resubmission carrying the earlier cookie (a double-click, a
+# second tab, a "resend form?" after a timeout) presented a still-valid token and could place a second real
+# order; it also never expired, survived a wrong-phrase cancellation, and executed whatever prediction the
+# session showed at submit time rather than the one that was confirmed.
+#
+# Now the session holds only an opaque handle. This process keeps the authoritative record:
+#   * bound to the browser session that requested it and to the exact order intent shown on the
+#     confirmation page (result id, ticker, side, broker, reference price);
+#   * valid for LIVE_CONFIRMATION_TTL_SECONDS and for ONE submission: claiming it is a single atomic
+#     step under a lock, so two concurrent submissions cannot both pass;
+#   * a newer confirmation from the same session supersedes any older one;
+#   * it carries the idempotency key the order is submitted under (trading/order_ledger.py), so a replayed
+#     confirmation reports the recorded outcome instead of submitting again.
+# Records are in memory: a server restart invalidates outstanding confirmations (the user starts again),
+# which is the safe direction. One worker process is assumed, as for the rest of the app.
+# ---------------------------------------------------------------------------
+_LIVE_CONFIRMATIONS = {}
+_LIVE_CONFIRM_LOCK = threading.Lock()
+_MAX_LIVE_CONFIRMATIONS = 200
+
+
+def _live_clock() -> float:
+    return time.time()
+
+
+def _live_session_id() -> str:
+    sid = session.get("live_session_id")
+    if not sid:
+        sid = secrets.token_hex(16)
+        session["live_session_id"] = sid
+    return sid
+
+
+def _issue_live_confirmation(result_id: str, cached: dict, broker_name: str) -> str:
+    now = _live_clock()
+    ttl = config.LIVE_CONFIRMATION_TTL_SECONDS
+    sid = _live_session_id()
+    fe = cached["final_ensemble"]
+    intent = {"result_id": result_id, "ticker": cached["ticker"], "action": generate_signal(fe)["action"],
+              "broker": broker_name, "reference_price": float(fe["current_price"])}
+    token = secrets.token_urlsafe(32)
+    with _LIVE_CONFIRM_LOCK:
+        for t, rec in list(_LIVE_CONFIRMATIONS.items()):
+            if now - rec["issued_at"] > 2 * ttl:
+                del _LIVE_CONFIRMATIONS[t]                      # long past use; replays now get the generic 403
+            elif rec["session"] == sid and rec["state"] == "issued":
+                rec["state"] = "superseded"
+        _LIVE_CONFIRMATIONS[token] = {"session": sid, "intent": intent, "issued_at": now, "state": "issued",
+                                      "idempotency_key": order_ledger.new_key()}
+        while len(_LIVE_CONFIRMATIONS) > _MAX_LIVE_CONFIRMATIONS:
+            del _LIVE_CONFIRMATIONS[min(_LIVE_CONFIRMATIONS, key=lambda t: _LIVE_CONFIRMATIONS[t]["issued_at"])]
+    return token
+
+
+def _live_confirmation_status(token, claim_as: str = None):
+    """("ok"|"invalid"|"expired"|"superseded"|"used"|"cancelled", record copy or None).
+
+    With `claim_as` ("used" or "cancelled"), a valid confirmation is consumed in the same locked step.
+    """
+    if not token:
+        return "invalid", None
+    now = _live_clock()
+    sid = session.get("live_session_id")
+    with _LIVE_CONFIRM_LOCK:
+        rec = _LIVE_CONFIRMATIONS.get(str(token))
+        if rec is None or not sid or not secrets.compare_digest(rec["session"], sid):
+            return "invalid", None
+        if rec["state"] == "issued" and now - rec["issued_at"] > config.LIVE_CONFIRMATION_TTL_SECONDS:
+            rec["state"] = "expired"
+        status = "ok" if rec["state"] == "issued" else rec["state"]
+        if status == "ok" and claim_as:
+            rec["state"] = claim_as
+            rec["claimed_at"] = now
+        return status, dict(rec, intent=dict(rec["intent"]))
+
+
+def _live_confirmation_refusal(status: str, rec):
+    """The page for a confirmation that cannot be used. Nothing is submitted on any of these paths."""
+    if status == "expired":
+        minutes = max(1, config.LIVE_CONFIRMATION_TTL_SECONDS // 60)
+        return render_template("error.html", message=f"This live-trade confirmation has expired (it is valid for "
+                                                     f"{minutes} minute(s)). No order was submitted. Start again "
+                                                     f"from the results page."), 403
+    if status == "superseded":
+        return render_template("error.html", message="This confirmation was replaced by a newer one from this "
+                                                     "session. No order was submitted for it."), 403
+    if status in ("used", "cancelled"):
+        if status == "cancelled":
+            detail = "It was cancelled, so no order was submitted."
+        else:
+            try:
+                order = order_ledger.get(rec["idempotency_key"])
+            except order_ledger.LedgerError:
+                order = None
+            if order is None:
+                detail = "No new order was submitted."
+            else:
+                detail = (f"The order it confirmed is recorded as {order['effective_state']}"
+                          + (f" (broker order id {order['broker_order_id']})" if order.get("broker_order_id") else "")
+                          + ". No new order was submitted.")
+                if order["effective_state"] in (order_ledger.UNKNOWN, order_ledger.PENDING):
+                    detail += " Check your broker account before trying again."
+        return render_template("error.html", message=f"This confirmation was already used. {detail}"), 409
+    return render_template("error.html", message="This confirmation link has expired or was already used. "
+                                                 "Go back and try again."), 403
+
+
 def _build_votes(result: dict) -> list:
     """
     Builds the data for the "vote strip" -- each model's individual
@@ -850,8 +961,8 @@ def trade():
                             "server. Enter it in the live-trade form to continue.",
                 ), 401
             session["live_trading_authenticated"] = True
-        token = secrets.token_hex(16)
-        session["live_trade_token"] = token
+        token = _issue_live_confirmation(session.get("result_id"), cached, broker_name)
+        session["live_trade_token"] = token             # an opaque handle; the record is server-side
         session["live_trade_broker"] = broker_name
         return redirect(url_for("trade_confirm"))
 
@@ -860,6 +971,15 @@ def trade():
         mode="paper", broker_name="paper", auto_confirm=True, verbose=False,
     )
     return render_template("trade_result.html", outcome=outcome, ticker=cached["ticker"], mode="paper")
+
+
+def _bound_result(rec: dict):
+    """The prediction a confirmation was issued for (not whatever the session shows now)."""
+    with _RESULTS_LOCK:
+        bound = _RESULTS_CACHE.get(rec["intent"]["result_id"])
+    if bound is None or bound.get("ticker") != rec["intent"]["ticker"]:
+        return None
+    return bound
 
 
 @app.route("/trade/confirm", methods=["GET"])
@@ -878,17 +998,23 @@ def trade_confirm():
             message="Not authenticated for live trading. Start again from the results "
                     "page and enter the operator secret.",
         ), 401
+    status, rec = _live_confirmation_status(token)
+    if status != "ok":
+        return _live_confirmation_refusal(status, rec)
+    bound = _bound_result(rec)
+    if bound is None:
+        return render_template("error.html", message="The prediction this confirmation was for is no longer "
+                                                     "available. Start again from the results page."), 409
     return render_template(
-        "trade_confirm.html", r=cached, token=token, broker=broker_name,
+        "trade_confirm.html", r=bound, token=token, broker=rec["intent"]["broker"],
         confirmation_phrase=CONFIRMATION_PHRASE,
+        ttl_minutes=max(1, config.LIVE_CONFIRMATION_TTL_SECONDS // 60),
     )
 
 
 @app.route("/trade/execute", methods=["POST"])
 def trade_execute():
     cached = _get_cached_result()
-    expected_token = session.get("live_trade_token")
-    broker_name = session.get("live_trade_broker")
     submitted_token = request.form.get("token", "")
     typed_phrase = request.form.get("confirmation_phrase", "")
 
@@ -905,26 +1031,32 @@ def trade_execute():
             message="Not authenticated for live trading. Start again from the results "
                     "page and enter the operator secret.",
         ), 401
-    if not expected_token or not secrets.compare_digest(str(submitted_token), str(expected_token)):
-        return render_template("error.html",
-                                message="This confirmation link has expired or was already used. "
-                                        "Go back and try again."), 403
-    if typed_phrase != CONFIRMATION_PHRASE:
-        session.pop("live_trade_token", None)
+    # The server-side record is authoritative (the cookie alone can be replayed). Claiming it -- as "used",
+    # or as "cancelled" for a wrong phrase -- is one atomic step, so only one submission can ever pass.
+    claim_as = "used" if typed_phrase == CONFIRMATION_PHRASE else "cancelled"
+    status, rec = _live_confirmation_status(submitted_token, claim_as=claim_as)
+    session.pop("live_trade_token", None)
+    if status != "ok":
+        return _live_confirmation_refusal(status, rec)
+    intent = rec["intent"]
+    if claim_as == "cancelled":
         return render_template("trade_result.html", outcome={
             "executed": False,
             "reason": f"Confirmation phrase did not match exactly -- order cancelled.",
-        }, ticker=cached["ticker"], mode="live")
+        }, ticker=intent["ticker"], mode="live")
 
-    # Consume the token immediately so this exact confirmation can't be
-    # replayed (e.g. by refreshing/resubmitting the POST).
-    session.pop("live_trade_token", None)
+    bound = _bound_result(rec)
+    if bound is None or generate_signal(bound["final_ensemble"])["action"] != intent["action"]:
+        return render_template("error.html", message="The prediction this confirmation was for is no longer "
+                                                     "available, so no order was submitted. Start again from "
+                                                     "the results page."), 409
 
     outcome = execute_trade_decision(
-        ticker=cached["ticker"], final_ensemble=cached["final_ensemble"],
-        mode="live", broker_name=broker_name, auto_confirm=True, verbose=False,
+        ticker=intent["ticker"], final_ensemble=bound["final_ensemble"],
+        mode="live", broker_name=intent["broker"], auto_confirm=True, verbose=False,
+        idempotency_key=rec["idempotency_key"],
     )
-    return render_template("trade_result.html", outcome=outcome, ticker=cached["ticker"], mode="live")
+    return render_template("trade_result.html", outcome=outcome, ticker=intent["ticker"], mode="live")
 
 
 @app.errorhandler(404)

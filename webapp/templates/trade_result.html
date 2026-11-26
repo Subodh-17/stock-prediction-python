@@ -5,7 +5,12 @@
 <p class="lede">Mode: <strong>{{ mode }}</strong></p>
 
 <div class="card">
-    {% if outcome.executed %}
+    {% if outcome.outcome_unknown %}
+        <p><span class="badge-sell" style="padding:6px 12px; border-radius:4px;">OUTCOME UNKNOWN</span></p>
+        <p><strong>The broker did not give a definite answer, so this order may have been executed.</strong>
+           Do not submit it again: check your broker account first. Identical orders stay blocked until the
+           result is recorded with <code>python -m trading.order_ledger resolve {{ outcome.idempotency_key }} ACKNOWLEDGED|REJECTED</code>.</p>
+    {% elif outcome.executed %}
         <p><span class="badge-buy" style="padding:6px 12px; border-radius:4px;">EXECUTED</span></p>
     {% else %}
         <p><span class="badge-hold" style="padding:6px 12px; border-radius:4px;">NOT EXECUTED</span></p>
@@ -24,6 +29,17 @@
         <tr><th>Order value</th><td>{{ "%.2f"|format(outcome.order_value) }}</td></tr>
     </table>
     {% endif %}
+    {% if outcome.order_state %}
+    <table>
+        <tr><th>Order state</th><td>{{ outcome.order_state }}</td></tr>
+        {% if outcome.broker_result and outcome.broker_result.broker_order_id %}
+        <tr><th>Broker order id</th><td>{{ outcome.broker_result.broker_order_id }}</td></tr>
+        {% endif %}
+        <tr><th>Idempotency key</th><td><code>{{ outcome.idempotency_key }}</code></td></tr>
+    </table>
+    {% endif %}
+    {% if outcome.ledger_warning %}<p class="callout warn">{{ outcome.ledger_warning }}</p>{% endif %}
+    {% if outcome.audit_log_error %}<p class="callout warn">{{ outcome.audit_log_error }}</p>{% endif %}
 </div>
 
 <div class="actions-row">

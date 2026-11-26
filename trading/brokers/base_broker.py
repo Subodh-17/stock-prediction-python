@@ -25,7 +25,14 @@ class BaseBroker(ABC):
     def place_order(self, ticker: str, action: str, quantity: int, price: float = None) -> dict:
         """
         Places a BUY or SELL order. Returns a normalized dict:
-        {status, broker_order_id, message}
+        {status, broker_order_id, message, submission}
         status is one of: "FILLED", "OPEN", "REJECTED", "ERROR"
+        submission (live brokers) says how far the order got, which status alone cannot:
+          "accepted"  the broker acknowledged it
+          "rejected"  the broker explicitly refused it (not executed)
+          "not_sent"  nothing reached the broker (not executed)
+          "unknown"   it may have been executed (timeout, lost/unparseable response, 5xx)
+        trade_executor treats a live result without `submission` conservatively (see
+        trade_executor.classify_live_result).
         """
         raise NotImplementedError
