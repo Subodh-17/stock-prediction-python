@@ -14,8 +14,7 @@ secrets.json
 .upstox_token_cache.json
 .upstox_instruments_cache_*.json
 .groww_token_cache.json
-outputs/*
-!outputs/p1_6_evaluation_results.jsontrade_log.csv
+trade_log.csv
 
 # --- Generated output (reports, charts) -- regenerate, don't version ---
 outputs/*

@@ -167,15 +167,17 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/meta` | API version, CSRF token, trading mode (always paper here) |
+| GET | `/meta` | API version, CSRF token, limits, and server `trading` capability flags (never routes live orders here) |
 | GET | `/quote?symbol=&force=1` | One quote with provenance + freshness (see below) |
 | GET | `/quotes?symbols=A,B` | Up to 12 quotes (cached, de-duplicated) |
 | GET | `/history?symbol=&period=` | Adjusted daily OHLCV, data-quality report, indicators |
 | GET | `/news?symbol=` | Headlines from `NEWS_FEEDS`, or `status: not_configured` |
 | POST | `/forecast` | `{symbol, period, epochs, walk_forward}` -> `202` + job (background) |
+| POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`) |
 | GET | `/jobs/<id>`, POST `/jobs/<id>/cancel` | Job status; cooperative cancel |
 | GET | `/forecast/result?key=` | Forecast + evaluation payload |
 | POST | `/backtest` | `{key, model, initial_capital, transaction_cost_pct, slippage_bps, buy/sell_threshold_pct, position_size_pct, execution, start, end}` |
+| POST | `/backtest/calibrated` | `{symbol, period, target_type, conviction_threshold, initial_capital, cost_bps}` -> friction-aware calibrated backtest (`200`) |
 | GET | `/ai/status` | Per-provider state (`verified` only after a real request succeeded) |
 | POST | `/ai/test` | `{provider}` -- real connection test; lists models the key can use |
 | POST | `/ai/research` | `{key, force}` -- validated, fact-grounded commentary |
@@ -210,7 +212,12 @@ The pipeline no longer runs inside the web request. The route submits a job and 
   one, so an older forecast is never shown as the result of a newer request.
 * `GET /api/v2/jobs/<id>` -> `{id, kind, status: queued|running|done|failed|cancelled|timeout, stage, elapsed_seconds,
   timed_out?, error?, result_key?}`; a running job older than `JOB_TIMEOUT_SECONDS` is reported as `timeout`.
-`/api/signal` and `/api/backtest` remain synchronous (rate limited, CSRF-exempt, read-only compute; they cannot place orders).
+`/api/signal` and `/api/backtest` remain synchronous (rate limited, read-only compute; they cannot place orders).
+
+CSRF on the legacy compute API (`/api/predict`, `/api/signal`, `/api/backtest`): a caller with **no session cookie**
+(curl, scripts) needs no token. A caller that holds a session (it fetched `/api/v2/meta`, logged in, or used the HTML
+pages) must send `X-CSRF-Token` like any other `POST`, or it gets `403 {"error":"csrf"}`. A valid `X-API-Key` /
+`Authorization: Bearer` key bypasses the token. A disallowed `Origin` is always refused.
 
 ## Prediction interval object (`forecast.interval`)
 ```
@@ -262,3 +269,9 @@ covered, q_return, n_calibration}` -- the interval shown for a past day *is* the
 * **Data quality** (`history.data_quality`): new warnings for >= 5 consecutive days of identical OHLC (possible frozen feed), >= 5 consecutive
   zero-volume days on instruments that otherwise report volume, and a timezone-aware index; infinite values are now reported by name. Timezone-aware
   provider indexes are normalised to exchange-local dates.
+
+---
+
+# Calibrated Ensemble & Workstation Shell Updates
+* `POST /api/v2/forecast/calibrated` and `POST /api/v2/backtest/calibrated`: evaluate and backtest `CalibratedEnsemblePipeline` across `target_type` in `{open_to_open, open_to_close, next_close_to_close, close_to_close}` (paired causally with `execution_mode`: `next_close` for `next_close_to_close`, `next_open` otherwise). Validates `conviction_threshold` (`[0, 1]`, finite), `initial_capital` (`> 0`, finite), and `cost_bps` (`>= 0`, finite); returns `equity_curve` as `[{date, equity}, ...]`, summary metrics, and `risk_warning`.
+* `GET /api/v2/meta`: returns `trading` (`default_mode`, `live_orders_via_this_api`, `live_trading_enabled_in_env`) so the workstation UI reflects actual server capability flags rather than static text.

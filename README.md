@@ -158,11 +158,15 @@ stock_prediction_python/
 │       ├── upstox_broker.py       # Real orders via Upstox (requires opt-in)
 │       └── groww_broker.py        # Real orders via Groww (requires opt-in)
 ├── webapp/                        # Browser front end for everything above (see "The website")
-│   ├── app.py                     # Flask routes -- wraps pipeline.py + trading/, no logic duplicated
-│   ├── templates/                 # Jinja2 HTML templates
-│   ├── static/style.css           # Design system
+│   ├── app.py                     # Flask routes + session/CSRF/auth gates
+│   ├── api_v2.py                  # Workstation v2 JSON API (quotes, jobs, calibrated forecast/backtest, AI, paper trading)
+│   ├── templates/                 # Jinja2 HTML templates (workstation.html shell + classic templates)
+│   ├── static/                    # Workstation assets (ws.js, ws.css, theme-init.js, style.css)
 │   ├── export_utils.py            # CSV / PDF report builders
-│   └── test_app.py                # 49 functional tests via Flask's test client
+│   └── test_app.py                # 52 functional tests via Flask's test client
+├── public/                        # Static Vercel frontend mirror of workstation shell & static assets
+├── wsgi.py                        # Production WSGI entry point (enforces 32+ char WEBAPP_SECRET_KEY in production)
+├── render.yaml / Procfile         # Render backend blueprint & single-worker gunicorn command
 ├── tests/                         # See "Running the tests" below
 ```
 
@@ -837,9 +841,12 @@ pip install -r webapp/requirements.txt
 python webapp/app.py
 ```
 
-Then open **http://127.0.0.1:5000**. The homepage is a prediction form (with
-optional walk-forward validation, dynamic ensemble weighting, and backtest
-checkboxes -- all add runtime); the results page shows an "Ensemble Vote"
+Then open **http://127.0.0.1:5000**. `/` serves **Quant Workstation** (`webapp/templates/workstation.html`, mirrored as a static frontend in `public/`), a 10-section hash-routed workspace backed by `/api/v2/*`:
+- **Sections**: Market Overview (`#/overview`), Instrument Research (`#/research`), Forecast Lab (`#/forecast`), Model Evaluation (`#/evaluation`), Strategy Backtesting (`#/backtest`), AI Research (`#/ai`), Portfolio & Paper (`#/portfolio`), Risk & Exposure (`#/risk`), Data & Model Health (`#/health`), and Settings (`#/settings`).
+- **Telemetry & Market Tape**: server status strip, brand indicator, and sidebar footer read live state from `/api/v2/meta` and `/api/v2/quote` (never hardcoded "Live" claims); the scrolling ticker tape tags item freshness, uses roving `tabindex` (`ArrowLeft`/`ArrowRight`/`Home`/`End`), persists pause state (`ws.tapePaused`), and stops animation under `prefers-reduced-motion`.
+- **Navigation & Accessibility**: Dark, Light, and Auto color themes (`#theme-sel`); keyboard shortcuts `/` (focus symbol box), `?` (shortcuts dialog with focus return), and `g` followed by a section key (`o`, `r`, `f`, `e`, `b`, `a`, `p`, `k`, `h`, `s`) matching each nav link's `aria-keyshortcuts`; responsive desktop, tablet (`<= 1160px`), and phone (`<= 860px`) strip navigation with zero horizontal overflow.
+
+The classic server-rendered flow (`POST /predict`, `/results`, **Export CSV** / **Export PDF**, and **Paper Trade** / gated **Live Trade**) remains available alongside the API. The results page shows an "Ensemble Vote"
 strip (each model's individual direction converging into one final signal),
 the ensemble weights actually used (and whether they were fixed or
 dynamic), a confidence/model-agreement summary, price error and
@@ -880,7 +887,7 @@ that the page displays correctly.
   browser session -- fine for the single-user local tool this is designed
   to be, restarting the server clears everything.
 
-Test it (49 checks, no server or browser needed -- Flask's test client
+Test it (52 checks, no server or browser needed -- Flask's test client
 sends real requests in-process):
 ```bash
 python webapp/test_app.py
@@ -891,6 +898,10 @@ python webapp/test_app.py
 No API keys, broker credentials, or internet required -- every test uses
 synthetic data and/or mocked network calls, so you can verify the whole
 project works before ever touching real credentials:
+
+**Browser & UI workstation tests** (`tests/test_ux1_shell_static.py`, `tests/test_ux1_shell_e2e.py`, `tests/test_s2_ui_integrity.py`, `tests/test_s2b_overview_truthfulness.py`, `tests/test_s3_e2e_workstation.py`, `tests/test_v22_ui.py`) verify template parity (`webapp/templates/workstation.html` vs `public/index.html`), truthful status telemetry, ticker tape accessibility, keyboard shortcuts, and responsive desktop (`1440px`), tablet (`1024px`), and phone (`390px`) layouts in real locally installed Chrome/Edge via Playwright (`pip install playwright`; no `playwright install` browser download is needed when Chrome or Edge is present). Browser specs start the app on a random local port with `tests/offline_market.py` / fixture data, abort non-local requests, and skip automatically when Playwright or a browser is unavailable. `STOCK_E2E=0` turns them off, and `STOCK_E2E_ARTIFACTS=<dir>` saves screenshots.
+
+**Offline calibrated & security verification** (`tests/test_p1_7_integration.py`, `tests/test_p0_security_and_lstm.py`, `tests/test_antigravity_fixes.py`, `tests/test_s1_deploy_consistency.py`, `tests/test_csrf_contract.py`) use `tests/offline_market.py` (`no_network` + `offline_market`) and temporary `.ai_monthly_spend.json` ledgers to guarantee deterministic offline execution without touching real market feeds or persisted spend logs.
 
 ```bash
 python tests/test_pipeline_synthetic.py         # LR + LSTM + ensemble + charts, synthetic data
@@ -929,10 +940,7 @@ pytest tests/test_hardening.py -v
 pytest tests/ webapp/test_app.py -v
 ```
 
-**Last full run (V20): 545 passed, 0 failed, 0 skipped, exit code 0**, recorded by `python scripts/release_gate.py --tests-only` in a virtualenv installed from
-`requirements-dev-lock.txt` (Python 3.12.3, Linux x86_64, 1 vCPU / 4 GB, CPU only). 188 of those are the original tests and **every pre-existing test file is
-byte-identical to V19** (the V17/V18/V19 suites are included unchanged). No test was skipped, weakened or removed. The earlier **user-reported** result of 188 passed
-on Windows / Python 3.11.0 applied to V16 and the legacy lock; it has not been re-run on any later version. Full gate results: `docs/V20_ENGINEERING_AUDIT.md` section 8.
+**Last full run (current branch, Windows / Python 3.11.0, CPU): 880 passed, 0 failed, 0 skipped** via `python -m pytest -q`, plus **52 passed** via `python webapp/test_app.py`, all executed offline. Previously recorded baseline (V20): 545 passed, 0 failed, 0 skipped via `python scripts/release_gate.py --tests-only` in `requirements-dev-lock.txt` (Python 3.12.3, Linux x86_64). Full V20 gate results: `docs/V20_ENGINEERING_AUDIT.md` section 8.
 
 ## Logging
 
@@ -1057,7 +1065,15 @@ skill if you ever construct such a series.
 - **Flask config**: session cookies are `HttpOnly` and `SameSite=Lax`
   explicitly (not just relying on framework defaults); `WEBAPP_SECRET_KEY`
   falls back to a random per-process token if unset (never a hardcoded
-  value); `debug` mode is off.
+  value) for local development only. In production (`FLASK_ENV=production`
+  or Render) `wsgi.py` refuses to start unless it is set to a stable value
+  of at least 32 characters, because a per-process key breaks sessions and
+  CSRF tokens across restarts and processes. The production server runs a
+  single gunicorn worker with threads (`--workers 1 --threads 4`) because
+  background jobs live in process memory. `debug` mode is off.
+- **CORS**: `CORS_ALLOWED_ORIGINS` is matched exactly; subdomain wildcards
+  must be written explicitly (`https://*.example.com`). The Vercel frontend
+  reaches the API same-origin through its `/api` rewrite.
 - **Live trading requires an explicit, multi-step opt-in** -- see
   "Trading" above; paper trading (no real money, ever) is the default.
 - `.gitignore` was added (none existed before) covering `.env`, local
