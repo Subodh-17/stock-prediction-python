@@ -5,23 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="">
 <meta name="description" content="Quantitative finance workstation — real-time quotes, LSTM forecasts, model evaluation, and paper trading.">
-<title>Quant Workstation · Bloomberg Edition</title>
+<title>Quant Workstation · Research Terminal</title>
 <link rel="stylesheet" href="/static/ws.css">
-<script>
-(function(){
-  try {
-    var s = localStorage.getItem('ws.theme');
-    var t = 'dark';
-    if (s) {
-      try { t = JSON.parse(s); } catch (e) { t = s; }
-    }
-    if (t === 'auto') {
-      t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
-    }
-    document.documentElement.setAttribute('data-theme', t || 'dark');
-  } catch(e) {}
-})();
-</script>
+<script src="/static/theme-init.js"></script>
 </head>
 <body>
 <a class="skip" href="#view">Skip to content</a>
@@ -33,60 +19,70 @@
         <div class="brand-icon" aria-hidden="true">QW</div>
         <div class="brand-name">
           <b>Quant Workstation</b>
-          <span>Institutional Research Terminal</span>
+          <span>Research &amp; paper trading</span>
         </div>
       </div>
       <div class="brand-status">
         <span class="brand-tag">QUANT TERMINAL</span>
-        <span class="status-dot" title="Operational"></span>
+        <!-- Reflects real API responses (ws.js renderSysStrip); never a fixed "Operational" claim. -->
+        <span class="status-dot" id="brand-dot" role="img" aria-label="API status: checking" title="Checking API…"></span>
       </div>
     </div>
 
     <nav aria-label="Main sections">
       <div class="grp">MARKET DATA</div>
-      <a href="#/overview"><span class="nav-ic" aria-hidden="true">◈</span> Market Overview</a>
-      <a href="#/research"><span class="nav-ic" aria-hidden="true">⌕</span> Instrument Research</a>
+      <a href="#/overview" aria-keyshortcuts="g o"><span class="nav-ic" aria-hidden="true">◈</span> Market Overview</a>
+      <a href="#/research" aria-keyshortcuts="g r"><span class="nav-ic" aria-hidden="true">⌕</span> Instrument Research</a>
 
       <div class="grp">QUANT MODELS</div>
-      <a href="#/forecast"><span class="nav-ic" aria-hidden="true">⚡</span> Forecast Lab</a>
-      <a href="#/evaluation"><span class="nav-ic" aria-hidden="true">☷</span> Model Evaluation</a>
-      <a href="#/backtest"><span class="nav-ic" aria-hidden="true">⇄</span> Strategy Backtesting</a>
-      <a href="#/ai"><span class="nav-ic" aria-hidden="true">✦</span> AI Research</a>
+      <a href="#/forecast" aria-keyshortcuts="g f"><span class="nav-ic" aria-hidden="true">⚡</span> Forecast Lab</a>
+      <a href="#/evaluation" aria-keyshortcuts="g e"><span class="nav-ic" aria-hidden="true">☷</span> Model Evaluation</a>
+      <a href="#/backtest" aria-keyshortcuts="g b"><span class="nav-ic" aria-hidden="true">⇄</span> Strategy Backtesting</a>
+      <a href="#/ai" aria-keyshortcuts="g a"><span class="nav-ic" aria-hidden="true">✦</span> AI Research</a>
 
       <div class="grp">EXECUTION &amp; RISK</div>
-      <a href="#/portfolio"><span class="nav-ic" aria-hidden="true">⊞</span> Portfolio &amp; Paper</a>
-      <a href="#/risk"><span class="nav-ic" aria-hidden="true">⚠</span> Risk &amp; Exposure</a>
+      <a href="#/portfolio" aria-keyshortcuts="g p"><span class="nav-ic" aria-hidden="true">⊞</span> Portfolio &amp; Paper</a>
+      <a href="#/risk" aria-keyshortcuts="g k"><span class="nav-ic" aria-hidden="true">⚠</span> Risk &amp; Exposure</a>
 
       <div class="grp">INFRASTRUCTURE</div>
-      <a href="#/health"><span class="nav-ic" aria-hidden="true">♥</span> Data &amp; Model Health</a>
-      <a href="#/settings"><span class="nav-ic" aria-hidden="true">⚙</span> Settings</a>
+      <a href="#/health" aria-keyshortcuts="g h"><span class="nav-ic" aria-hidden="true">♥</span> Data &amp; Model Health</a>
+      <a href="#/settings" aria-keyshortcuts="g s"><span class="nav-ic" aria-hidden="true">⚙</span> Settings</a>
     </nav>
 
     <div class="rail-footer">
-      <dl class="kv">
-        <dt>Mode</dt><dd id="rft-mode">Paper</dd>
-        <dt>Safety</dt><dd id="rft-safe">Live Trading OFF</dd>
+      <!-- Filled from /api/v2/meta and the current quote (ws.js updateRailFooter); "Checking…" until the server answers. -->
+      <dl class="kv" aria-label="Trading and data status">
+        <dt>Orders</dt><dd id="rft-mode">Checking…</dd>
+        <dt>Live trading</dt><dd id="rft-safe">Checking…</dd>
         <dt>Session</dt><dd id="rft-session">—</dd>
+        <dt>Quote</dt><dd id="rft-fresh">—</dd>
       </dl>
     </div>
   </aside>
 
   <!-- =============== MAIN CONTENT AREA =============== -->
   <div class="main-wrap">
-    <!-- Ticker tape (JS-populated) -->
-    <div class="ticker-tape" id="ticker-tape" aria-label="Market ticker" aria-hidden="true">
-      <span class="ticker-tape-label">MARKETS</span>
-      <div class="ticker-scroll" id="ticker-scroll"><!-- populated by JS --></div>
+    <!-- Ticker tape (JS-populated). Every item carries its freshness label; the tape is one tab stop
+         (arrow keys move between items) and can be paused (WCAG 2.2.2). -->
+    <div class="ticker-tape" id="ticker-tape" role="region" aria-label="Market tape">
+      <span class="ticker-tape-label" id="tape-label">MARKETS</span>
+      <div class="ticker-viewport">
+        <div class="ticker-scroll" id="ticker-scroll"><!-- populated by JS --></div>
+      </div>
+      <button type="button" class="tape-toggle" id="tape-toggle" aria-pressed="false" aria-label="Pause market tape" title="Pause market tape">&#x275A;&#x275A;</button>
     </div>
 
     <!-- Top command bar -->
     <header class="top">
       <form id="symform" role="search" aria-label="Select instrument">
         <label for="sym" class="mu">Symbol</label>
-        <input class="inp" id="sym" name="symbol"
-               placeholder="AAPL · NSE:RELIANCE · VOD.L"
-               autocomplete="off" spellcheck="false" maxlength="24"
-               aria-label="Enter stock symbol">
+        <span class="sym-wrap">
+          <input class="inp" id="sym" name="symbol"
+                 placeholder="AAPL · NSE:RELIANCE · VOD.L"
+                 autocomplete="off" spellcheck="false" maxlength="24"
+                 aria-label="Enter stock symbol" aria-keyshortcuts="/">
+          <kbd class="kbd-hint" aria-hidden="true" title="Press / to focus">/</kbd>
+        </span>
         <button class="btn pri" type="submit">Load</button>
       </form>
 
@@ -119,16 +115,20 @@
             <option value="auto">Auto</option>
           </select>
         </div>
+        <button type="button" class="btn sm kbd-btn" id="kbd-btn" aria-haspopup="dialog" aria-controls="kbd-help" aria-keyshortcuts="?" title="Keyboard shortcuts (?)">
+          <span aria-hidden="true">⌨</span><span class="sr">Keyboard shortcuts</span>
+        </button>
       </div>
 
       <div class="top-meta">
-        <span id="prov" class="dim"></span>
+        <div id="prov" class="dim prov"></div>
         <span id="age"  class="dim"></span>
         <span class="status-strip" id="sys-strip" aria-live="polite">
-          <span class="dot ok-label"></span>
-          <span class="ok-label">SYSTEM OPERATIONAL</span>
+          <!-- Filled from real API responses and /api/v2/meta (ws.js renderSysStrip); never a fixed claim. -->
+          <span class="dot" id="api-dot"></span>
+          <span id="api-state">Checking API…</span>
           <span class="dot" style="background:var(--line2)"></span>
-          <span>PAPER TRADING ONLY</span>
+          <span id="trade-mode">Trading mode unknown</span>
         </span>
       </div>
     </header>
@@ -142,7 +142,33 @@
   </div>
 </div>
 
-{# Classic server-rendered flow — cloned into Forecast Lab by JS #}
+<!-- Keyboard shortcuts (opened with "?" or the ⌨ button; wired in ws.js). Shortcuts are ignored while typing in a field. -->
+<dialog id="kbd-help" class="kbd-dialog" aria-labelledby="kbd-title">
+  <h2 id="kbd-title">Keyboard shortcuts</h2>
+  <table class="kbd-table">
+    <caption class="sr">Keyboard shortcuts</caption>
+    <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
+    <tbody>
+      <tr><td><kbd>/</kbd></td><td>Focus the symbol box</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Leave the symbol box / close this dialog</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Show this list</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>o</kbd></td><td>Market Overview</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>r</kbd></td><td>Instrument Research</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>f</kbd></td><td>Forecast Lab</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>e</kbd></td><td>Model Evaluation</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>b</kbd></td><td>Strategy Backtesting</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>a</kbd></td><td>AI Research</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>p</kbd></td><td>Portfolio &amp; Paper</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>k</kbd></td><td>Risk &amp; Exposure</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>h</kbd></td><td>Data &amp; Model Health</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>s</kbd></td><td>Settings</td></tr>
+      <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Move between items in the market tape</td></tr>
+    </tbody>
+  </table>
+  <form method="dialog" class="kbd-actions"><button class="btn" type="submit" id="kbd-close">Close</button></form>
+</dialog>
+
+<!-- Classic server-rendered flow — cloned into Forecast Lab by JS -->
 <template id="classic-form">
   <form method="post" action="/predict" class="row" style="margin-top:10px">
     <input type="hidden" name="csrf_token" value="">

@@ -35,6 +35,13 @@ const nf = (v, d = 2) => v == null || !isFinite(v) ? '—' : Number(v).toLocaleS
 const money = (v, cur) => v == null ? '—' : (cur ? cur + ' ' : '') + nf(v, Math.abs(v) < 1 ? 4 : 2);
 const pct = (v, d = 2) => v == null || !isFinite(v) ? '—' : (v > 0 ? '+' : '') + nf(v, d) + '%';
 const dir = v => v > 0 ? ['up', '▲'] : v < 0 ? ['dn', '▼'] : ['mu', '■'];
+// Interval coverage always comes from the server (evaluation.INTERVAL_LEVEL), never a hard-coded "80%".
+const cov = iv => iv && isFinite(iv.nominal_coverage) ? `${Math.round(iv.nominal_coverage * 100)}%` : 'nominal';
+// "US/UNSPECIFIED" is the backend's honest marker for a bare symbol (US hours assumed). Show it as plain text,
+// not as if it were an exchange prefix.
+const UNSPEC = 'US/UNSPECIFIED';
+const symLabel = q => q && q.exchange && q.exchange !== UNSPEC ? `${q.exchange}:${q.symbol}` : ((q && q.symbol) || '');
+const exchLabel = e => !e ? '—' : e === UNSPEC ? 'not specified (US hours assumed)' : e;
 const big = v => v == null ? '—' : Math.abs(v) >= 1e9 ? nf(v / 1e9, 2) + 'B' : Math.abs(v) >= 1e6 ? nf(v / 1e6, 2) + 'M' : Math.abs(v) >= 1e3 ? nf(v / 1e3, 1) + 'K' : nf(v, 0);
 const tsLocal = iso => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'medium'}); };
 const age = s => s == null ? '' : s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${(s / 3600).toFixed(1)}h` : `${Math.round(s / 86400)}d`;
@@ -65,10 +72,14 @@ function applyTheme(t) {
   window.dispatchEvent(new CustomEvent('ws-theme-changed', { detail: { theme: effective, preference: pref } }));
 }
 
+// Real API connectivity for the header status strip (replaces a hard-coded "SYSTEM OPERATIONAL" label).
+const API_STATE = { state: 'checking', at: null };
+function setApiState(state) { API_STATE.state = state; API_STATE.at = new Date(); renderSysStrip(); }
 async function api(path, body) {
   const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
   const opt = body === undefined ? { credentials: 'include' } : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() }, body: JSON.stringify(body), credentials: 'include' };
-  let r; try { r = await fetch(apiBase + '/api/v2' + path, opt); } catch (e) { throw new Error('Network error: the server is unreachable.'); }
+  let r; try { r = await fetch(apiBase + '/api/v2' + path, opt); } catch (e) { setApiState('down'); throw new Error('Network error: the server is unreachable.'); }
+  setApiState(r.status >= 500 ? 'degraded' : 'ok');
   let j = null; try { j = await r.json(); } catch { /* non-JSON */ }
   if (j && j.csrf_token) setCsrfToken(j.csrf_token);
   if (!r.ok) {
@@ -92,13 +103,36 @@ function badge(q) {
   const el = h('span', { class: `badge b-${f}`, title: q.age_seconds != null ? `Source timestamp is ${age(q.age_seconds)} old` : 'No source timestamp' }, g, ' ', t);
   return h('span', { class: 'badges' }, el, q.from_cache ? [' ', h('span', { class: 'badge b-cached', title: `Served from cache, ${age(q.cache_age_seconds)} old` }, 'Cached')] : '');
 }
+const tsShort = iso => { if (!iso) return '—'; const d = new Date(iso); if (isNaN(d)) return '—';
+  return d.toLocaleString(undefined, d.toDateString() === new Date().toDateString() ? { timeStyle: 'medium' } : { dateStyle: 'medium', timeStyle: 'short' }); };
+function provenanceShort(q) {   // header summary; the full chain stays one click away (provenance())
+  const obs = q.exchange_ts || q.provider_ts || q.source_ts;
+  return `Source ${q.provider || '—'} · observed ${tsShort(obs)} · retrieved ${tsShort(q.retrieved_ts)}` + (q.downgraded_from ? ` · fallback from ${q.downgraded_from}` : '');
+}
+function renderSysStrip() {
+  const st = document.getElementById('api-state'), dot = document.getElementById('api-dot'), tm = document.getElementById('trade-mode');
+  if (st) {
+    const map = { checking: ['Checking API…', ''], ok: ['API reachable', 'ok-label'], degraded: ['API error (5xx)', 'warn-label'], down: ['API unreachable', 'dn-label'] };
+    const [t, c] = map[API_STATE.state] || map.checking;
+    st.textContent = t; st.className = c; if (dot) dot.className = 'dot ' + c;
+    st.title = API_STATE.at ? `Last API response ${API_STATE.at.toLocaleTimeString()}` : 'No API response yet';
+  }
+  if (tm) { const live = S.meta && S.meta.trading ? S.meta.trading.live_orders_via_this_api : null;
+    tm.textContent = live == null ? 'Trading mode unknown' : live ? 'Live orders enabled' : 'Paper trading only'; }
+  // Brand dot mirrors the same measured API state (it used to be a fixed green "Operational" pulse).
+  const bd = document.getElementById('brand-dot');
+  if (bd) { const t = st ? st.textContent : 'Checking API…'; bd.className = 'status-dot ' + (st ? st.className : '');
+    bd.setAttribute('aria-label', 'API status: ' + t); bd.title = t + (API_STATE.at ? ` · last response ${API_STATE.at.toLocaleTimeString()}` : ''); }
+  updateRailFooter(S.quote);
+  const kv = document.getElementById('ov-health-kv'); if (kv && kv.isConnected) kv.replaceWith(workstationHealthKv());
+}
 function provenance(q) {
   if (!q) return '';
   const exch = q.exchange_ts ? tsLocal(q.exchange_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—');
   const prov = q.provider_ts ? tsLocal(q.provider_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—');
   const ret = q.retrieved_ts ? tsLocal(q.retrieved_ts) : '—';
   const app = S.lastRenderTs ? tsLocal(S.lastRenderTs) : tsLocal(new Date().toISOString());
-  return `Observed (Exchange): ${exch} · Provider Feed: ${prov} · Backend Retrieved: ${ret} · UI Render: ${app} · Source: ${q.provider || '—'} · Exchange: ${q.exchange || '—'}` +
+  return `Observed (Exchange): ${exch} · Provider Feed: ${prov} · Backend Retrieved: ${ret} · UI Render: ${app} · Source: ${q.provider || '—'} · Exchange: ${exchLabel(q.exchange)}` +
     (q.downgraded_from ? ` · FALLBACK from ${q.downgraded_from}` : '');
 }
 
@@ -131,7 +165,9 @@ function axes(x, w, ht, L, R, T, B, lo, hi, labels, yf) {
   x.strokeStyle = css('--line'); x.fillStyle = css('--mut'); x.font = '11px ' + css('--num'); x.lineWidth = 1; x.textAlign = 'right';
   const y = v => T + (hi - v) / (hi - lo) * (ht - T - B);
   for (const t of niceTicks(lo, hi)) { const yy = Math.round(y(t)) + .5; x.beginPath(); x.moveTo(L, yy); x.lineTo(w - R, yy); x.stroke(); x.fillText(yf(t), L - 6, yy + 4); }
-  const n = labels.length, k = Math.min(6, n);
+  // Width-aware tick count: a 10-character date label needs ~70px, so narrow (phone) charts get fewer
+  // labels instead of overlapping into an unreadable run of text.
+  const n = labels.length, fitK = Math.max(2, Math.floor((w - L - R) / 78)), k = Math.min(6, n, fitK);
   for (let i = 0; i < k; i++) { const idx = k === 1 ? 0 : Math.round(i * (n - 1) / (k - 1)); x.textAlign = i === 0 ? 'left' : i === k - 1 ? 'right' : 'center';   // edge labels stay inside the canvas
     x.fillText(String(labels[idx]).slice(0, 10), L + (w - L - R) * (n === 1 ? .5 : idx / (n - 1)), ht - 6); }
   return y;
@@ -143,12 +179,17 @@ function hover(m, labels, textFor, xOf) {
     m.tip.style.left = Math.min(px + 12, r.width - 170) + 'px'; m.tip.style.top = '8px'; };
   m.c.onmousemove = move; m.c.onmouseleave = () => { m.tip.style.display = 'none'; };
 }
-function lineChart(box, o) {   // o: {labels, series:[{name,color,data,dash,width,area}], yFmt, markers:[{i,y,glyph,color,title}], height}
+function lineChart(box, o) {   // o: {labels, series:[{name,color,data,dash,width,area}], ranges:[{i,lo,hi,name,color}], yFmt, markers:[{i,y,glyph,color,title}], height}
+  // `ranges` draws a vertical interval (e.g. a prediction interval at the forecast step). A one-point line
+  // series cannot be stroked, so intervals must never be passed as `series` -- they would sit in the legend
+  // while drawing nothing.
   const m = mount(box, o.height || 260); m.c.setAttribute('aria-label', o.aria || 'Line chart');
-  const yf = o.yFmt || (v => nf(v, 2)); let L = 62; const R = 12, T = 10, B = 24, n = o.labels.length;
+  const ranges = (o.ranges || []).filter(r => r && isFinite(r.lo) && isFinite(r.hi));
+  const yf = o.yFmt || (v => nf(v, 2)); let L = 62; const R = ranges.length ? 26 : 12, T = 10, B = 24, n = o.labels.length;   // room for a whisker at the last step
   const draw = () => {
     const [x, w, ht] = m.fit(); x.clearRect(0, 0, w, ht);
     let lo = Infinity, hi = -Infinity; for (const s of o.series) for (const v of s.data) if (v != null && isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    for (const r of ranges) { lo = Math.min(lo, r.lo); hi = Math.max(hi, r.hi); }
     if (!isFinite(lo)) return; const pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad; if (o.zero != null) { hi = Math.max(hi, o.zero); lo = Math.min(lo, o.zero); }
     x.font = '11px ' + css('--num'); L = Math.max(62, Math.ceil(Math.max(...niceTicks(lo, hi).map(t => x.measureText(yf(t)).width))) + 16);   // margin fits the widest tick label
     const y = axes(x, w, ht, L, R, T, B, lo, hi, o.labels, yf), xs = i => L + (w - L - R) * (n <= 1 ? .5 : i / (n - 1));
@@ -158,13 +199,25 @@ function lineChart(box, o) {   // o: {labels, series:[{name,color,data,dash,widt
       s.data.forEach((v, i) => { if (v == null || !isFinite(v)) { pen = false; return; } pen ? x.lineTo(xs(i), y(v)) : x.moveTo(xs(i), y(v)); pen = true; }); x.stroke(); x.setLineDash([]);
       if (s.area) { x.lineTo(xs(n - 1), y(o.zero ?? lo)); x.lineTo(xs(0), y(o.zero ?? lo)); x.closePath(); x.globalAlpha = .18; x.fillStyle = s.color; x.fill(); x.globalAlpha = 1; }
     }
+    for (const r of ranges) {   // shaded band + whisker with end caps, so the interval reads without colour
+      const cx = xs(r.i), half = Math.max(5, Math.min(12, (w - L - R) / Math.max(n, 1) * .35)), yt = y(r.hi), yb = y(r.lo);
+      x.globalAlpha = .16; x.fillStyle = r.color; x.fillRect(cx - half, yt, half * 2, yb - yt); x.globalAlpha = 1;
+      x.strokeStyle = r.color; x.lineWidth = 1.5; x.setLineDash([]); x.beginPath();
+      x.moveTo(cx, yt); x.lineTo(cx, yb); x.moveTo(cx - half, yt); x.lineTo(cx + half, yt); x.moveTo(cx - half, yb); x.lineTo(cx + half, yb); x.stroke();
+    }
     for (const mk of o.markers || []) { x.fillStyle = mk.color; x.font = '12px ' + css('--sans'); x.textAlign = 'center'; x.fillText(mk.glyph, xs(mk.i), y(mk.y) + (mk.glyph === '▲' ? 14 : -6)); }
-    hover(m, o.labels, i => o.labels[i] + '\n' + o.series.map(s => `${s.name}: ${s.data[i] == null ? '—' : yf(s.data[i])}`).join('\n'),
+    const rangeAt = i => ranges.filter(r => r.i === i).map(r => `${r.name}: ${yf(r.lo)} – ${yf(r.hi)}`);
+    hover(m, o.labels, i => [o.labels[i], ...o.series.map(s => `${s.name}: ${s.data[i] == null ? '—' : yf(s.data[i])}`), ...rangeAt(i)].join('\n'),
       px => { const i = Math.round((px - L) / (w - L - R) * (n - 1)); return i >= 0 && i < n ? i : null; });
   };
   draw(); new ResizeObserver(draw).observe(box);
-  box.prepend(h('div', { class: 'legend' }, o.series.map(s => h('span', {}, h('i', { class: 'sw', style: `border-color:${s.color};${s.dash ? 'border-top-style:dashed' : ''}` }), s.name))));
-  dataTable(box, o.aria || 'Chart data', ['Date', ...o.series.map(s => s.name)], o.labels.map((l, i) => [l, ...o.series.map(s => s.data[i] == null ? 'n/a' : yf(s.data[i]))]));
+  box.prepend(h('div', { class: 'legend' },
+    o.series.map(s => h('span', {}, h('i', { class: 'sw', style: `border-color:${s.color};${s.dash ? 'border-top-style:dashed' : ''}` }), s.name)),
+    ranges.map(r => h('span', {}, h('i', { class: 'sw sw-range', style: `border-color:${r.color};background:${r.color}` }), r.name))));
+  const rangeCols = ranges.map(r => r.name);
+  dataTable(box, o.aria || 'Chart data', ['Date', ...o.series.map(s => s.name), ...rangeCols],
+    o.labels.map((l, i) => [l, ...o.series.map(s => s.data[i] == null ? 'n/a' : yf(s.data[i])),
+      ...ranges.map(r => r.i === i ? `${yf(r.lo)} – ${yf(r.hi)}` : 'n/a')]));
 }
 function histChart(box, values, o = {}) {
   const m = mount(box, o.height || 200); m.c.setAttribute('aria-label', o.aria || 'Histogram');
@@ -179,7 +232,9 @@ function histChart(box, values, o = {}) {
   dataTable(box, o.aria || 'Histogram', ['Bin (from to)', 'Count'], bins.map((c, i) => [`${nf(lo + i * bw, 3)} to ${nf(lo + (i + 1) * bw, 3)}`, String(c)]));
 }
 function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down = filled
-  const bars = hist.bars, ind = hist.indicators.series, m = mount(box, opt.rsi ? 470 : 400);
+  const bars = (hist && hist.bars) || [];
+  if (!bars.length) { box.replaceChildren(empty('No historical bars', 'The provider returned no daily bars for this range.')); return; }
+  const ind = hist.indicators.series, m = mount(box, opt.rsi ? 470 : 400);
   m.c.setAttribute('aria-label', `Candlestick chart, ${bars.length} daily bars from ${bars[0].t} to ${bars[bars.length - 1].t}${opt.forecast ? '; a dashed marker to the right is a model estimate for the next trading day, not an observation' : ''}`);
   const draw = () => {
     const [x, w, ht] = m.fit(); x.clearRect(0, 0, w, ht); const L = 62, R = 12, T = 8, B = 24, n = bars.length;
@@ -220,7 +275,7 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
   };
   draw(); new ResizeObserver(draw).observe(box);
   const g = (k, i) => ind[k][i] == null ? 'n/a' : nf(ind[k][i], 2);
-  dataTable(box, `OHLC bars with indicators for ${hist.instrument.key}`, ['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'SMA20', 'SMA50', 'RSI14'],
+  dataTable(box, `OHLC bars with indicators for ${symLabel(hist.instrument) || hist.instrument.key}`, ['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'SMA20', 'SMA50', 'RSI14'],
     bars.map((b, i) => [b.t, nf(b.o), nf(b.h), nf(b.l), nf(b.c), big(b.v), g('sma20', i), g('sma50', i), g('rsi14', i)]));
 }
 
@@ -265,14 +320,18 @@ function renderStrip() {
   updateTopPills();
   if (!q) { box.append(h('span', { class: 'mu', text: 'No instrument selected' })); return; }
   const chg = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null, [cls, g] = dir(chg || 0);
-  box.append(h('b', { text: `${q.exchange || ''}:${q.symbol || S.symbol}` }),
+  box.append(h('b', { text: symLabel(q) || S.symbol }),
     h('span', { class: 'px', text: q.price != null ? nf(q.price, 2) : '—' }),
     h('span', { class: 'mu', text: q.currency || '' }),
     chg != null ? h('span', { class: cls, title: 'Change vs previous close' }, g, ' ', pct(chg)) : '', badge(q),
     h('span', { class: 'mu', text: q.session ? `session: ${q.session}` : '' }));
-  $('#prov').textContent = q.error && q.price == null ? `No quote: ${q.error}` : provenance(q);
-  $('#prov').className = 'dim' + (q.is_stale ? ' dn' : '');
+  const pv = $('#prov');
+  if (q.error && q.price == null) pv.textContent = `No quote: ${q.error}`;
+  else pv.replaceChildren(h('span', { text: provenanceShort(q) }), ' ',
+    h('details', { class: 'prov-more' }, h('summary', { text: 'All timestamps' }), h('div', { text: provenance(q) })));
+  pv.className = 'dim prov' + (q.is_stale ? ' dn' : '');
   updateRailFooter(q);
+  refreshOverviewHero();
 }
 function schedule() {
   clearTimeout(S.timers.q); const sec = Number(prefs.refresh);
@@ -284,8 +343,8 @@ setInterval(() => { const el = $('#age'); if (!el) return;
   const t = S.retrieved ? Math.round((Date.now() - S.retrieved) / 1000) : null;
   el.textContent = t == null ? '' : `updated ${age(t)} ago` + (S.nextRefresh ? ` · next in ${Math.max(0, Math.round((S.nextRefresh - Date.now()) / 1000))}s` : ' · auto-refresh off'); }, 1000);
 function setSymbol(sym) {
-  S.symbol = sym.trim().toUpperCase(); store.set('ws.symbol', S.symbol); S.hist = null; S.quote = null; S.forecast = null; S.fkey = null; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ }
-  $('#sym').value = S.symbol; updateTopPills(); loadQuote(); render();
+  S.symbol = sym.trim().toUpperCase(); store.set('ws.symbol', S.symbol); S.hist = null; S.quote = null; S.forecast = null; S.fkey = null; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } S.forecastExpired = null;
+  $('#sym').value = S.symbol; updateTopPills(); updateRailFooter(null); loadQuote(); render();
 }
 
 /* ---------------------------------------------------------------- views */
@@ -294,51 +353,7 @@ const VIEWS = {};
 VIEWS.overview = async root => {
   root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Your quantitative watchlist with real-time freshness telemetry and next-day model benchmarks. Prices are only labelled as Live when the provider is entitled to real-time data and its source timestamp is current.' }));
   const q = S.quote;
-  let heroCard;
-  if (S.symbol && q) {
-    const chg = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null, [cls, g] = dir(chg || 0);
-    heroCard = h('div', { class: 'hero-card c12' },
-      h('div', { class: 'hero-main' },
-        h('div', { class: 'row', style: 'align-items:center;gap:8px' },
-          h('span', { class: 'hero-sym', text: `${q.exchange || ''}:${q.symbol || S.symbol}` }),
-          badge(q),
-          q.session ? h('span', { class: 'tag', text: q.session }) : '',
-          q.is_stale ? h('span', { class: 'badge b-stale', title: 'Data feed timestamp is older than session threshold' }, '▲ STALE FEED') : ''
-        ),
-        h('div', { class: 'hero-price-row' },
-          h('span', { class: 'hero-px', text: q.price != null ? money(q.price, q.currency) : '—' }),
-          chg != null ? h('span', { class: 'hero-chg ' + cls }, g, ' ', pct(chg)) : ''
-        ),
-        h('div', { class: 'dim', style: 'font-size:11px;margin-top:2px', text: provenance(q) })
-      ),
-      h('div', { class: 'hero-stats' },
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Prev Close' }), h('div', { class: 'v', text: q.prev_close != null ? nf(q.prev_close, 2) : '—' })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Provider' }), h('div', { class: 'v', text: q.provider || '—' })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Freshness' }), h('div', { class: 'v', text: (q.freshness || 'unavailable').replace(/_/g, ' ') })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Data Age' }), h('div', { class: 'v', text: q.age_seconds != null ? age(q.age_seconds) : '—' })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Source Time' }), h('div', { class: 'v', text: q.source_ts ? tsLocal(q.source_ts).slice(0, 22) : '—' }))
-      ),
-      h('div', { class: 'row', style: 'gap:8px' },
-        h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Forecast Lab' }),
-        h('a', { class: 'btn sm', href: '#/evaluation', text: '☷ Model Evaluation' }),
-        h('a', { class: 'btn sm', href: '#/research', text: '⌕ Full Chart' }),
-        h('a', { class: 'btn sm', href: '#/portfolio', text: '⊞ Paper Order' })
-      )
-    );
-  } else {
-    heroCard = h('div', { class: 'hero-card c12' },
-      h('div', { class: 'hero-main' },
-        h('span', { class: 'hero-sym', text: 'Quant Workstation Terminal' }),
-        h('div', { class: 'dim', text: 'Select an instrument from the command bar above or choose a quick pick (AAPL, MSFT, NSE:TCS, NVDA) to stream quotes, analyze price history, and run quantitative forecasts.' })
-      ),
-      h('div', { class: 'row', style: 'gap:8px' },
-        h('button', { class: 'btn pri sm', type: 'button', text: 'Load AAPL', onclick: () => setSymbol('AAPL') }),
-        h('button', { class: 'btn sm', type: 'button', text: 'Load MSFT', onclick: () => setSymbol('MSFT') }),
-        h('button', { class: 'btn sm', type: 'button', text: 'Load NVDA', onclick: () => setSymbol('NVDA') }),
-        h('button', { class: 'btn sm', type: 'button', text: 'Load NSE:TCS', onclick: () => setSymbol('NSE:TCS') })
-      )
-    );
-  }
+  const heroCard = overviewHero();
 
   const wlBody = h('div', { id: 'wl' });
   const addForm = h('form', { class: 'row', onsubmit: e => {
@@ -363,7 +378,9 @@ VIEWS.overview = async root => {
       chartBox.replaceChildren();
       if (!loadedHs) return;
       const hs = loadedHs;
-      const b = hs.bars, last = b[b.length - 1], hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), avgv = b.reduce((a, x) => a + x.v, 0) / b.length;
+      const b = hs.bars || [];
+      if (!b.length) { chartBox.replaceChildren(empty('No historical bars', 'The provider returned no daily bars for this range.')); chartStats.replaceChildren(); return; }
+      const last = b[b.length - 1], hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), avgv = b.reduce((a, x) => a + x.v, 0) / b.length;
       const fcPayload = S.forecast && S.forecast.instrument && S.forecast.instrument.yahoo_symbol === hs.instrument.yahoo_symbol ? S.forecast : null;
       const fcOpt = () => fcPayload ? { price: fcPayload.final_price, asOf: fcPayload.as_of_bar, level: (fcPayload.interval || {}).nominal_coverage || .8,
         low: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.low : null, high: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.high : null } : null;
@@ -461,7 +478,7 @@ VIEWS.overview = async root => {
     const iv = fcCurrent.interval;
     const intervalSummary = iv && iv.status === 'ok'
       ? h('div', { class: 'dim', style: 'margin-top:6px;font-size:11px' },
-          `80% Prediction Interval: ${money(iv.low, fcCurrent.target.currency)} – ${money(iv.high, fcCurrent.target.currency)} (nominal ${Math.round(iv.nominal_coverage * 100)}% coverage, calibrated on ${iv.calibration.n} prior residuals).`)
+          `${cov(iv)} prediction interval: ${money(iv.low, fcCurrent.target.currency)} – ${money(iv.high, fcCurrent.target.currency)} (nominal ${Math.round(iv.nominal_coverage * 100)}% coverage, calibrated on ${iv.calibration.n} prior residuals).`)
       : h('div', { class: 'dim', style: 'margin-top:6px;font-size:11px' }, 'Prediction interval: insufficient evaluation data.');
 
     evalTile = panel(
@@ -512,7 +529,7 @@ VIEWS.overview = async root => {
       h('div', { style: 'margin-top:10px' },
         h('div', { class: 'dim', text: `As of bar ${fc.as_of_bar} · Horizon: ${fc.horizon}` }),
         iv && iv.status === 'ok'
-          ? h('div', { class: 'dim', text: `80% interval: ${money(iv.low, fc.target.currency)} – ${money(iv.high, fc.target.currency)}` })
+          ? h('div', { class: 'dim', text: `${cov(iv)} interval: ${money(iv.low, fc.target.currency)} – ${money(iv.high, fc.target.currency)}` })
           : h('div', { class: 'dim', text: 'Interval: insufficient evaluation data' }),
         h('div', { class: 'dim', style: 'margin-top:2px;font-size:10px' }, `Ensemble weights: LR ${(fc.weights_used.linear_regression * 100).toFixed(0)}%, LSTM ${(fc.weights_used.lstm * 100).toFixed(0)}%, AI 0%`),
         h('div', { style: 'margin-top:8px' }, h('a', { class: 'btn sm', href: '#/forecast', text: 'Open Forecast Lab →' }))
@@ -527,7 +544,7 @@ VIEWS.overview = async root => {
     h('dt', { text: 'Provider Feed Time' }), h('dd', { text: q.provider_ts ? tsLocal(q.provider_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—') }),
     h('dt', { text: 'Backend Retrieved' }), h('dd', { text: q.retrieved_ts ? tsLocal(q.retrieved_ts) : '—' }),
     h('dt', { text: 'Workstation Render' }), h('dd', { text: S.lastRenderTs ? tsLocal(S.lastRenderTs) : tsLocal(new Date().toISOString()) }),
-    h('dt', { text: 'Exchange / Session' }), h('dd', { text: `${q.exchange || '—'} · ${q.session || 'unknown'}` }),
+    h('dt', { text: 'Exchange / Session' }), h('dd', { text: `${exchLabel(q.exchange)} · ${q.session || 'unknown'}` }),
     h('dt', { text: 'Provider / Feed' }), h('dd', { text: `${q.provider || '—'} (${q.data_type || 'unknown'})` }),
     h('dt', { text: 'Freshness Badge' }), h('dd', { text: (q.freshness || 'unavailable').replace(/_/g, ' ') }),
     h('dt', { text: 'Quote Age' }), h('dd', { text: q.age_seconds != null ? age(q.age_seconds) : '—' }),
@@ -535,17 +552,69 @@ VIEWS.overview = async root => {
     h('dt', { text: 'Quality Flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : 'verified (no flags)' })
   ) : empty('No telemetry', 'Select an instrument to view feed status.'), null, null, 'c6');
 
-  const modelHealthTile = panel('Workstation & Model Health', h('dl', { class: 'kv' },
-    h('dt', { text: 'Execution Mode' }), h('dd', { text: 'SIMULATED (Paper Trading)' }),
-    h('dt', { text: 'Production Trading' }), h('dd', { text: 'Disabled (Server Safety Gate)' }),
-    h('dt', { text: 'Forecast Models' }), h('dd', { text: 'Linear Regression + LSTM Checkpoints' }),
-    h('dt', { text: 'Baseline Anchors' }), h('dd', { text: 'Persistence (Naive) & Historical Drift' }),
-    h('dt', { text: 'Telemetry Status' }), h('dd', { text: 'Active Monitoring' })
-  ), 'Live trading strictly disabled. Risk limits enforced server-side.', h('a', { class: 'btn sm', href: '#/health', text: 'System Health →' }), 'c6');
+  const modelHealthTile = panel('Workstation & Model Health', workstationHealthKv(),
+    'Risk limits are enforced server-side on every order. Provider and job measurements are in System Health.', h('a', { class: 'btn sm', href: '#/health', text: 'System Health →' }), 'c6');
 
   root.append(bento(heroCard, centerTile, wlPanel, evalTile, fcTile, telemTile, modelHealthTile));
   loadWatchQuotes();
 };
+// Trading rows come from /api/v2/meta and the API row from measured responses; nothing here is a fixed claim.
+// renderSysStrip() replaces it in place whenever either changes.
+function workstationHealthKv() {
+  const ts = tradingStatus(), apiLabel = (document.getElementById('api-state') || {}).textContent || 'Checking API…';
+  return h('dl', { class: 'kv', id: 'ov-health-kv' },
+    h('dt', { text: 'Order routing' }), h('dd', { text: ts.orders }),
+    h('dt', { text: 'Live trading (server)' }), h('dd', { text: ts.live, title: ts.liveTitle }),
+    h('dt', { text: 'API connection' }), h('dd', { text: apiLabel + (API_STATE.at ? ` · last response ${API_STATE.at.toLocaleTimeString()}` : '') }),
+    h('dt', { text: 'Forecast Models' }), h('dd', { text: 'Linear Regression + LSTM Checkpoints' }),
+    h('dt', { text: 'Baseline Anchors' }), h('dd', { text: 'Persistence (Naive) & Historical Drift' }));
+}
+// Overview hero: the selected instrument's quote. It is replaced in place when the quote arrives
+// (refreshOverviewHero), because setSymbol() renders before loadQuote() resolves. Previously the overview kept
+// showing a "no instrument" hero with Load buttons next to the loaded instrument's chart. With no instrument
+// selected there is no hero: the single instrument picker is the launcher panel (plus the command bar).
+function overviewHero() {
+  const q = S.quote;
+  if (S.symbol && q) {
+    const chg = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null, [cls, g] = dir(chg || 0);
+    return h('div', { class: 'hero-card c12', id: 'ov-hero' },
+      h('div', { class: 'hero-main' },
+        h('div', { class: 'row', style: 'align-items:center;gap:8px' },
+          h('span', { class: 'hero-sym', text: symLabel(q) || S.symbol }),
+          badge(q),
+          q.session ? h('span', { class: 'tag', text: q.session }) : '',
+          q.is_stale ? h('span', { class: 'badge b-stale', title: 'Data feed timestamp is older than session threshold' }, '▲ STALE FEED') : ''
+        ),
+        h('div', { class: 'hero-price-row' },
+          h('span', { class: 'hero-px', text: q.price != null ? money(q.price, q.currency) : '—' }),
+          chg != null ? h('span', { class: 'hero-chg ' + cls }, g, ' ', pct(chg)) : ''
+        ),
+        h('div', { class: 'dim', style: 'font-size:11px;margin-top:2px', text: provenance(q) })
+      ),
+      h('div', { class: 'hero-stats' },
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Prev Close' }), h('div', { class: 'v', text: q.prev_close != null ? nf(q.prev_close, 2) : '—' })),
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Provider' }), h('div', { class: 'v', text: q.provider || '—' })),
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Freshness' }), h('div', { class: 'v', text: (q.freshness || 'unavailable').replace(/_/g, ' ') })),
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Data Age' }), h('div', { class: 'v', text: q.age_seconds != null ? age(q.age_seconds) : '—' })),
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Source Time' }), h('div', { class: 'v', text: q.source_ts ? tsLocal(q.source_ts).slice(0, 22) : '—' }))
+      ),
+      h('div', { class: 'row', style: 'gap:8px' },
+        h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Forecast Lab' }),
+        h('a', { class: 'btn sm', href: '#/evaluation', text: '☷ Model Evaluation' }),
+        h('a', { class: 'btn sm', href: '#/research', text: '⌕ Full Chart' }),
+        h('a', { class: 'btn sm', href: '#/portfolio', text: '⊞ Paper Order' })
+      )
+    );
+  }
+  if (S.symbol) return h('div', { class: 'hero-card c12', id: 'ov-hero', 'aria-busy': 'true' },
+    h('div', { class: 'hero-main' }, h('span', { class: 'hero-sym', text: S.symbol }), h('div', { class: 'dim', text: 'Loading quote…' })));
+  return h('div', { id: 'ov-hero', class: 'c12', hidden: true });
+}
+function refreshOverviewHero() {
+  const old = document.getElementById('ov-hero');
+  if (old && old.isConnected && cur() === 'overview') old.replaceWith(overviewHero());
+}
+
 async function loadWatchQuotes() {
   const box = $('#wl'); if (!box) return; const w = watch();
   if (!w.length) {
@@ -571,7 +640,7 @@ async function loadWatchQuotes() {
   try {
     const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(w.join(','))); if (!$('#wl')) return;
     box.replaceChildren(table([
-      { h: 'Symbol', f: q => h('a', { href: '#/research', onclick: () => setSymbol(q.symbol && q.exchange && q.exchange !== 'US/UNSPECIFIED' ? `${q.exchange}:${q.symbol}` : (q.symbol || '')), text: `${q.exchange || ''}:${q.symbol}` }) },
+      { h: 'Symbol', f: q => h('a', { href: '#/research', onclick: () => setSymbol(q.symbol && q.exchange && q.exchange !== 'US/UNSPECIFIED' ? `${q.exchange}:${q.symbol}` : (q.symbol || '')), text: symLabel(q) }) },
       { h: 'Last', num: 1, f: q => nf(q.price, 2) }, { h: 'Chg', num: 1, f: q => { const c = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null; const [k, g] = dir(c || 0); return c == null ? '—' : h('span', { class: k }, g + ' ' + pct(c)); } },
       { h: 'Freshness', f: q => badge(q) }, { h: 'Provider', f: q => q.provider || '—' }, { h: 'Source time', f: q => q.source_ts ? `${tsLocal(q.source_ts)} (${age(q.age_seconds)} old)` : (q.error ? h('span', { class: 'dn', text: q.error.slice(0, 90) }) : '—') },
       { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q.symbol, text: 'Remove', onclick: () => { const key = (q.exchange && q.exchange !== 'US/UNSPECIFIED' ? q.exchange + ':' : '') + q.symbol; store.set('ws.watch', watch().filter(s => s !== key && s !== q.symbol && s.replace(/\.(NS|BO)$/, '') !== q.symbol)); loadWatchQuotes(); } }) }], quotes));
@@ -590,7 +659,9 @@ VIEWS.research = async root => {
   api(`/news?symbol=${encodeURIComponent(S.symbol)}`).then(n => { news.replaceChildren(...newsList(n)); }).catch(e => news.replaceChildren(errBox(e)));
   try {
     S.hist = S.hist || await api(`/history?symbol=${encodeURIComponent(S.symbol)}&period=${prefs.period}`); if (cur() !== 'research') return;
-    const hs = S.hist, b = hs.bars, last = b[b.length - 1], hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), avgv = b.reduce((a, x) => a + x.v, 0) / b.length;
+    const hs = S.hist, b = hs.bars || [];
+    if (!b.length) { chart.replaceChildren(empty('No historical bars', 'The provider returned no daily bars for this range.')); return; }
+    const last = b[b.length - 1], hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), avgv = b.reduce((a, x) => a + x.v, 0) / b.length;
     const fcPayload = S.forecast && S.forecast.instrument && S.forecast.instrument.yahoo_symbol === hs.instrument.yahoo_symbol ? S.forecast : null;
     const fcOpt = () => fcPayload ? { price: fcPayload.final_price, asOf: fcPayload.as_of_bar, level: (fcPayload.interval || {}).nominal_coverage || .8,
       low: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.low : null, high: fcPayload.interval && fcPayload.interval.status === 'ok' ? fcPayload.interval.high : null } : null;
@@ -634,18 +705,23 @@ VIEWS.forecast = async root => {
   root.append(bento(panel(`Run for ${S.symbol}`, [form, status], 'Enter a different instrument in the top bar. Results are cached by last completed bar.', null, 'c12')), out, classicBox);
   const tk = $('input[name=ticker]', root); if (tk) tk.value = S.symbol;
   if (S.forecast) renderForecast(out, S.forecast);
+  else if (S.forecastExpired && S.forecastExpired.symbol === S.symbol)   // say so instead of silently dropping it
+    out.append(note('warn', `Your previous ${S.symbol} forecast is no longer held by the server (results are kept in memory and are lost when the server restarts or the cache rotates). Run it again to recompute; nothing is shown from the old run.`));
   async function run() {
+    const reqSym = S.symbol;
     prefs.fperiod = $('#fp').value; prefs.epochs = Number($('#fe').value) || 15; store.set('ws.prefs', prefs);
     $('#run').disabled = true; out.replaceChildren(); status.replaceChildren(loading('Submitting…'));
     try {
-      const job = await api('/forecast', { symbol: S.symbol, period: prefs.fperiod, epochs: prefs.epochs, walk_forward: $('#fw').checked });
+      const job = await api('/forecast', { symbol: reqSym, period: prefs.fperiod, epochs: prefs.epochs, walk_forward: $('#fw').checked });
       $('#cancel').disabled = false; $('#cancel').onclick = () => api(`/jobs/${job.id}/cancel`, {}).then(r => status.append(note('warn', r.note)));
       await poll(job.id, status);
       const j = await api(`/jobs/${job.id}`); if (j.status !== 'done') throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.'));
-      S.fkey = j.result_key; S.forecast = await api(`/forecast/result?key=${encodeURIComponent(S.fkey)}`); status.replaceChildren();
-      try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: S.symbol, key: S.fkey })); } catch { /* private mode */ }
+      const resultPayload = await api(`/forecast/result?key=${encodeURIComponent(j.result_key)}`);
+      if (S.symbol !== reqSym) return;
+      S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; status.replaceChildren();
+      try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey })); } catch { /* private mode */ }
       if (cur() === 'forecast') renderForecast(out, S.forecast);
-    } catch (e) { status.replaceChildren(errBox(e)); }
+    } catch (e) { if (S.symbol === reqSym) status.replaceChildren(errBox(e)); }
     finally { const r = $('#run'); if (r) r.disabled = false; const c = $('#cancel'); if (c) c.disabled = true; }
   }
 };
@@ -678,7 +754,7 @@ function renderForecast(root, f) {
     h('div', { class: 'panel', style: 'padding:12px' },
       h('div', { class: 'l mu', style: 'font-weight:600', text: '3. Conformal Prediction Interval (Uncertainty)' }),
       h('div', { class: 'v num', style: 'margin-top:4px', text: iv && iv.status === 'ok' ? `${money(iv.low, cur0)} – ${money(iv.high, cur0)}` : 'Insufficient Data' }),
-      h('div', { class: 'dim', style: 'font-size:11px;margin-top:6px', text: `Nominal 80% coverage bracket calibrated on empirical out-of-sample residuals. Quantifies dispersion without assuming normality.` })
+      h('div', { class: 'dim', style: 'font-size:11px;margin-top:6px', text: `Nominal ${cov(iv)} coverage bracket calibrated on empirical out-of-sample residuals. Quantifies dispersion without assuming normality.` })
     )
   );
 
@@ -693,7 +769,7 @@ function renderForecast(root, f) {
   setTimeout(() => {
     const evSeries = (f.evaluation && f.evaluation.series) ? f.evaluation.series.slice(-25) : [];
     if (evSeries.length) {
-      const labels = [...evSeries.map(s => s.date), 'Target Next Day'];
+      const labels = [...evSeries.map(s => s.date), 'Next day'];   // axis labels are cut at 10 chars
       const actualData = [...evSeries.map(s => s.actual), null];
       const ensembleData = [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.final_price];
       const series = [
@@ -718,22 +794,12 @@ function renderForecast(root, f) {
           });
         }
       }
-      if (iv && iv.status === 'ok') {
-        series.push({
-          name: 'Interval Low (80%)',
-          color: css('--mut'),
-          data: [...evSeries.map(() => null), iv.low],
-          dash: [2, 2]
-        });
-        series.push({
-          name: 'Interval High (80%)',
-          color: css('--mut'),
-          data: [...evSeries.map(() => null), iv.high],
-          dash: [2, 2]
-        });
-      }
+      const ranges = iv && iv.status === 'ok'
+        ? [{ i: labels.length - 1, lo: iv.low, hi: iv.high, name: `Prediction interval (${cov(iv)})`, color: css('--acc') }]
+        : [];
       lineChart(chartBox, {
         labels,
+        ranges,
         height: 240,
         aria: `Recent actual closes and model forecast target for ${S.symbol}`,
         markers: [
@@ -1048,21 +1114,49 @@ VIEWS.settings = async root => {
   } catch (e) { body.append(errBox(e)); }
 };
 
-/* ---------------------------------------------------------------- ticker tape (Bloomberg-style top bar) */
+/* ---------------------------------------------------------------- ticker tape (scrolling quote strip) */
 const TAPE_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'GOOG', 'AMZN', 'TSLA', 'META', 'NSE:TCS', 'NSE:RELIANCE'];
+// Every tape item states its freshness (glyph + word), like the header quote does: a scrolling price with no
+// label reads as real-time even when the feed is delayed. Items are real buttons; the tape is ONE tab stop
+// (roving tabindex, ←/→ move between items) and the second, duplicated half exists only for the marquee
+// loop, so it is hidden from assistive tech and unfocusable.
 function buildTickerTape(quotes) {
   const scroll = $('#ticker-scroll'); if (!scroll) return;
-  const items = quotes.map(q => {
+  if (scroll.contains(document.activeElement)) return;   // never pull focus out from under a keyboard user; next refresh rebuilds
+  const makeItem = (q, i, dup) => {
     const chg = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null;
-    const [cls] = dir(chg || 0);
-    return h('div', { class: 'tick-item', title: `${q.exchange || ''}:${q.symbol}  ${provenance(q)}`, onclick: () => setSymbol(q.symbol) },
-      h('span', { class: 'tick-sym', text: q.symbol }),
+    const [cls, g] = dir(chg || 0);
+    const fullSym = symLabel(q) || q.symbol;
+    const [fg, fl] = FRESH[q.freshness] || FRESH.unavailable;
+    return h('button', { type: 'button', class: `tick-item f-${q.freshness || 'unavailable'}`, tabindex: dup ? '-1' : (i === 0 ? '0' : '-1'),
+      title: `${fullSym} · ${fl}${q.age_seconds != null ? ` (${age(q.age_seconds)} old)` : ''} · ${provenanceShort(q)}`,
+      'aria-label': dup ? null : `${fullSym} ${q.price != null ? nf(q.price) : 'no price'}${chg != null ? `, ${pct(chg)}` : ''}, ${fl}. Load instrument.`,
+      onclick: () => setSymbol(fullSym) },
+      h('span', { class: 'tick-sym', text: fullSym }),
       h('span', { class: 'tick-px', text: q.price != null ? nf(q.price) : '—' }),
-      chg != null ? h('span', { class: `tick-chg ${cls}`, text: (chg > 0 ? '▲' : '▼') + ' ' + nf(Math.abs(chg), 2) + '%' }) : ''
-    );
+      chg != null ? h('span', { class: `tick-chg ${cls}`, text: g + ' ' + nf(Math.abs(chg), 2) + '%' }) : '',
+      h('span', { class: 'tick-fresh', 'aria-hidden': 'true', text: fg }));
+  };
+  scroll.replaceChildren(h('div', { class: 'tick-half' }, quotes.map((q, i) => makeItem(q, i, false))),
+    h('div', { class: 'tick-half tick-dup', 'aria-hidden': 'true' }, quotes.map((q, i) => makeItem(q, i, true))));
+  // Tape label summarises freshness so the strip never implies real-time data it does not have.
+  const kinds = [...new Set(quotes.map(q => q.freshness || 'unavailable'))], lab = $('#tape-label');
+  if (lab) { lab.textContent = !quotes.length ? 'MARKETS' : kinds.length === 1 ? `MARKETS · ${(FRESH[kinds[0]] || FRESH.unavailable)[1].toUpperCase()}` : 'MARKETS · MIXED FRESHNESS';
+    lab.title = 'Freshness of the quotes in this tape; hover or focus an item for its source time.'; }
+}
+function initTape() {
+  const tape = $('#ticker-tape'), btn = $('#tape-toggle'), scroll = $('#ticker-scroll'); if (!tape || !btn || !scroll) return;
+  const apply = paused => { tape.classList.toggle('paused', paused); btn.setAttribute('aria-pressed', String(paused));
+    btn.textContent = paused ? '▶' : '❚❚'; const t = paused ? 'Resume market tape' : 'Pause market tape'; btn.setAttribute('aria-label', t); btn.title = t; };
+  apply(!!store.get('ws.tapePaused', false));
+  btn.addEventListener('click', () => { const p = !tape.classList.contains('paused'); store.set('ws.tapePaused', p); apply(p); });
+  scroll.addEventListener('keydown', e => {   // roving tabindex across the first (real) half only
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    const items = [...scroll.querySelectorAll('.tick-half:not(.tick-dup) .tick-item')], i = items.indexOf(document.activeElement);
+    if (i < 0) return; e.preventDefault();
+    const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
+    items.forEach((b, j) => b.setAttribute('tabindex', j === n ? '0' : '-1')); items[n].focus();
   });
-  // Double for seamless loop
-  scroll.replaceChildren(...items, ...items.map(el => el.cloneNode(true)));
 }
 async function loadTape() {
   try {
@@ -1071,24 +1165,74 @@ async function loadTape() {
     buildTickerTape(quotes.filter(q => q.price != null));
   } catch { /* non-critical, tape stays static */ }
 }
+// Rail footer: every value comes from /api/v2/meta or the current quote. Until /meta answers it says so,
+// instead of asserting "Paper" / "Live Trading OFF" (which would be wrong on a server with ENABLE_LIVE_TRADING=true).
+function tradingStatus() {
+  const t = S.meta && S.meta.trading;
+  if (!t) return { orders: 'Checking…', live: 'Checking…', liveTitle: 'Waiting for the server (/api/v2/meta)' };
+  return {
+    orders: t.live_orders_via_this_api ? 'Live orders via this API' : 'Paper (simulated)',
+    live: t.live_trading_enabled_in_env ? 'Enabled on server' : 'Disabled on server',
+    liveTitle: t.live_trading_enabled_in_env
+      ? 'ENABLE_LIVE_TRADING is on: real orders are possible only through the gated classic flow (second secret + typed confirmation). This workstation places paper orders only.'
+      : 'ENABLE_LIVE_TRADING is off on the server: no real orders can be placed.',
+  };
+}
 function updateRailFooter(q) {
   const mode = document.getElementById('rft-mode');
   const safe = document.getElementById('rft-safe');
   const sess = document.getElementById('rft-session');
-  if (mode) mode.textContent = 'Paper';
-  if (safe) safe.textContent = 'Live Trading OFF';
-  if (sess) sess.textContent = (q && q.session) ? q.session : (S.symbol || '—');
+  const fresh = document.getElementById('rft-fresh');
+  const ts = tradingStatus();
+  if (mode) mode.textContent = ts.orders;
+  if (safe) { safe.textContent = ts.live; safe.title = ts.liveTitle; safe.className = S.meta && S.meta.trading && S.meta.trading.live_trading_enabled_in_env ? 'warn-label' : ''; }
+  if (sess) sess.textContent = !S.symbol ? 'No instrument' : !q ? 'Loading…' : q.session ? `${q.session} · ${symLabel(q) || S.symbol}` : 'Unknown';
+  if (fresh) { const f = q && q.freshness, lab = FRESH[f] || FRESH.unavailable;
+    fresh.textContent = !S.symbol ? '—' : !q ? 'Loading…' : `${lab[0]} ${lab[1]}${q.age_seconds != null ? ` · ${age(q.age_seconds)} old` : ''}${q.from_cache ? ' · cached' : ''}`;
+    fresh.className = q && (q.is_stale || f === 'stale' || f === 'unavailable') ? 'dn-label' : ''; }
 }
 
 /* ---------------------------------------------------------------- router */
 const cur = () => (location.hash.replace(/^#\//, '') || 'overview').split('?')[0];
+// Section names come from the navigation itself, so titles and shortcuts never drift from the visible labels.
+const navLabel = name => { const a = document.querySelector(`.rail nav a[href="#/${name}"]`); return a ? a.textContent.replace(/\s+/g, ' ').trim().replace(/^\S+\s/, '') : name; };
 function render() {
   const name = VIEWS[cur()] ? cur() : 'overview';
-  document.querySelectorAll('.rail nav a').forEach(a => a.getAttribute('href') === '#/' + name ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  view.replaceChildren(); document.title = `${name[0].toUpperCase()}${name.slice(1)} · Quant Workstation · Bloomberg Edition`;
+  let active = null;
+  document.querySelectorAll('.rail nav a').forEach(a => { if (a.getAttribute('href') === '#/' + name) { a.setAttribute('aria-current', 'page'); active = a; } else a.removeAttribute('aria-current'); });
+  // Phone/tablet: the rail becomes a horizontally scrolling tab strip; keep the current section in view
+  // (scrolling the strip only, never the page).
+  const nav = document.querySelector('.rail nav');
+  if (active && nav && nav.scrollWidth > nav.clientWidth + 1) nav.scrollLeft = Math.max(0, active.offsetLeft - nav.offsetLeft - 12);
+  view.replaceChildren(); document.title = `${navLabel(name)}${S.symbol ? ' · ' + S.symbol : ''} · Quant Workstation`;
   VIEWS[name](view).catch(e => view.append(errBox(e)));
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); view.focus({ preventScroll: true }); });
+
+/* ---------------------------------------------------------------- keyboard shortcuts */
+// "/" symbol box · "?" shortcut list · "g" then a letter jumps to a section. Ignored while typing in a field,
+// with Ctrl/Alt/Meta held (browser and OS shortcuts win), and while a modal dialog is open.
+const NAV_KEYS = { o: 'overview', r: 'research', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', h: 'health', s: 'settings' };
+let gPressedAt = 0, kbdReturnFocus = null;
+function openShortcuts() {
+  const d = $('#kbd-help'); if (!d || d.open) return;
+  kbdReturnFocus = document.activeElement && document.activeElement !== document.body ? document.activeElement : $('#kbd-btn');
+  if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+  const c = $('#kbd-close'); if (c) c.focus();
+}
+document.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const t = e.target, typing = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  if (e.key === 'Escape' && t === $('#sym')) { t.blur(); return; }
+  if (typing || document.querySelector('dialog[open]')) return;
+  if (e.key === '/') { e.preventDefault(); const s = $('#sym'); s.focus(); s.select(); gPressedAt = 0; return; }
+  if (e.key === '?') { e.preventDefault(); openShortcuts(); gPressedAt = 0; return; }
+  const k = e.key.toLowerCase();
+  if (gPressedAt && Date.now() - gPressedAt < 1500 && NAV_KEYS[k]) { e.preventDefault(); gPressedAt = 0; go(NAV_KEYS[k]); return; }
+  gPressedAt = k === 'g' && !e.shiftKey ? Date.now() : 0;
+});
+{ const kb = $('#kbd-btn'); if (kb) kb.addEventListener('click', openShortcuts);
+  const d = $('#kbd-help'); if (d) d.addEventListener('close', () => { const r = kbdReturnFocus && kbdReturnFocus.isConnected ? kbdReturnFocus : kb; if (r) r.focus(); }); }
 $('#symform').addEventListener('submit', e => { e.preventDefault(); const v = $('#sym').value.trim(); if (v) setSymbol(v); });
 document.querySelectorAll('#top-pills .pill').forEach(b => {
   b.addEventListener('click', () => setSymbol(b.dataset.sym));
@@ -1108,19 +1252,25 @@ window.addEventListener('ws-theme-changed', () => {
   render();
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
-$('#sym').value = S.symbol; renderStrip(); updateTopPills(); if (S.symbol) loadQuote(); render();
+$('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape(); if (S.symbol) loadQuote(); render();
 // Load ticker tape on startup (non-blocking)
 (async () => {
   try {
     const meta = await api('/meta');
     if (meta && meta.csrf_token) setCsrfToken(meta.csrf_token);
+    S.meta = meta; renderSysStrip();
   } catch(e) {}
   loadTape();
 })();
 // Refresh tape every 2 minutes
 setInterval(() => { loadTape(); }, 120000);
-(async () => {   // restore this tab's last forecast after a reload; the server cache may have expired -> silently start fresh
-  try { const saved = JSON.parse(sessionStorage.getItem('ws.fkey') || 'null');
-    if (saved && saved.symbol === S.symbol && saved.key) { S.forecast = await api(`/forecast/result?key=${encodeURIComponent(saved.key)}`); S.fkey = saved.key; if (cur() !== 'overview') render(); } } catch { try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } }
+(async () => {   // restore this tab's last forecast after a reload. A 404 means the server no longer holds it (restart or
+  // cache rotation): tell the user (S.forecastExpired) rather than silently dropping it. Other errors keep the key to retry.
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('ws.fkey') || 'null');
+    if (saved && saved.symbol === S.symbol && saved.key) { S.forecast = await api(`/forecast/result?key=${encodeURIComponent(saved.key)}`); S.fkey = saved.key; render(); } }
+  catch (e) {
+    if (e && e.status === 404) { S.forecastExpired = { symbol: saved && saved.symbol }; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } if (cur() === 'forecast') render(); }
+  }
 })();
 })();

@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   Quant Workstation  ·  Bloomberg Terminal Edition
+   Quant Workstation  ·  Research Terminal
    Deep midnight navy foundation · Electric cyan primary · Amber secondary
    All dynamic text goes through textContent — never innerHTML.
    WCAG AA: text ≥ 4.5:1, non-text controls ≥ 3.0:1.
@@ -726,6 +726,13 @@ tbody tr:hover { background: rgba(0, 201, 232, 0.04); }
   vertical-align: middle;
   margin-right: 5px;
 }
+/* Interval swatch: a small shaded box with a solid edge, matching the band + whisker drawn on the chart. */
+.sw.sw-range {
+  width: 10px; height: 10px;
+  border: 1.5px solid;
+  background-clip: padding-box;
+  opacity: .75;
+}
 .bar { height: 5px; background: var(--line); border-radius: 2px; overflow: hidden; }
 .bar > i { display: block; height: 100%; background: var(--info); border-radius: 2px; }
 .spin {
@@ -804,6 +811,15 @@ details.dt { margin-top: 10px; }
 }
 .status-strip .ok-label  { color: var(--gain); }
 .status-strip .warn-label { color: var(--warn); }
+.status-strip .dn-label   { color: var(--loss); }
+
+/* Header provenance: one-line summary; the full timestamp chain is a disclosure, not a run-on line. */
+.top-meta .prov { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.prov-more { display: inline; }
+.prov-more > summary { display: inline; cursor: pointer; color: var(--acc); text-decoration: underline dotted; list-style: none; }
+.prov-more > summary::-webkit-details-marker { display: none; }
+.prov-more > summary:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.prov-more[open] > div { flex-basis: 100%; margin-top: 4px; }
 
 /* ─── Responsive ────────────────────────────────────────────────────────── */
 @media (max-width: 1160px) {
@@ -852,3 +868,86 @@ details.dt { margin-top: 10px; }
   .ticker-tape { display: none; }
   .hero-px { font-size: 24px; }
 }
+
+/* ─── Shell foundation (UX sprint 1): status, tape, keyboard, focus ─────── */
+/* Brand dot follows the measured API state (class set by ws.js renderSysStrip); no pulse until the API answers. */
+.status-dot { background: var(--dim); box-shadow: none; animation: none; }
+.status-dot.ok-label { background: var(--gain); box-shadow: 0 0 8px var(--gain); animation: pulse 2.5s ease-in-out infinite; }
+.status-dot.warn-label { background: var(--warn); }
+.status-dot.dn-label { background: var(--loss); }
+@media (prefers-reduced-motion: reduce) { .status-dot.ok-label { animation: none; } }
+.rail-footer .warn-label { color: var(--warn); }
+.rail-footer .dn-label { color: var(--loss); }
+.rail-footer .kv { gap: 4px 10px; }
+.rail-footer dd { text-align: right; font-family: var(--sans); font-size: 11px; }
+
+/* Market tape: real buttons, freshness glyph per item, pause control, keyboard and reduced-motion modes. */
+.ticker-viewport { flex: 1 1 auto; min-width: 0; overflow: hidden; display: flex; align-items: center; height: 100%; }
+.tick-half { display: inline-flex; align-items: center; flex-shrink: 0; }
+.tick-item { background: none; border-top: 0; border-bottom: 0; border-left: 0; color: inherit; height: 30px; }
+.tick-item:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.tick-fresh { color: var(--mut); font-weight: 400; }
+.tick-item.f-stale .tick-fresh, .tick-item.f-unavailable .tick-fresh { color: var(--loss); }
+.tape-toggle {
+  position: relative; z-index: 3; flex-shrink: 0;
+  background: var(--surface); color: var(--mut);
+  border: 0; border-left: 1px solid var(--line);
+  height: 100%; min-width: 34px; padding: 0 10px;
+  font: 600 10px var(--num); cursor: pointer;
+}
+.tape-toggle:hover { color: var(--acc); background: var(--acc-dim); }
+.tape-toggle:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.ticker-tape.paused .ticker-scroll { animation-play-state: paused; }
+/* KEYBOARD focus inside the tape stops the motion and turns it into a plain scroller, so the focused item is
+   brought into view by the browser and never slides away. :focus-visible (not :focus-within) so that clicking
+   Pause with a mouse freezes the tape in place instead of snapping it back to the start. */
+.ticker-tape:has(:focus-visible) .ticker-scroll { animation: none; }
+.ticker-tape:has(:focus-visible) .ticker-viewport { overflow-x: auto; scrollbar-width: none; }
+.ticker-tape:has(:focus-visible) .tick-dup { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .ticker-scroll { animation: none; }
+  .ticker-viewport { overflow-x: auto; scrollbar-width: thin; }
+  .tick-dup, .tape-toggle { display: none; }
+}
+
+/* Symbol box: "/" hint, like other pro tools. */
+.sym-wrap { position: relative; display: inline-flex; align-items: center; }
+.sym-wrap .inp { padding-right: 28px; }
+.kbd-hint {
+  position: absolute; right: 7px; pointer-events: none;
+  font: 600 10px var(--num); color: var(--mut);
+  border: 1px solid var(--line2); border-radius: 3px; padding: 0 5px; line-height: 16px;
+}
+.sym-wrap .inp:focus + .kbd-hint { display: none; }
+
+/* Visible keyboard focus on form controls (the old rules removed the outline and left a 12%-alpha glow). */
+.inp:focus-visible, .sel:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+
+/* Shortcuts dialog. */
+.kbd-btn { min-width: 30px; }
+.kbd-dialog {
+  background: var(--panel); color: var(--tx);
+  border: 1px solid var(--line2); border-radius: var(--r-lg);
+  box-shadow: var(--shadow); padding: 18px 20px; width: min(440px, calc(100vw - 32px));
+}
+.kbd-dialog::backdrop { background: rgba(3, 12, 23, .6); }
+.kbd-dialog h2 { margin: 0 0 10px; font-size: 15px; }
+.kbd-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.kbd-table th { text-align: left; color: var(--dim); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.kbd-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
+.kbd-table td:first-child { white-space: nowrap; width: 90px; }
+kbd {
+  font: 600 11px var(--num); color: var(--tx);
+  background: var(--raise); border: 1px solid var(--line2); border-bottom-width: 2px;
+  border-radius: 3px; padding: 0 5px;
+}
+.kbd-actions { margin: 14px 0 0; display: flex; justify-content: flex-end; }
+
+/* Phone/tablet tab strip: cue that more sections exist off-screen; the indicator dot is a desktop-rail detail. */
+@media (max-width: 860px) {
+  .rail nav { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); padding-right: 36px; }
+  .rail nav a::after { display: none; }
+  .kbd-hint, .kbd-btn { display: none; }
+}
+.ticker-tape::after { right: 34px; }
+@media (prefers-reduced-motion: reduce) { .ticker-tape::after { right: 0; } }
