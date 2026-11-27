@@ -51,7 +51,7 @@ VOLATILITY_WINDOW = 20
 TRADING_DAYS = 252
 
 # Curated, deliberately small universes of large, liquid listings. They are NOT index replicas and are not updated
-# automatically; membership is fixed in this file and documented. Indices carry no traded volume.
+# automatically; membership is fixed in this file and documented. Indices often carry no (or all-zero) traded volume.
 UNIVERSES: Dict[str, dict] = {
     "nse_large_caps": {
         "label": "NSE large caps (curated, 25)",
@@ -67,7 +67,7 @@ UNIVERSES: Dict[str, dict] = {
                     "WMT", "PG", "MA", "HD", "AVGO", "LLY", "COST", "KO", "PEP", "ORCL", "NFLX", "AMD"]},
     "indices_etfs": {
         "label": "Indices & ETFs (10)",
-        "description": "Benchmark indices (no traded volume, so volume filters are unknown for them) and four ETFs.",
+        "description": "Benchmark indices (volume filters are unknown when the provider reports no/zero volume) and four ETFs.",
         "symbols": ["^NSEI", "^BSESN", "^NSEBANK", "^GSPC", "^IXIC", "^DJI", "SPY", "QQQ", "IWM", "NSE:NIFTYBEES"]},
 }
 
@@ -384,7 +384,8 @@ def evaluate(bars: List[dict], filters: dict) -> dict:
     m: dict = {"close": _f(c[i]) if n else None, "prev_close": _f(c[i - 1]) if n > 1 else None}
     m["change"] = None if m["prev_close"] is None else _f(c[i] - c[i - 1])
     m["change_pct"] = None if m["prev_close"] in (None, 0) else _f((c[i] / c[i - 1] - 1) * 100)
-    m["volume"] = _f(v[i]) if n else None
+    volume_reported = bool(n and np.any(np.isfinite(v) & (v > 0)))
+    m["volume"] = _f(v[i]) if (n and volume_reported) else None
 
     def last(a) -> Optional[float]:
         return _f(a[i]) if n and len(a) == n else None

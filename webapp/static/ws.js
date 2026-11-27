@@ -1294,7 +1294,7 @@ function loadScrCfg() {   // a stale or hand-edited saved state is reset field b
     if (SCR_CHOICES[k]) { if (SCR_CHOICES[k].includes(v)) out[k] = v; continue; }
     if (typeof dv === 'boolean') { if (typeof v === 'boolean') out[k] = v; continue; }
     if (typeof dv === 'number' || (dv === '' && /(min|max)$/.test(k))) { if (v === '' || (typeof v === 'number' && isFinite(v)) || (typeof v === 'string' && /^-?\d{0,13}(\.\d{0,8})?$/.test(v))) out[k] = v; continue; }
-    if (typeof v === 'string' && v.length <= 600) out[k] = v;
+    if (typeof v === 'string' && v.length <= 1500) out[k] = v;
   }
   if (out.as_of && !/^\d{4}-\d{2}-\d{2}$/.test(out.as_of)) out.as_of = '';
   return out;
@@ -1347,6 +1347,7 @@ VIEWS.screener = async root => {
   if (pend && pend.universe === 'watchlist') { st.universe = 'watchlist'; st.watchlist_id = String(pend.watchlist_id || ''); store.set('ws.scr.pending', null); }
   const save = () => store.set('ws.scr', st), lists = (WL.data && WL.data.watchlists) || [];
   if (st.universe === 'watchlist' && !lists.some(w => w.id === st.watchlist_id)) st.watchlist_id = lists.length ? WL.data.default_id : '';
+  if (st.universe === 'watchlist' && !lists.length) st.universe = 'us_large_caps';
   if (st.universe === 'configured' && !caps.universes.some(u => u.id === 'configured')) st.universe = 'us_large_caps';
   const D = caps.defaults, B = caps.bounds;
 
@@ -1361,7 +1362,7 @@ VIEWS.screener = async root => {
   const uniOpts = caps.universes.filter(u => u.id !== 'watchlist' || lists.length).map(u => [u.id, u.size ? `${u.label}` : u.label]);
   const uniSel = selIn('universe', uniOpts);
   const wlSel = selIn('watchlist_id', lists.map(w => [w.id, `${w.name} (${w.count})`]));
-  const customIn = h('textarea', { class: 'inp', rows: '2', maxlength: '600', placeholder: 'AAPL, MSFT, NSE:TCS, VOD.L', spellcheck: 'false', value: st.custom });
+  const customIn = h('textarea', { class: 'inp', rows: '2', maxlength: '1500', placeholder: 'AAPL, MSFT, NSE:TCS, VOD.L', spellcheck: 'false', value: st.custom });
   customIn.value = st.custom; customIn.addEventListener('input', () => { st.custom = customIn.value; save(); }); ctl.push(() => { customIn.value = st.custom; });
   const asOf = h('input', { class: 'inp sm', type: 'date', value: st.as_of }); asOf.addEventListener('change', () => { st.as_of = asOf.value; save(); }); ctl.push(() => { asOf.value = st.as_of; });
   const wlFld = field('Watchlist', wlSel), customFld = field('Symbols (comma or space separated)', customIn, `At most ${caps.limits.max_symbols}.`);
