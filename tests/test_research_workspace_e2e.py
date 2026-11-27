@@ -47,7 +47,8 @@ def specs():
     inr["info"] = dict(inr["info"], longName="Example Bank Ltd", currency="INR", financialCurrency="INR", marketCap=90000.0,
                        sector="Financial Services")
     return {"EXM": equity_spec(), "VODX.L": vod, "BBB.NS": inr,
-            "SPYX": {"info": {"quoteType": "ETF", "longName": "Example ETF", "currency": "USD"}, "actions": actions(dividends={"2026-06-20": 1.5})}}
+            "SPYX": {"info": {"quoteType": "ETF", "longName": "Example ETF", "currency": "USD", "netExpenseRatio": 0.0945,
+                              "totalAssets": 796865200128.0}, "actions": actions(dividends={"2026-06-20": 1.5})}}
 
 
 @pytest.fixture(scope="module")
@@ -334,3 +335,19 @@ def test_layouts_have_no_horizontal_overflow(browser, server, size, theme):
         assert pg.errors == [], pg.errors
     finally:
         ctx.close()
+
+
+def test_summary_tiles_are_labelled_when_data_is_missing_and_no_favicon_request(page):
+    icons = []
+    page.on("request", lambda r: "favicon" in r.url and icons.append(r.url))
+    open_rw(page, symbol="ZZZQ")                               # unknown to every fake service -> no_data
+    s = text(page, "#rw-panel-summary")
+    for label in ("Market capitalisation", "P/E (trailing)", "Operating margin", "Revenue growth (fiscal year)"):
+        assert label in s, label
+    assert "Unavailable" in s and not any(x in s.upper() for x in ("MARKET_CAP", "PE_TTM", "OPERATING_MARGIN", "REVENUE_GROWTH"))
+    titles = page.evaluate("() => [...document.querySelectorAll('#rw-panel-summary .metric')].map(m => m.title)")
+    assert titles and all("has no data for ZZZQ" in t for t in titles)
+    open_rw(page, symbol="SPYX")
+    s = text(page, "#rw-panel-summary")
+    assert "Expense ratio (net)" in s and "0.0945%" in s and "USD 796.87B" in s and "Dividend yield (trailing 12 months)" in s
+    assert icons == [], icons                                  # the inline icon means /favicon.ico is never requested

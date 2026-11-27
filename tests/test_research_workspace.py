@@ -111,6 +111,49 @@ class FakeTicker:
     def get_cashflow(self, freq):
         return self._get({"trailing": "cashflow_ttm", "yearly": "cashflow_annual"}[freq])
 
+    def get_history_metadata(self):
+        class Meta:                                    # yfinance's HistoryMetadata is dict-like, not a dict
+            def __init__(self, d):
+                self._d = d
+
+            def get(self, k, default=None):
+                return self._d.get(k, default)
+        return Meta(self.spec.get("meta") or {})
+
+    def get_valuation_measures(self, freq="quarterly", periods=5):
+        assert freq == "trailing"
+        return self._get("valuation")
+
+    def reporting_currency(self):
+        return self._get("currency_probe")
+
+
+def refused(code=401, desc="Invalid Crumb"):
+    """Simulates yfinance swallowing an HTTP error from the summary service: it logs the error and returns {}."""
+    def f():
+        import logging as _lg
+        _lg.getLogger("yfinance").error(
+            f'HTTP Error {code}: {{"finance":{{"result":null,"error":{{"code":"Unauthorized","description":"{desc}"}}}}}}'
+            if code in (401, 403) else
+            f'HTTP Error {code}: {{"quoteSummary":{{"result":null,"error":{{"code":"Not Found","description":"{desc}"}}}}}}')
+        return {"trailingPegRatio": None}
+    return f
+
+
+def valuation(mcap=2000.0, fpe=18.0, date="11/23/2026"):
+    return pd.DataFrame({"Current": [mcap, fpe], date: [mcap, fpe]}, index=["Market Cap", "Forward P/E"])
+
+
+def degraded(spec, code=401, meta=None, probe="USD", val=None):
+    """The same instrument as seen from a host whose summary request is refused (the Render failure)."""
+    out = {k: v for k, v in spec.items() if k != "info"}
+    out["info"] = refused(code)
+    out["meta"] = meta or {"instrumentType": "EQUITY", "currency": spec["info"].get("currency"),
+                           "longName": spec["info"].get("longName"), "fullExchangeName": "NasdaqGS"}
+    out["valuation"] = val if val is not None else valuation()
+    out["currency_probe"] = probe
+    return out
+
 
 class YFRateLimitError(Exception):
     pass
@@ -331,16 +374,22 @@ def test_invalid_and_unknown_symbols(prov):
     with pytest.raises(md.InvalidSymbol):
         fu.get("bad symbol!")
     f = fu.get("ZZZZQX")
-    assert f["status"] == "no_data" and "no company data" in f["message"]
-    assert prov["calls"] == [("ZZZZQX", "info")]                       # one call, statements never requested
+    assert f["status"] == "no_data" and "has no data for ZZZZQX" in f["message"]
+    # an empty summary is not taken as proof: the chart service is asked once; statements are never requested
+    assert prov["calls"] == [("ZZZZQX", "info"), ("ZZZZQX", "actions")]
+    assert f["diagnostics"]["summary_service"] == "empty"
 
 
 def test_funds_and_indices_request_only_what_they_need(prov):
-    prov["specs"]["SPYX"] = {"info": {"quoteType": "ETF", "longName": "Example ETF", "currency": "USD"},
+    prov["specs"]["SPYX"] = {"info": {"quoteType": "ETF", "longName": "Example ETF", "currency": "USD",
+                                      "netExpenseRatio": 0.0945, "totalAssets": 796865200128.0},
                              "actions": actions(dividends={"2026-06-20": 1.5})}
     prov["specs"]["^NSEI"] = {"info": {"quoteType": "INDEX", "longName": "NIFTY 50", "currency": "INR"}}
     etf = fu.get("SPYX")
-    assert [s["id"] for s in etf["sections"]] == ["profile", "dividends"]
+    assert [s["id"] for s in etf["sections"]] == ["profile", "fund", "dividends"]
+    er, ta = M(etf, "expense_ratio"), M(etf, "total_assets_fund")
+    assert er["value"] == 0.0945 and er["unit"] == "percent" and "as-of date" in er["note"]
+    assert ta["value"] == 796865200128.0 and ta["currency"] == "USD"
     assert sorted(p for _, p in prov["calls"]) == ["actions", "info"]
     assert any("not reported for funds" in w for w in etf["warnings"])
     prov["calls"].clear()
@@ -358,8 +407,21 @@ def test_provider_errors_are_isolated_per_part(prov):
     assert "someone" not in blob and "abc123" not in blob
 
 
-def test_rate_limit_raises_and_is_negatively_cached(prov):
+def all_limited():
+    rl = YFRateLimitError("Too Many Requests. Rate limited.")
+    return {k: rl for k in ("info", "actions", "income_ttm", "income_annual", "income_quarterly", "balance_annual",
+                            "balance_quarterly", "cashflow_ttm", "cashflow_annual", "valuation", "currency_probe")}
+
+
+def test_partial_rate_limit_degrades_with_a_warning(prov):
     prov["specs"]["EXM"] = equity_spec(income_ttm=YFRateLimitError("Too Many Requests. Rate limited."))
+    f = fu.get("EXM")
+    assert f["status"] == "ok" and f["parts"]["income_ttm"] == "error"
+    assert any("income ttm" in w for w in f["warnings"]) and M(f, "revenue")["basis"] == "annual"
+
+
+def test_rate_limit_raises_and_is_negatively_cached(prov):
+    prov["specs"]["EXM"] = all_limited()
     with pytest.raises(md.RateLimited):
         fu.get("EXM")
     n = len(prov["calls"])
@@ -392,6 +454,113 @@ def test_business_summary_is_bounded_plain_text(prov):
     spec["info"] = dict(spec["info"], longBusinessSummary="x" * 5000)
     s = M(build("EXM", spec, prov), "summary")["value"]
     assert len(s) <= fu.SUMMARY_MAX_CHARS
+
+
+# ================================================================================================= summary failures
+@pytest.mark.parametrize("msg,exc,state,status", [
+    ('HTTP Error 401: {"finance":{"result":null,"error":{"code":"Unauthorized","description":"Invalid Crumb"}}}', None,
+     "unauthorized", 401),
+    ('HTTP Error 404: {"quoteSummary":{"result":null,"error":{"code":"Not Found","description":"Quote not found"}}}',
+     None, "not_found", 404),
+    ("HTTP Error 429: Too Many Requests", None, "rate_limited", 429),
+    ("HTTP Error 503: Service Unavailable", None, "server_error", 503),
+    ("HTTP Error 418: teapot", None, "http_error", 418),
+    (None, ConnectionError("connection reset"), "network_error", None),
+    (None, ValueError("Expecting value: line 1"), "parse_error", None),
+    (None, None, "empty", None),
+])
+def test_summary_failures_are_classified(msg, exc, state, status):
+    c = fu.classify_summary({"trailingPegRatio": None}, [msg] if msg else [], exc)
+    assert c["state"] == state and c["http_status"] == status
+    text = fu.describe_summary(c)
+    assert "http" not in text.lower().replace("http ", "") and "crumb=" not in text
+    assert fu.classify_summary({"quoteType": "EQUITY", "longName": "X"}, [msg or ""], None)["state"] == "ok"
+
+
+def test_summary_text_never_keeps_urls_or_crumbs():
+    c = fu.classify_summary({}, ['HTTP Error 401: {"finance":{"error":{"code":"Unauthorized","description":'
+                                 '"Invalid Crumb https://query2.finance.yahoo.com/v10/x?crumb=abc123secret"}}}'], None)
+    assert "abc123secret" not in json.dumps(c) and "query2" not in json.dumps(c) and c["state"] == "unauthorized"
+
+
+def test_refused_summary_uses_other_services_not_no_data(prov):
+    """The Render failure: the summary is refused (HTTP 401) while chart and statement services work."""
+    prov["specs"]["EXM"] = degraded(equity_spec())
+    f = fu.get("EXM")
+    assert f["status"] == "ok" and f["name"] == "Example Corp" and f["asset_type"] == "EQUITY"
+    d = f["diagnostics"]
+    assert d["fallback"] is True and d["summary_service"] == "unauthorized" and d["http_status"] == 401
+    assert "refused the request" in f["warnings"][0] and "HTTP 401" in f["warnings"][0]
+    mc = M(f, "market_cap")
+    assert mc["value"] == 2000.0 and mc["period_end"] == "2026-11-23" and "valuation measures" in mc["source"]
+    assert M(f, "revenue")["value"] == 1000.0 and M(f, "pe_ttm")["value"] == pytest.approx(20.0)
+    assert M(f, "financial_currency")["value"] == "USD" and "statement values" in M(f, "financial_currency")["source"]
+    for mid in ("sector", "industry", "summary", "shares_outstanding", "payout_ratio", "next_earnings", "pe_forward"):
+        m = M(f, mid)
+        assert m["status"] == "unavailable" and "company-summary service refused" in m["reason"], mid
+    assert M(f, "dividend_yield_ttm")["status"] == "ok" and M(f, "dividends_ttm")["currency"] == "USD"
+    assert fu._cache.get(fu._key(md.resolve_instrument("EXM")))[0]["diagnostics"]["fallback"] is True
+
+
+def test_refused_summary_with_mismatched_or_unknown_reporting_currency_withholds_ratios(prov):
+    spec = equity_spec()
+    spec["info"] = dict(spec["info"], currency="GBp")
+    prov["specs"]["VX.L"] = degraded(spec, meta={"instrumentType": "EQUITY", "currency": "GBp", "longName": "VX plc"},
+                                     probe="EUR")
+    f = fu.get("VX.L")
+    assert M(f, "pe_ttm")["status"] == "withheld" and "EUR" in M(f, "pe_ttm")["reason"]
+    assert M(f, "market_cap")["currency"] == "GBP"
+    prov["specs"]["UNK"] = degraded(equity_spec(), probe=None)
+    g = fu.get("UNK")
+    assert M(g, "pe_ttm")["status"] == "withheld" and "does not state" in M(g, "pe_ttm")["reason"]
+
+
+def test_refused_summary_for_a_fund_uses_chart_metadata(prov):
+    prov["specs"]["SPYX"] = {"info": refused(401), "meta": {"instrumentType": "ETF", "currency": "USD", "longName": "Ex ETF"},
+                             "actions": actions(dividends={"2026-06-20": 1.5})}
+    f = fu.get("SPYX")
+    assert [s["id"] for s in f["sections"]] == ["profile", "fund", "dividends"]
+    assert M(f, "expense_ratio")["status"] == "unavailable" and "refused" in M(f, "expense_ratio")["reason"]
+    assert M(f, "dividends_ttm")["status"] == "ok"
+    assert sorted(p for _, p in prov["calls"]) == ["actions", "info"]
+
+
+def test_not_found_summary_but_known_to_the_chart_service_is_not_unknown(prov):
+    prov["specs"]["EXM"] = degraded(equity_spec(), code=404)
+    f = fu.get("EXM")
+    assert f["status"] == "ok" and f["diagnostics"]["summary_service"] == "not_found"
+
+
+def test_all_services_failing_is_an_error_not_no_data(prov, client):
+    prov["specs"]["DOWN"] = {"info": refused(401), "actions": ConnectionError("connection reset by peer")}
+    with pytest.raises(md.ProviderError) as e:
+        fu.get("DOWN")
+    assert e.value.kind == "provider_unavailable" and "no data" not in str(e.value).lower()
+    fu.clear_cache()
+    r = client.get("/api/v2/research/fundamentals?symbol=DOWN")
+    assert r.status_code == 502 and r.get_json()["error"] == "data_unavailable" and "refused" in r.get_json()["message"]
+
+
+def test_fund_fact_units_and_bounds(prov):
+    prov["specs"]["ODD"] = {"info": {"quoteType": "ETF", "longName": "Odd", "currency": "GBp", "netExpenseRatio": 12.0,
+                                     "totalAssets": 5e9}, "actions": actions()}
+    f = fu.get("ODD")
+    assert M(f, "expense_ratio")["status"] == "unavailable" and "outside 0-5%" in M(f, "expense_ratio")["reason"]
+    assert M(f, "total_assets_fund")["status"] == "unavailable" and "minor currency" in M(f, "total_assets_fund")["reason"]
+
+
+def test_fetch_log_line_is_sanitised(prov, caplog):
+    import logging
+    prov["specs"]["EXM"] = degraded(equity_spec())
+    lg = logging.getLogger("stockpred.fundamentals")              # the project logger does not propagate to root
+    lg.addHandler(caplog.handler)
+    try:
+        fu.get("EXM")
+    finally:
+        lg.removeHandler(caplog.handler)
+    lines = [r.getMessage() for r in caplog.records if r.name == "stockpred.fundamentals"]
+    assert len(lines) == 1 and "summary=unauthorized" in lines[0] and "http=401" in lines[0] and "fallback=True" in lines[0]
+    assert "crumb" not in lines[0].lower() and "yahoo.com" not in lines[0]
 
 
 # ================================================================================================= notes
@@ -634,7 +803,7 @@ def test_snapshot_is_server_built_and_labelled(prov, svc):
 
 
 def test_snapshot_records_provider_failure_instead_of_inventing(prov, svc):
-    prov["specs"]["EXM"] = equity_spec(info=YFRateLimitError("429 Too Many Requests"))
+    prov["specs"]["EXM"] = all_limited()
     svc["errors"]["EXM"] = "yfinance returned no data for 'EXM'"
     s = rw.save_snapshot("EXM", svc=svc["svc"])
     assert s["data"]["fundamentals"] is None and s["data"]["fundamentals_status"].startswith("unavailable")
@@ -773,7 +942,7 @@ def test_api_fundamentals_errors_and_rate_limit(client, prov, monkeypatch):
     assert ok.status_code == 200 and ok.get_json()["status"] == "ok"
     monkeypatch.setattr(config, "WEBAPP_EXPENSIVE_RPM", 1)
     assert client.get("/api/v2/research/fundamentals?symbol=EXM").status_code == 200      # cached: not limited
-    prov["specs"]["RL"] = equity_spec(info=YFRateLimitError("Too Many Requests"))
+    prov["specs"]["RL"] = all_limited()
     assert client.get("/api/v2/research/fundamentals?symbol=RL").status_code == 429       # per-IP limit (1/min)
     from webapp import api_v2
     api_v2._hits.clear()
@@ -879,3 +1048,36 @@ def test_research_reads_do_not_create_files_or_touch_the_portfolio(client, prov,
         assert client.get(path).status_code == 200, path
     assert not os.path.exists(config.RESEARCH_PATH) and not os.path.exists(config.PAPER_PORTFOLIO_PATH)
     assert not os.path.exists(config.TRADE_LOG_PATH) and not os.path.exists(config.LIVE_ORDER_LEDGER_PATH)
+
+
+# ================================================================================================= remediation (UI, deploy)
+def test_summary_tiles_never_show_raw_metric_ids():
+    js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+    assert "m ? m.label : id" not in js and "const RW_TILES" in js
+    block = js[js.index("const RW_TILES"):js.index("};", js.index("const RW_TILES"))]
+    assert all(label[0].isupper() for label in re.findall(r"\['\w+', '([^']+)'\]", block))
+    assert js == open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
+
+
+def test_pages_declare_an_inline_icon_allowed_by_the_csp():
+    for f in ("webapp/templates/workstation.html", "public/index.html"):
+        html = open(os.path.join(ROOT, f), encoding="utf-8").read()
+        assert '<link rel="icon" href="data:image/svg+xml,' in html, f
+    import app as webapp
+    csp = webapp.app.test_client().get("/").headers.get("Content-Security-Policy", "")
+    assert "img-src 'self' data:" in csp
+
+
+def test_deploy_parity_script_compares_git_blobs(monkeypatch, capsys):
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import verify_deploy_parity as vdp
+    blobs = {"public/index.html": b"<html>", "public/static/ws.js": b"js", "public/static/ws.css": b"css",
+             "public/static/theme-init.js": b"ti", "webapp/static/ws.js": b"js", "webapp/static/ws.css": b"css"}
+    served = {"/": b"<html>", "/static/ws.js": b"js", "/static/ws.css": b"css", "/static/theme-init.js": b"ti",
+              "/api/v2/meta": b'{"api_version": "17.0"}'}
+    monkeypatch.setattr(vdp, "_blob", lambda ref, path: blobs[path])
+    monkeypatch.setattr(vdp, "_get", lambda url, timeout=60.0: (200, served[url.split(".app", 1)[-1].split(".com", 1)[-1]]))
+    monkeypatch.setattr(vdp.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "abc1234def5678\n"})())
+    assert vdp.main(["--ref", "HEAD"]) == 0 and "both hosts serve this release" in capsys.readouterr().out
+    served["/static/ws.js"] = b"old js"
+    assert vdp.main(["--ref", "HEAD"]) == 1 and "MISMATCH" in capsys.readouterr().out

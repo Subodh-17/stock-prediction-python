@@ -67,6 +67,7 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── webapp/                  app.py (classic routes, CSRF, live gates), api_v2.py, templates/, static/
 ├── public/                  static mirror of the workstation shell (Vercel frontend)
 ├── wsgi.py  render.yaml  Procfile  vercel.json      deployment (single gunicorn worker, 4 threads)
+├── scripts/verify_deploy_parity.py   read-only check that Render and Vercel serve a given release commit
 ├── tests/                   pytest suite + script-style tests
 └── docs/                    API.md, METHODOLOGY.md, version change logs
 ```
@@ -109,7 +110,7 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
 | `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
 | `RESEARCH_PATH` / `RESEARCH_MAX_BYTES` | `.research.json` in `WORKSTATION_DATA_DIR` / 1000000 | Research notes, theses and snapshots (one JSON document, included in the backup) and its size cap |
-| `FUNDAMENTALS_TTL_SECONDS` / `FUNDAMENTALS_FAILURE_TTL_SECONDS` / `FUNDAMENTALS_CONCURRENCY` | 43200 / 120 / 3 | Fundamentals cache, failure back-off and provider calls in flight |
+| `FUNDAMENTALS_TTL_SECONDS` / `FUNDAMENTALS_DEGRADED_TTL_SECONDS` / `FUNDAMENTALS_FAILURE_TTL_SECONDS` / `FUNDAMENTALS_CONCURRENCY` | 43200 / 1800 / 120 / 3 | Fundamentals cache, shorter cache when the provider summary was unavailable, failure back-off, provider calls in flight |
 | `RESEARCH_MAX_NOTES` / `_PER_SYMBOL` / `RESEARCH_MAX_THESES` / `_PER_SYMBOL` / `RESEARCH_MAX_REVISIONS` / `RESEARCH_COMPARE_MAX_SYMBOLS` | 1000 / 200 / 200 / 20 / 50 / 4 | Research limits |
 | `PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT` | 0 | Default annual risk-free rate for Portfolio Intelligence Sharpe ratios (a request may pass `rf`) |
 | `ALERTS_MAX` / `ALERTS_MAX_PER_SYMBOL` / `ALERTS_MAX_FETCHES` / `ALERTS_HISTORY_MAX` / `ALERTS_MIN_EVAL_INTERVAL_SECONDS` | 100 / 10 / 30 / 500 / 60 | Alert limits (definitions, per symbol, new downloads per evaluation, history kept, minimum gap between full evaluations) |
@@ -254,6 +255,15 @@ What it will not do:
   download a backup in Settings.
 
 Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md).
+
+## Deployment
+
+- **Render (API):** deploys automatically from `main`. On the free plan this resets the disk, so download a backup in
+  Settings first.
+- **Vercel (static frontend in `public/`):** **not** connected to the repository, so a push does not update it.
+  Connect the repository in the Vercel dashboard, or deploy an LF export of the release commit
+  (see [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md#12a-release-procedure-frontend-and-backend)).
+- **Check both hosts with:** `python scripts/verify_deploy_parity.py --ref <sha>`.
 
 ## API overview
 

@@ -75,6 +75,46 @@ Two provider fields are not used because they conflict:
 - **The provider's ratios mix currencies:** for VOD.L, Yahoo's P/S and P/B divide a GBP market cap by EUR statement
   figures with no conversion.
 
+### 2a. When the company-summary service is unavailable (remediation, 2026-11-28)
+
+`Ticker.info` reads Yahoo's `quoteSummary` and `v7/quote` services. Both require a cookie-and-crumb handshake; without
+a valid crumb they answer **HTTP 401** ("Invalid Crumb" / "Unauthorized").
+
+- **What yfinance does:** with its default `hide_exceptions=True`, yfinance only *logs* that error and returns `{}`.
+- **What is unaffected:** the chart service (prices, dividends, splits, instrument metadata) and the
+  fundamentals-timeseries service (statements, valuation measures) need no crumb.
+- **Verified locally (2026-11-28):** with no cookie or crumb, the two summary services return 401 while chart and
+  timeseries return 200.
+
+This is the production failure seen on Render: every symbol showed "no company data" while technical data worked.
+Before the fix, the app read an empty summary as an unknown ticker.
+
+**Now:**
+
+| Step | Behaviour |
+|---|---|
+| Classification | The HTTP status yfinance logged is captured for the current thread only. Only the status and Yahoo's error code/description are kept; never URLs, cookies or crumbs. The summary is classified as `ok`, `not_found` (404), `unauthorized` (401/403), `rate_limited` (429), `server_error` (5xx), `http_error`, `network_error`, `parse_error` or `empty`. |
+| Unknown ticker | Decided by the chart service, not by an empty summary. **No data** is reported only when the chart service also has no price history and returned no error. If the chart service fails too, the response is a **502 `data_unavailable`** that says which service failed. |
+| Fallback (equities) | Statements as usual. Market capitalisation comes from the provider's valuation-measures series with **its date**; cross-checked live as close × shares on that date, exact for 5 of 6 equities and within 0.36% for SHEL.L. The reporting currency comes from one bounded request for the currency code on the most recent statement values; when it is missing or mixed, ratios are withheld. Name, exchange, type and trading currency come from chart metadata. |
+| Not substituted | Sector, industry, country, business summary, shares outstanding, forward P/E, payout ratio, indicated dividend yield, earnings dates and fund facts are shown as unavailable, with the summary failure as the reason. Forward P/E is not taken from valuation measures because the two disagreed in a live check (RELIANCE.NS: 24.6 vs 18.7). |
+| Caching | A fallback result is cached for `FUNDAMENTALS_DEGRADED_TTL_SECONDS` (30 min) instead of 12 h, so the full summary is retried sooner. |
+| Visibility | A warning on the page states the failure and what is missing. The response carries `diagnostics` (`summary_service`, `http_status`, `fallback`, the requested parts). The server logs one sanitised line per fetch. |
+
+**Live validation of the 8 audit symbols** (AAPL, MSFT, RELIANCE.NS, TCS.NS, SHEL.L, AZN.L, SPY, QQQ), both normally
+and with yfinance's crumb step disabled (the Render condition): all 8 return data in both modes. Statement figures and
+trailing dividend yields are identical between modes. Evidence:
+`_PORTFOLIO_QUALITY_PROGRAM/evidence/remediation_8symbol_validation.json` and `remediation_mcap_crosscheck.json`.
+
+### 2b. Fund facts
+
+| Field | Source and units | Coverage |
+|---|---|---|
+| **Expense ratio (net)** | `info.netExpenseRatio`, already a percentage: SPY 0.0945, VOO 0.03, GLD 0.4 (checked against the funds' published ratios in the 2026-11-28 probe of 10 funds). Values outside 0–5% are not shown. | US and European ETFs, mutual funds |
+| **Total assets (fund)** | `info.totalAssets`, in the fund's currency | US-listed funds only; not shown for minor-unit listings (unit unverified) |
+
+Neither field carries an as-of date, and the page says so. NIFTYBEES.NS is classified by Yahoo as an equity, so it has
+no fund facts. Both fields need the summary service, so they are unavailable in fallback mode.
+
 ## 3. Units, currencies and periods
 
 **Units:**
@@ -367,6 +407,29 @@ Changed existing tests (expected values only, with reasons in the commit):
 - **Backup expectations:** now include the `research` store, and the oversized-restore case was raised above the new
   2.2 MB restore cap so it still tests the size limit.
 
+## 12a. Release procedure (frontend and backend)
+
+| Host | How it deploys | Verification |
+|---|---|---|
+| **Render** (API and `webapp/`) | Automatically on every push to `main` (`render.yaml` `autoDeploy: true`; a GitHub deployment record per commit). On the free plan this resets the local disk, so back up first. | `scripts/verify_deploy_parity.py` compares `/static/ws.js` and `/static/ws.css` with the release commit's Git blobs. |
+| **Vercel** (`public/`, `vercel.json`) | **Not connected to the repository.** No Vercel check or deployment record exists on any commit, so a push does not update it. It changes only when someone deploys. | Same script: `/`, `/static/ws.js`, `/static/ws.css` and `/static/theme-init.js`, plus `/api/v2/meta` through the `/api` rewrite. |
+
+**Reliable options for Vercel** (the owner chooses one):
+
+- **A — connect the repository once (recommended).** In the Vercel dashboard: project `stockpredictionpython` →
+  Settings → Git → Connect `Subodh-17/stock_prediction_python`, production branch `main`, root directory `.`
+  (`vercel.json` sets `outputDirectory: public`). Every push to `main` then deploys both hosts from the same commit.
+- **B — deploy manually per release**, from an LF export of the release commit (not this CRLF Windows checkout, which
+  would not match the Git bytes):
+
+  ```bash
+  git archive <sha> public vercel.json | tar -x -C <empty-dir>
+  npx vercel deploy --prod --cwd <empty-dir>
+  ```
+
+Either way, a release is **live only when `python scripts/verify_deploy_parity.py --ref <sha>` prints "both hosts serve
+this release"**. A Git push is not proof of deployment.
+
 ## 12. Known limitations
 
 - **Provider:** Yahoo fundamentals are unofficial, can be stale, incomplete or restated, and are not verified against
@@ -380,5 +443,9 @@ Changed existing tests (expected values only, with reasons in the commit):
 - **No point-in-time history:** snapshots record only what the provider returned when saved.
 - **Single user, local file:** not durable on the Render free plan (download a backup), not shared between servers.
 - **No full-text index:** search is a substring scan, which is fine at the 1 MB document cap.
-- **Not verified in production:** not verified against live Yahoo data beyond the probes listed in §2, and not
-  verified on the deployed site.
+- **Summary service on cloud hosts:** when Yahoo's company-summary service refuses the server (§2a), the profile
+  fields it alone provides are unavailable and market cap is a few days old (dated). The fallback was validated by
+  disabling the crumb step locally; production behaviour after deployment is verified separately (see the remediation
+  report).
+- **Production verification:** the Sprint 6 audit found Vercel still serving Sprint 5 (§12a). Production state is only
+  established by the parity script and a live check after each deployment.

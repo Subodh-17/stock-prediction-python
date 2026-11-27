@@ -420,6 +420,9 @@ PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT = _env_float("PORTFOLIO_RISK_FREE_RATE_ANNUA
 # at most FUNDAMENTALS_CONCURRENCY provider calls run at a time across all requests.
 FUNDAMENTALS_TTL_SECONDS = _env_float("FUNDAMENTALS_TTL_SECONDS", 12 * 3600)
 FUNDAMENTALS_FAILURE_TTL_SECONDS = _env_float("FUNDAMENTALS_FAILURE_TTL_SECONDS", 120)
+# Sprint 6 remediation: results built WITHOUT the provider summary (statements, chart and valuation services only) are
+# cached for a shorter time so the full summary is retried sooner.
+FUNDAMENTALS_DEGRADED_TTL_SECONDS = _env_float("FUNDAMENTALS_DEGRADED_TTL_SECONDS", 1800)
 FUNDAMENTALS_CONCURRENCY = max(1, min(6, int(_env_float("FUNDAMENTALS_CONCURRENCY", 3))))
 # Research notes / theses / snapshots: one JSON document (json_store), in WORKSTATION_DATA_DIR like the other stores.
 RESEARCH_PATH = _data_file("RESEARCH_PATH", ".research.json")

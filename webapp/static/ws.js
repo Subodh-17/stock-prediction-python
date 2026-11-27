@@ -2334,12 +2334,14 @@ const userTag = () => h('span', { class: 'tag rw-user', title: 'Entered by you; 
 const provTag = () => h('span', { class: 'tag rw-prov', title: 'Read-only data from the market-data provider', text: 'Provider data' });
 const bigMoney = (v, cur) => v == null ? '—' : (cur ? cur + ' ' : '') + (Math.abs(v) >= 1e12 ? nf(v / 1e12, 2) + 'T' : big(v));
 const GROWTH = new Set(['revenue_growth_annual', 'revenue_growth_quarter_yoy', 'eps_growth_annual']);
+const RW_TILES = { equity: [['market_cap', 'Market capitalisation'], ['pe_ttm', 'P/E (trailing)'], ['operating_margin', 'Operating margin'], ['revenue_growth_annual', 'Revenue growth (fiscal year)']],
+  fund: [['expense_ratio', 'Expense ratio (net)'], ['total_assets_fund', 'Total assets (fund)'], ['dividend_yield_ttm', 'Distribution yield (trailing 12 months)'], ['dividends_ttm', 'Distributions per share (trailing 12 months)']] };
 function rwValue(m) {
   if (m.status !== 'ok') return tagOf(RW_STATUS, m.status);
   const v = m.value;
   switch (m.unit) {
     case 'money': return bigMoney(v, m.currency);
-    case 'percent': return GROWTH.has(m.id) || /^ret_/.test(m.id || '') ? pct(v, 1) : nf(v, 2) + '%';
+    case 'percent': return GROWTH.has(m.id) || /^ret_/.test(m.id || '') ? pct(v, 1) : nf(v, Math.abs(v) < 0.1 ? 4 : Math.abs(v) < 1 ? 3 : 2) + '%';   // small values (e.g. a 0.0945% expense ratio) keep their precision
     case 'ratio': return nf(v, 2) + '×';
     case 'per_share': return (m.currency ? m.currency + ' ' : '') + nf(v, Math.abs(v) < 10 ? 4 : 2);
     case 'shares': return big(v);
@@ -2410,8 +2412,13 @@ VIEWS.workspace = async root => {
       const [f, t, s] = await Promise.allSettled([fund(), tech(), api(`/research/summary?symbols=${enc(sym)}`)]);
       if (!alive()) return;
       const st = s.status === 'fulfilled' ? Object.values(s.value.symbols)[0] : null, fv = f.status === 'fulfilled' ? f.value : null, tv = t.status === 'fulfilled' ? t.value : null;
-      const tiles = h('div', { class: 'grid g4 pi-tiles' }, ['market_cap', 'pe_ttm', 'operating_margin', 'revenue_growth_annual'].map(id => { const m = rwFind(fv, id);
-        return metric(m ? m.label : id, m ? (m.status === 'ok' ? (v => typeof v === 'string' ? v : v.textContent)(rwValue(m)) : (RW_STATUS[m.status] || ['', 'Unavailable'])[1]) : '—', '', m ? (m.status === 'ok' ? [RW_BASIS[m.basis], m.period_end].filter(Boolean).join(' · ') : m.reason || '') : 'Fundamentals not loaded'); }));
+      // Headline tiles always carry a readable label, also when the metric is missing (no data, provider error, a fund).
+      const kind = fv && ['ETF', 'MUTUALFUND'].includes(fv.asset_type) ? 'fund' : 'equity';
+      const why = !fv ? (f.status === 'rejected' ? `Fundamentals could not be loaded: ${f.reason.message}` : 'Fundamentals not loaded.')
+        : fv.status === 'no_data' ? fv.message : fv.asset_type === 'INDEX' ? 'Company figures are not reported for indices.' : 'Not reported by the provider.';
+      const tiles = h('div', { class: 'grid g4 pi-tiles' }, RW_TILES[kind].map(([id, label]) => { const m = rwFind(fv, id);
+        return metric(m ? m.label : label, m ? (m.status === 'ok' ? (v => typeof v === 'string' ? v : v.textContent)(rwValue(m)) : (RW_STATUS[m.status] || ['', 'Unavailable'])[1]) : 'Unavailable', '',
+          m ? (m.status === 'ok' ? [RW_BASIS[m.basis], m.period_end].filter(Boolean).join(' · ') : m.reason || '') : why); }));
       const research = st ? h('dl', { class: 'kv' }, h('dt', { text: 'Research status' }), h('dd', { text: { active_thesis: 'Active thesis', notes_only: 'Notes, no thesis', inactive_thesis: 'Only closed or invalidated theses', none: 'No research yet' }[st.status] }),
         h('dt', { text: 'Active thesis' }), h('dd', {}, st.active ? [tagOf(STANCE, st.active.stance), ' ', tagOf(TSTATUS, st.active.status), ' ', st.active.title] : '—'),
         h('dt', { text: 'Notes / theses' }), h('dd', { text: `${st.notes} / ${st.theses}` }), h('dt', { text: 'Last research' }), h('dd', { text: st.last_activity ? tsLocal(st.last_activity) : '—' })) : (s.status === 'rejected' ? storeErr(s.reason, () => redraw('summary')) : '');
