@@ -294,14 +294,24 @@ WATCHLIST_WRITE_RPM = 120          # per client IP; edits are cheap but each one
 _MAX_JSON_BYTES = 16 * 1024
 
 
-def _json_body() -> dict:
+def _json_body(allowed: set = None) -> dict:
     if (request.content_length or 0) > _MAX_JSON_BYTES:
         raise _Bad("Request body too large.")
-    body = request.get_json(silent=True)
-    if body is None:
+    raw = request.get_data()
+    if len(raw) > _MAX_JSON_BYTES:
+        raise _Bad("Request body too large.")
+    if not raw.strip():
         body = {}
+    else:
+        body = request.get_json(silent=True)
+        if body is None:
+            raise _Bad("Request body must be valid JSON.")
     if not isinstance(body, dict):
         raise _Bad("The request body must be a JSON object.")
+    if allowed is not None:
+        extra = set(body) - allowed
+        if extra:
+            raise _Bad(f"Unknown field: {sorted(extra)[0][:24]}.")
     return body
 
 
@@ -309,7 +319,7 @@ def _revision_param(value):
     if value is None or value == "":
         return None
     if isinstance(value, str):
-        if not value.isdigit() or len(value) > 12:
+        if not value.isascii() or not value.isdigit() or len(value) > 12:
             raise _Bad("revision must be a non-negative integer.")
         return int(value)
     return value                    # watchlists validates the type of a JSON value
@@ -342,13 +352,14 @@ def watchlists_list():
 @state_changing
 @_wl_route(write=True)
 def watchlists_create():
-    return jsonify(watchlists.create(_json_body().get("name"))), 201
+    return jsonify(watchlists.create(_json_body({"name"}).get("name"))), 201
 
 
 @bp.post("/watchlists/recover")
 @state_changing
 @_wl_route(write=True)
 def watchlists_recover():
+    _json_body(set())
     return jsonify(watchlists.recover())
 
 
@@ -362,7 +373,7 @@ def watchlists_get(wid):
 @state_changing
 @_wl_route(write=True)
 def watchlists_rename(wid):
-    body = _json_body()
+    body = _json_body({"name", "revision"})
     return jsonify(watchlists.rename(wid, body.get("name"), _revision_param(body.get("revision"))))
 
 
@@ -377,6 +388,7 @@ def watchlists_delete(wid):
 @state_changing
 @_wl_route(write=True)
 def watchlists_set_default(wid):
+    _json_body(set())
     return jsonify(watchlists.set_default(wid))
 
 
@@ -384,7 +396,7 @@ def watchlists_set_default(wid):
 @state_changing
 @_wl_route(write=True)
 def watchlists_add_symbol(wid):
-    body = _json_body()
+    body = _json_body({"symbol", "revision"})
     return jsonify(watchlists.add_symbol(wid, body.get("symbol"), _revision_param(body.get("revision")))), 201
 
 

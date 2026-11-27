@@ -865,3 +865,23 @@ def test_short_scan_jobs_never_evict_a_running_forecast_job(monkeypatch):
         j["status"] = "done"
     assert running["id"] in fs.JOBS and len(fs.JOBS) == 5
     fs.JOBS.clear()
+
+
+def test_zero_only_volume_series_reports_unknown_for_all_volume_filters():
+    zero_vol = bars_from([100.0] * 21, [0.0] * 21)
+    ev = sc.evaluate(zero_vol, {"volume_min": 1})
+    assert ev["metrics"]["volume"] is None and ev["status"] == "insufficient_data"
+    partial_zero = bars_from([100.0] * 21, [500.0] * 20 + [0.0])
+    ev2 = sc.evaluate(partial_zero, {"volume_min": 1})
+    assert ev2["metrics"]["volume"] == 0.0 and ev2["status"] == "no_match"
+
+
+def test_watchlist_and_screener_api_reject_unknown_fields_bad_json_and_unicode_digits(client):
+    assert client.post("/api/v2/watchlists", json={"name": "Tech", "extra": 1}).status_code == 400
+    assert client.put(f"/api/v2/watchlists/{wl.DEFAULT_ID}", json={"name": "Tech", "revison": 0}).status_code == 400
+    assert client.post(f"/api/v2/watchlists/{wl.DEFAULT_ID}/symbols", json={"symbol": "AAPL", "extra": 1}).status_code == 400
+    assert client.post(f"/api/v2/watchlists/{wl.DEFAULT_ID}/default", json={"extra": 1}).status_code == 400
+    assert client.post("/api/v2/watchlists/recover", json={"extra": 1}).status_code == 400
+    assert client.post("/api/v2/watchlists", data="{bad", content_type="application/json").status_code == 400
+    assert client.post("/api/v2/screener/scan", data="{bad", content_type="application/json").status_code == 400
+    assert client.delete(f"/api/v2/watchlists/{wl.DEFAULT_ID}?revision=٢").status_code == 400

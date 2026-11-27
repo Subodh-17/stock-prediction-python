@@ -377,8 +377,8 @@ Sprint 3. Code: `watchlists.py`, `screener.py`, routes in `webapp/api_v2.py`. Te
 ## Watchlists (`/api/v2/watchlists*`)
 
 Stored on the server in one local JSON file (`WATCHLIST_PATH`, default `.watchlists.json`); single-user. Writes need the
-CSRF header, are rate limited separately (120 per minute per IP, `429` + `Retry-After`), and are atomic. Reads never
-create the file.
+CSRF header, are rate limited separately (120 per minute per IP, `429` + `Retry-After`), enforce body ≤ 16 KB with
+strict JSON/unknown-field validation (`400 invalid_input`), and are atomic. Reads never create the file.
 
 Watchlist object: `id` (`wl_…`), `name`, `symbols[]` (canonical: `NSE:TCS`, `BSE:TCS`, otherwise the Yahoo symbol such
 as `AAPL`, `VOD.L`, `^GSPC`), `count`, `revision`, `is_default`, `created_at`, `updated_at`.

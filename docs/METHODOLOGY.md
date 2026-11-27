@@ -796,8 +796,9 @@ Code: `watchlists.py`, `screener.py` (reusing `market_data.get_candles`, `chart_
 | `configured` | `SCREENER_CUSTOM_UNIVERSE` (operator-set; invalid entries ignored; capped at 50) |
 
 The curated lists are a fixed selection of large, liquid listings for this workstation. They are **not** index
-replicas, are not rebalanced, and membership changes (listings, renames, delistings) are not tracked. Indices report
-no traded volume, so volume-based filters are *unknown* for them.
+replicas, are not rebalanced, and membership changes (listings, renames, delistings) are not tracked. Many indices
+report zero or no traded volume (when volume is absent or zero across all bars, volume-based filters are *unknown*;
+when Yahoo supplies non-zero index volume such as for `^NSEI` or `^GSPC`, those reported figures are shown).
 
 ### Data and timing
 
