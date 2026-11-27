@@ -315,11 +315,11 @@ def durability() -> dict:
                 "persistent (WORKSTATION_STORAGE_DURABLE=true)."}
     if flag in ("false", "0", "no"):
         return {"durable": False, "kind": "local_files", "note": "The operator has marked this storage as NOT persistent. "
-                "Download a backup to keep your watchlists, presets and alerts."}
+                "Download a backup to keep your watchlists, presets, alerts and research notes."}
     if os.environ.get("RENDER"):
         return {"durable": False, "kind": "local_files",
                 "note": "This server runs on a host whose local disk is reset on every deploy, restart or idle spin-down "
-                        "unless a persistent disk is attached. Download a backup to keep your watchlists, presets and "
-                        "alerts; restore it after a reset."}
+                        "unless a persistent disk is attached. Download a backup to keep your watchlists, presets, "
+                        "alerts and research notes; restore it after a reset."}
     return {"durable": None, "kind": "local_files",
             "note": "Stored as local files on this machine's disk. They last as long as that disk and folder do."}

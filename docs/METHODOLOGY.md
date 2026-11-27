@@ -7,7 +7,7 @@ disagree, the code (and the README) win.
 Contents: Data sources · Validation · LSTM target · Confidence · Checkpointing · Ensemble · Date alignment ·
 Model failure · Backtest weighting · Backtesting · Logging · Numerical robustness · Security · Reproducibility ·
 Scilab · Design notes · Interactive chart (candles, indicators, benchmark) · Watchlists and market screener ·
-Watchlist alerts, presets, CSV export and storage · Portfolio Intelligence · Release notices (V17–V20).
+Watchlist alerts, presets, CSV export and storage · Portfolio Intelligence · Research Workspace · Release notices (V17–V20).
 
 ## Data sources -- covering "all types of stocks"
 
@@ -950,6 +950,21 @@ figure), the trade-log reconciliation rule, calendar alignment and the concentra
 priced in one currency; hypothetical risk = today's weights on aligned completed daily returns (≥ 60 observations,
 252-day annualisation, risk-free rate stated); actual performance only from a trade-log window that reproduces the
 current holdings, average costs and a non-negative cash path, so resets (which are not logged) are never crossed.
+
+## Research Workspace
+
+The fundamentals metric contract, the data-availability matrix, the technical description rules, and the storage and
+backup rules are documented in [SPRINT6_RESEARCH_INTELLIGENCE.md](SPRINT6_RESEARCH_INTELLIGENCE.md). Key choices:
+
+- **Valuation:** ratios are computed from market cap and statement figures only when the trading and reporting
+  currencies match. The provider's own ratios were found to mix currencies, so they are not used.
+- **Growth and margins:** growth compares consecutive periods of the same frequency only, and margins use one statement
+  and period.
+- **Missing rows:** a missing row is "unavailable", never zero, and a ratio on a denominator ≤ 0 is "not meaningful".
+- **Technical descriptions:** these are fixed rules on completed daily bars, shown with each rule. They are never
+  combined into a signal.
+- **Snapshots and theses:** snapshots record provider data with its retrieval time and are not point-in-time
+  reconstructions. Theses are user records and are never scored.
 
 ## Release notices (V17–V20, historical)
 

@@ -28,6 +28,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Watchlists (server-side, multiple lists, default list) and a technical screener over a bounded universe (price, change, SMA/EMA, RSI, volume / relative volume, Bollinger filters) | Implemented; offline unit, API and Playwright browser tests. Screener values come from completed daily bars (historical), never live |
 | Watchlist condition alerts (price, RSI, SMA/EMA crosses, Bollinger breakouts, volume vs average; completed daily bars, evaluated on request), saved screener presets, screener CSV export, workstation backup/restore | Implemented; offline unit, API and Playwright tests. Alerts are read-only and never place orders; there is no background scheduler |
 | Portfolio Intelligence (read-only analytics of the paper portfolio: holdings, P&L, allocation, concentration, hypothetical risk of today's weights, benchmark comparison, actual performance when the trade log reconciles) | Implemented; offline numerical, API and Playwright tests. Paper portfolio only; no currency conversion |
+| Research Workspace (provider fundamentals with period/basis/source, rule-based technical context, research notes, structured theses with revision history, snapshots, comparison of 2–4 symbols, watchlist research status) | Implemented; offline unit, API and Playwright tests. Yahoo fundamentals (unofficial); no FX conversion; research notes are local files (not durable on the Render free plan) |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -57,6 +58,7 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── watchlists.py screener.py   persistent watchlists (atomic, locked JSON file); bounded technical screener (+ CSV export)
 ├── alerts.py screener_presets.py json_store.py workstation_backup.py   alerts, presets, shared JSON store, backup
 ├── portfolio_analytics.py   read-only portfolio intelligence (metrics contract: docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md)
+├── fundamentals.py research_store.py research_workspace.py   research workspace (docs/SPRINT6_RESEARCH_INTELLIGENCE.md)
 ├── trading/
 │   ├── signal_generator.py  risk_manager.py  trade_log.py
 │   ├── trade_executor.py    the only code path that can place an order
@@ -106,6 +108,9 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `WORKSTATION_STORAGE_DURABLE` | empty (unknown) | `true` once that folder is on persistent storage; `false` forces the "not persistent" warning |
 | `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
 | `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
+| `RESEARCH_PATH` / `RESEARCH_MAX_BYTES` | `.research.json` in `WORKSTATION_DATA_DIR` / 1000000 | Research notes, theses and snapshots (one JSON document, included in the backup) and its size cap |
+| `FUNDAMENTALS_TTL_SECONDS` / `FUNDAMENTALS_FAILURE_TTL_SECONDS` / `FUNDAMENTALS_CONCURRENCY` | 43200 / 120 / 3 | Fundamentals cache, failure back-off and provider calls in flight |
+| `RESEARCH_MAX_NOTES` / `_PER_SYMBOL` / `RESEARCH_MAX_THESES` / `_PER_SYMBOL` / `RESEARCH_MAX_REVISIONS` / `RESEARCH_COMPARE_MAX_SYMBOLS` | 1000 / 200 / 200 / 20 / 50 / 4 | Research limits |
 | `PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT` | 0 | Default annual risk-free rate for Portfolio Intelligence Sharpe ratios (a request may pass `rf`) |
 | `ALERTS_MAX` / `ALERTS_MAX_PER_SYMBOL` / `ALERTS_MAX_FETCHES` / `ALERTS_HISTORY_MAX` / `ALERTS_MIN_EVAL_INTERVAL_SECONDS` | 100 / 10 / 30 / 500 / 60 | Alert limits (definitions, per symbol, new downloads per evaluation, history kept, minimum gap between full evaluations) |
 | `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
@@ -207,7 +212,7 @@ protection. It is generated in memory from the stored scan (kept 15 minutes); no
 `.bak` kept, never overwritten when unreadable, recoverable from the UI). On a host whose disk is reset on deploy,
 restart or idle spin-down — such as the current Render **free** web service, which cannot attach a persistent disk — they
 are lost with the disk. The app says so (Settings → *Workstation data & backup*, and a warning on Watchlists and Alerts)
-and offers **Download backup / Restore backup** of exactly these three stores. To make them durable without code
+and offers **Download backup / Restore backup** of exactly these stores (since Sprint 6 also the research notes, theses and snapshots). To make them durable without code
 changes: move the Render service to a paid instance, attach a persistent disk (e.g. mounted at `/var/data`) and set
 `WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; existing files in the working directory are copied
 there on first use. `render.yaml` is unchanged in this release because a disk requires a paid plan.
@@ -224,6 +229,31 @@ holdings exactly (resets are not logged, so nothing is assumed across them). Tot
 usable quote or holdings are in more than one currency; sector data is unavailable. Formulas, sources, windows and
 limitations: [docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md](docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md). Descriptive only — not
 investment advice.
+
+## Research Workspace
+
+The **Research Workspace** (`#/workspace`, shortcut `g t`) researches one instrument at a time. Provider data and your
+own research are always labelled apart:
+
+- **Provider data:** fundamentals from Yahoo, each with value, period, basis (trailing / fiscal year / quarter / as of /
+  forward estimate), whether it is reported or computed (and the formula), and the source. Also rule-based technical
+  context on completed daily bars, using the screener's definitions and showing each rule.
+- **Your research:** notes (search, edit history, Markdown export); structured theses (stance, status, evidence with or
+  without a source, risks, catalysts, assumptions, invalidation criteria, time horizon, optional confidence label) with
+  field-level revision history; snapshots of provider data saved with their retrieval time.
+
+There are also a research **history**, a comparison of 2–4 symbols that flags currency, period and basis mismatches,
+and a Research column in Watchlists.
+
+What it will not do:
+
+- **Ratios across currencies:** ratios mixing a market price in one currency with statements in another are withheld
+  rather than converted.
+- **Scores and verdicts:** nothing is ranked or scored, and no thesis is judged right or wrong.
+- **Durable storage on the free plan:** research notes are local files and are not durable on the Render free plan, so
+  download a backup in Settings.
+
+Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md).
 
 ## API overview
 
@@ -389,6 +419,10 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   again. A cancelled scan stops starting new symbols but downloads already in progress finish. Watchlists are
   single-user and stored on the server's local disk (lost on hosts with an ephemeral filesystem, not shared between
   servers). Symbol existence at the provider is not checked when adding; an unknown ticker shows "no data".
+- **Research Workspace:** fundamentals come from Yahoo through yfinance (unofficial; can be stale, incomplete or
+  restated; not checked against filings). There is no FX conversion: ratios are withheld when the trading and reporting
+  currencies differ. Snapshots are not point-in-time reconstructions. Notes and theses are single-user local files
+  (not durable on the Render free plan). See [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md#12-known-limitations).
 - **Portfolio Intelligence:** paper portfolio only; no currency conversion (mixed-currency portfolios get per-holding
   figures only); no sector data; actual performance only when the trade log reconciles with the current state; the risk
   figures are estimates from one year of history under today's weights; up to 30 holdings analysed.
