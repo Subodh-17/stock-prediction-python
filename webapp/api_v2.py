@@ -1046,6 +1046,24 @@ def portfolio():
                                      "message": "Real broker balances are not displayed here. Live orders use the separate, gated classic flow."}})
 
 
+# ---------------------------------------------------------------- portfolio intelligence (Sprint 5; read-only)
+@bp.get("/portfolio/analytics")
+def portfolio_analytics_route():
+    """Read-only analytics of the paper portfolio. Never creates or changes the portfolio, never places orders.
+    Rate limited because a cold request can download up to 31 daily histories (holdings + benchmark)."""
+    import portfolio_analytics
+    if len(request.query_string or b"") > 200:
+        raise _Bad("Query string too long.")
+    try:
+        params = portfolio_analytics.parse_params(request.args)
+    except portfolio_analytics.AnalyticsError as e:
+        return _err("invalid_input", str(e), 400)
+    limited = check_rate("portfolio_analytics")
+    if limited:
+        return limited
+    return jsonify(portfolio_analytics.get_analytics(params))
+
+
 @bp.post("/paper/reset")
 @state_changing
 @rate_limited

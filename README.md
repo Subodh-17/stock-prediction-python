@@ -27,6 +27,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Interactive research chart: candles / OHLC / line, 1m–1W timeframes, zoom, pan, crosshair, SMA, EMA, Bollinger, RSI, volume MA, benchmark comparison | Implemented; offline unit, API and Playwright browser tests. Chart data comes from Yahoo via yfinance only (delayed/historical, never live) |
 | Watchlists (server-side, multiple lists, default list) and a technical screener over a bounded universe (price, change, SMA/EMA, RSI, volume / relative volume, Bollinger filters) | Implemented; offline unit, API and Playwright browser tests. Screener values come from completed daily bars (historical), never live |
 | Watchlist condition alerts (price, RSI, SMA/EMA crosses, Bollinger breakouts, volume vs average; completed daily bars, evaluated on request), saved screener presets, screener CSV export, workstation backup/restore | Implemented; offline unit, API and Playwright tests. Alerts are read-only and never place orders; there is no background scheduler |
+| Portfolio Intelligence (read-only analytics of the paper portfolio: holdings, P&L, allocation, concentration, hypothetical risk of today's weights, benchmark comparison, actual performance when the trade log reconciles) | Implemented; offline numerical, API and Playwright tests. Paper portfolio only; no currency conversion |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -55,6 +56,7 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── market_data.py chart_data.py indicators.py   quotes/history with freshness; chart candles, indicators, benchmark
 ├── watchlists.py screener.py   persistent watchlists (atomic, locked JSON file); bounded technical screener (+ CSV export)
 ├── alerts.py screener_presets.py json_store.py workstation_backup.py   alerts, presets, shared JSON store, backup
+├── portfolio_analytics.py   read-only portfolio intelligence (metrics contract: docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md)
 ├── trading/
 │   ├── signal_generator.py  risk_manager.py  trade_log.py
 │   ├── trade_executor.py    the only code path that can place an order
@@ -104,6 +106,7 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `WORKSTATION_STORAGE_DURABLE` | empty (unknown) | `true` once that folder is on persistent storage; `false` forces the "not persistent" warning |
 | `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
 | `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
+| `PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT` | 0 | Default annual risk-free rate for Portfolio Intelligence Sharpe ratios (a request may pass `rf`) |
 | `ALERTS_MAX` / `ALERTS_MAX_PER_SYMBOL` / `ALERTS_MAX_FETCHES` / `ALERTS_HISTORY_MAX` / `ALERTS_MIN_EVAL_INTERVAL_SECONDS` | 100 / 10 / 30 / 500 / 60 | Alert limits (definitions, per symbol, new downloads per evaluation, history kept, minimum gap between full evaluations) |
 | `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
 | `SCREENER_CUSTOM_UNIVERSE` | empty | Optional operator-defined universe (comma-separated symbols, capped at `SCREENER_MAX_SYMBOLS`) |
@@ -209,6 +212,19 @@ changes: move the Render service to a paid instance, attach a persistent disk (e
 `WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; existing files in the working directory are copied
 there on first use. `render.yaml` is unchanged in this release because a disk requires a paid plan.
 
+## Portfolio Intelligence
+
+**Portfolio Intelligence** (`#/intelligence`, shortcut `g i`) analyses the paper portfolio without changing it: holdings
+with exact cost basis and quote-based value, unrealised P&L and day change; allocation, top-3/top-5 weight, HHI and
+transparent concentration warnings; the **hypothetical** risk of today's portfolio (today's weights on one year of
+completed daily returns: volatility, downside deviation, Sharpe at a risk-free rate you choose, drawdown, correlations,
+risk contribution per holding); comparison with a benchmark (NIFTY 50, S&P 500 and the other presets: cumulative
+returns, beta, correlation, tracking error); and **actual** performance only when the paper trade log reproduces today's
+holdings exactly (resets are not logged, so nothing is assumed across them). Totals are not shown when a holding has no
+usable quote or holdings are in more than one currency; sector data is unavailable. Formulas, sources, windows and
+limitations: [docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md](docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md). Descriptive only — not
+investment advice.
+
 ## API overview
 
 Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
@@ -217,7 +233,7 @@ Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
 - Workstation API (`/api/v2`): `meta`, `health`, `quote(s)`, `history`, `chart`, `chart/compare`,
   `chart/capabilities` (read-only), `watchlists` (CRUD), `screener/capabilities`, `screener/scan` (background job),
   `screener/result`, `screener/result.csv`, `screener/presets` (CRUD), `alerts` (CRUD, `evaluate` job, history),
-  `workstation/storage`, `workstation/backup`, `workstation/restore`, `news`, background `forecast` jobs
+  `workstation/storage`, `workstation/backup`, `workstation/restore`, `portfolio/analytics` (read-only), `news`, background `forecast` jobs
   (`/jobs/<id>`), calibrated `forecast/calibrated` and `backtest/calibrated`, `ai/*`, `portfolio`,
   `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`.
 - State-changing requests from a browser need the CSRF token (`X-CSRF-Token`); see `tests/test_csrf_contract.py`.
@@ -325,6 +341,7 @@ python -m pytest tests/test_paper_concurrency.py   # paper portfolio + audit log
 python -m pytest tests/test_chart_analytics.py tests/test_chart_e2e.py   # chart data, indicators, API, browser
 python -m pytest tests/test_screener_watchlists.py tests/test_screener_e2e.py   # watchlists, screener, API, browser
 python -m pytest tests/test_alerts_presets_export.py tests/test_alerts_presets_e2e.py   # alerts, presets, CSV, backup
+python -m pytest tests/test_portfolio_analytics.py tests/test_portfolio_intelligence_e2e.py   # portfolio intelligence
 python webapp/test_app.py                          # classic web routes and live-trade gates (52 checks)
 python tests/test_trading.py                       # script-style trading checks
 python tests/test_brokers.py                       # Upstox/Groww request building, mocked
@@ -372,6 +389,9 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   again. A cancelled scan stops starting new symbols but downloads already in progress finish. Watchlists are
   single-user and stored on the server's local disk (lost on hosts with an ephemeral filesystem, not shared between
   servers). Symbol existence at the provider is not checked when adding; an unknown ticker shows "no data".
+- **Portfolio Intelligence:** paper portfolio only; no currency conversion (mixed-currency portfolios get per-holding
+  figures only); no sector data; actual performance only when the trade log reconciles with the current state; the risk
+  figures are estimates from one year of history under today's weights; up to 30 holdings analysed.
 - **Alerts and persistence:** alerts are evaluated only on request (page open or *Evaluate now*, or an external
   caller); nothing notifies you while the app is closed, and there is no e-mail/push delivery. Daily bars only. A run
   checks at most 10 missed bars per alert and at most 30 new downloads (the rest are reported and picked up next run).

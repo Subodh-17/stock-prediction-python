@@ -7,7 +7,7 @@ disagree, the code (and the README) win.
 Contents: Data sources · Validation · LSTM target · Confidence · Checkpointing · Ensemble · Date alignment ·
 Model failure · Backtest weighting · Backtesting · Logging · Numerical robustness · Security · Reproducibility ·
 Scilab · Design notes · Interactive chart (candles, indicators, benchmark) · Watchlists and market screener ·
-Watchlist alerts, presets, CSV export and storage · Release notices (V17–V20).
+Watchlist alerts, presets, CSV export and storage · Portfolio Intelligence · Release notices (V17–V20).
 
 ## Data sources -- covering "all types of stocks"
 
@@ -941,6 +941,15 @@ values and an apostrophe in front of text that a spreadsheet could execute as a 
 The server reports durability honestly: `durable: false` on Render unless `WORKSTATION_STORAGE_DURABLE=true`, `null`
 (unknown) on other hosts. Migration to a new `WORKSTATION_DATA_DIR` copies each valid file from the old working-directory
 location on first use and leaves the original in place (reversible); an unreadable old file is not copied and not touched.
+
+## Portfolio Intelligence
+
+The metric contract (formula, source, window, missing-data rule and exact/market/estimate/unavailable status for every
+figure), the trade-log reconciliation rule, calendar alignment and the concentration thresholds are documented in
+[SPRINT5_PORTFOLIO_INTELLIGENCE.md](SPRINT5_PORTFOLIO_INTELLIGENCE.md). Key choices: totals only when every holding is
+priced in one currency; hypothetical risk = today's weights on aligned completed daily returns (≥ 60 observations,
+252-day annualisation, risk-free rate stated); actual performance only from a trade-log window that reproduces the
+current holdings, average costs and a non-negative cash path, so resets (which are not logged) are never crossed.
 
 ## Release notices (V17–V20, historical)
 

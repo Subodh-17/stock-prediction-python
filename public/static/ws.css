@@ -1052,3 +1052,28 @@ kbd {
 span.row[hidden], .al-acts[hidden] { display: none; }
 @media (max-width: 860px) { .scr-presets .sel, .scr-presets .inp { width: 100%; min-width: 0; } .scr-presets .fld { flex: 1 1 100%; } }
 .c12.minw0 > .pan + .pan, .c12.minw0 > .note + .pan { margin-top: 14px; }
+
+/* ─── Sprint 5: portfolio intelligence ─────────────────────────────────── */
+.pi-bar { align-items: flex-end; margin-bottom: 10px; }
+.pi-status { font-size: 12px; align-self: center; }
+.pi-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.pi-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--mut); font: inherit; font-size: 13px; padding: 8px 12px; cursor: pointer; }
+.pi-tab:hover { color: var(--tx); }
+.pi-tab.act { color: var(--tx); border-bottom-color: var(--acc); font-weight: 600; }
+.pi-tab:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.pi-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pi-panel[hidden] { display: none; }
+.pi-panel:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.pi-tiles .metric .v { font-size: 18px; }
+.pi-bars { display: grid; gap: 6px; }
+.pi-barrow { display: grid; grid-template-columns: minmax(70px, 140px) minmax(0, 1fr) 64px; gap: 8px; align-items: center; font-size: 12px; }
+.pi-barlbl { overflow-wrap: anywhere; }
+.pi-bar-wide { height: 9px; }
+.pi-bar-wide i { display: block; height: 100%; background: var(--acc); }
+.pi-warn { margin: 4px 0 0; padding-left: 18px; }
+.pi-corr td, .pi-corr th { white-space: nowrap; font-size: 12px; }
+.pi-defs { display: grid; grid-template-columns: minmax(140px, 220px) minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; }
+.pi-defs dt { font-weight: 600; }
+.pi-defs dd { margin: 0; color: var(--mut); }
+.pi-foot { font-size: 12px; }
+@media (max-width: 860px) { .pi-defs { grid-template-columns: minmax(0, 1fr); } .pi-barrow { grid-template-columns: minmax(60px, 90px) minmax(0, 1fr) 56px; } }

@@ -208,6 +208,7 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | POST | `/ai/test` | `{provider}` -- real connection test; lists models the key can use |
 | POST | `/ai/research` | `{key, force}` -- validated, fact-grounded commentary |
 | GET | `/portfolio`, `/risk`, `/risk/size` | Paper portfolio, exposure, position-size calculator |
+| GET | `/portfolio/analytics?benchmark=&rf=` | Read-only Portfolio Intelligence (holdings, totals, allocation, hypothetical risk, benchmark, reconciled performance); see [docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md](SPRINT5_PORTFOLIO_INTELLIGENCE.md#3-api) |
 | POST | `/paper/order`, `/paper/reset` | Simulated order (needs `confirm:true` + usable quote); reset balance |
 | GET | `/health`, `/settings` | Measured provider/cache/job health; non-secret settings |
 

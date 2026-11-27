@@ -408,3 +408,7 @@ ALERTS_MAX_PER_SYMBOL = int(_env_float("ALERTS_MAX_PER_SYMBOL", 10))
 ALERTS_MAX_FETCHES = int(_env_float("ALERTS_MAX_FETCHES", 30))         # uncached downloads per evaluation run
 ALERTS_HISTORY_MAX = int(_env_float("ALERTS_HISTORY_MAX", 500))        # trigger records kept (oldest pruned first)
 ALERTS_MIN_EVAL_INTERVAL_SECONDS = _env_float("ALERTS_MIN_EVAL_INTERVAL_SECONDS", 60)   # explicit runs closer together are refused
+
+# Sprint 5: portfolio analytics (read-only). Annual risk-free rate (%) used in Sharpe ratios unless a request passes rf.
+# Default 0, the same convention as BACKTEST_RISK_FREE_RATE_ANNUAL_PCT: Sharpe is then excess return over zero.
+PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT = _env_float("PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT", 0.0)
