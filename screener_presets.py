@@ -236,7 +236,7 @@ def duplicate(pid, name=None) -> dict:
             _unique_name(doc, new)
         else:
             taken = {p["name"].casefold() for p in doc["presets"]}
-            base = src["name"][: NAME_MAX - 12]
+            base = src["name"][: NAME_MAX - 12].strip() or "Preset"
             new, k = f"{base} (copy)", 2
             while new.casefold() in taken:
                 new, k = f"{base} (copy {k})", k + 1
