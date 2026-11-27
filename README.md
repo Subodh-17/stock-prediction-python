@@ -26,6 +26,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Web app: Quant Workstation (`/`, `/api/v2/*`) and the classic forms (`/predict`, `/results`, `/trade`) | Implemented; Flask test client + optional Playwright browser tests |
 | Interactive research chart: candles / OHLC / line, 1m–1W timeframes, zoom, pan, crosshair, SMA, EMA, Bollinger, RSI, volume MA, benchmark comparison | Implemented; offline unit, API and Playwright browser tests. Chart data comes from Yahoo via yfinance only (delayed/historical, never live) |
 | Watchlists (server-side, multiple lists, default list) and a technical screener over a bounded universe (price, change, SMA/EMA, RSI, volume / relative volume, Bollinger filters) | Implemented; offline unit, API and Playwright browser tests. Screener values come from completed daily bars (historical), never live |
+| Watchlist condition alerts (price, RSI, SMA/EMA crosses, Bollinger breakouts, volume vs average; completed daily bars, evaluated on request), saved screener presets, screener CSV export, workstation backup/restore | Implemented; offline unit, API and Playwright tests. Alerts are read-only and never place orders; there is no background scheduler |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -52,7 +53,8 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── models/  ai_integrations/   LR + LSTM models, LLM provider clients and panel
 ├── ensemble.py validation.py confidence.py backtest.py checkpoints.py evaluation.py
 ├── market_data.py chart_data.py indicators.py   quotes/history with freshness; chart candles, indicators, benchmark
-├── watchlists.py screener.py   persistent watchlists (atomic, locked JSON file); bounded technical screener
+├── watchlists.py screener.py   persistent watchlists (atomic, locked JSON file); bounded technical screener (+ CSV export)
+├── alerts.py screener_presets.py json_store.py workstation_backup.py   alerts, presets, shared JSON store, backup
 ├── trading/
 │   ├── signal_generator.py  risk_manager.py  trade_log.py
 │   ├── trade_executor.py    the only code path that can place an order
@@ -98,13 +100,18 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `LIVE_CONFIRMATION_TTL_SECONDS` | 300 | Lifetime of a web live-trade confirmation |
 | `LIVE_IDEMPOTENCY_KEY_TTL_SECONDS` / `LIVE_PENDING_STALE_SECONDS` | 86400 / 120 | Key expiry; when an in-flight order is presumed interrupted |
 | `PAPER_PORTFOLIO_PATH` / `TRADE_LOG_PATH` | `.paper_portfolio.json` / `outputs/trade_log.csv` | Local state |
-| `WATCHLIST_PATH` / `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` | `.watchlists.json` / 20 / 50 | Server-side watchlists |
+| `WORKSTATION_DATA_DIR` | empty (working directory) | Folder for the watchlist, preset and alert files. Point it at a persistent disk in production |
+| `WORKSTATION_STORAGE_DURABLE` | empty (unknown) | `true` once that folder is on persistent storage; `false` forces the "not persistent" warning |
+| `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
+| `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
+| `ALERTS_MAX` / `ALERTS_MAX_PER_SYMBOL` / `ALERTS_MAX_FETCHES` / `ALERTS_HISTORY_MAX` / `ALERTS_MIN_EVAL_INTERVAL_SECONDS` | 100 / 10 / 30 / 500 / 60 | Alert limits (definitions, per symbol, new downloads per evaluation, history kept, minimum gap between full evaluations) |
 | `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
 | `SCREENER_CUSTOM_UNIVERSE` | empty | Optional operator-defined universe (comma-separated symbols, capped at `SCREENER_MAX_SYMBOLS`) |
 | `WEBAPP_SECRET_KEY` | random per process | Required (32+ chars) in production; `wsgi.py` refuses to start otherwise |
 
-Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, `.watchlists.json`, broker token
-caches, `outputs/`, `checkpoints/`) are git-ignored and must never be committed.
+Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, `.watchlists.json`,
+`.screener_presets.json`, `.alerts.json`, broker token caches, `outputs/`, `checkpoints/`) are git-ignored and must never be
+committed.
 
 ## Usage
 
@@ -116,7 +123,7 @@ python webapp/app.py                                          # http://127.0.0.1
 ```
 
 The web app serves the **Quant Workstation** at `/` (market overview, research, watchlists, market screener, forecast
-lab, evaluation, backtesting, AI research, paper portfolio, risk, health, settings) backed by `/api/v2/*`, plus the classic
+lab, evaluation, backtesting, AI research, paper portfolio, risk, health, settings, alerts) backed by `/api/v2/*`, plus the classic
 server-rendered flow (`/predict` → `/results` → CSV/PDF export, Paper Trade, gated Live Trade).
 
 ## Market analytics and charting
@@ -172,6 +179,36 @@ time, a 90 s time limit, and no further downloads after a provider rate limit. D
 daily cache, so repeated scans make no provider requests. Scans run as background jobs with progress and cancellation;
 a symbol that fails is labelled (no data, provider error, rate limited, insufficient data, skipped) and never hidden.
 
+## Alerts, screener presets, CSV export and backup
+
+**Alerts** (`#/alerts`, shortcut `g l`; also *Alert…* on any watchlist row) watch one symbol for a condition: close
+above/below a price, close crossing a price, RSI above/below a level, SMA or EMA crossover, close crossing an SMA or EMA,
+Bollinger Band breakout, volume ≥ a multiple of its average. They use **completed daily bars only** and are evaluated
+when you press *Evaluate now*, or automatically when the Alerts page opens and the last run is more than 15 minutes old
+— there is no background scheduler (an operator may call `POST /api/v2/alerts/evaluate` from an external scheduler).
+An alert triggers at most once per daily bar; above/below alerts trigger when the condition becomes true and re-arm only
+after it has been false on a later bar; *once* alerts wait to be re-armed. Statuses: active, triggered, paused, expired,
+invalid, insufficient data. Each alert shows its last value, the bar it was evaluated on (exchange-local date and time
+zone), when it was evaluated and when it last triggered; triggers are kept in a bounded history. **Alerts never place,
+change or cancel orders.** Rules: [docs/METHODOLOGY.md](docs/METHODOLOGY.md#watchlist-alerts).
+
+**Screener presets** (Screener → *Saved presets*) store the universe, custom symbols, filters and sort — never results.
+Save as new, load, update, rename, duplicate, delete (with confirmation). A preset that no longer validates (for
+example its watchlist was deleted) is marked ⚠ with the reason and is not applied.
+
+**CSV export** (Screener → *Export CSV*) downloads the current results with a fixed column order (see
+[docs/API.md](docs/API.md#screener-csv-export)), UTF-8 with BOM, empty cells for missing values and spreadsheet-formula
+protection. It is generated in memory from the stored scan (kept 15 minutes); no file is written on the server.
+
+**Storage and backup.** Watchlists, presets and alerts are local JSON files in `WORKSTATION_DATA_DIR` (atomic, locked,
+`.bak` kept, never overwritten when unreadable, recoverable from the UI). On a host whose disk is reset on deploy,
+restart or idle spin-down — such as the current Render **free** web service, which cannot attach a persistent disk — they
+are lost with the disk. The app says so (Settings → *Workstation data & backup*, and a warning on Watchlists and Alerts)
+and offers **Download backup / Restore backup** of exactly these three stores. To make them durable without code
+changes: move the Render service to a paid instance, attach a persistent disk (e.g. mounted at `/var/data`) and set
+`WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; existing files in the working directory are copied
+there on first use. `render.yaml` is unchanged in this release because a disk requires a paid plan.
+
 ## API overview
 
 Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
@@ -179,7 +216,8 @@ Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
 - Legacy JSON API: `GET /api/health`, `POST /api/predict`, `POST /api/signal`, `POST /api/backtest`.
 - Workstation API (`/api/v2`): `meta`, `health`, `quote(s)`, `history`, `chart`, `chart/compare`,
   `chart/capabilities` (read-only), `watchlists` (CRUD), `screener/capabilities`, `screener/scan` (background job),
-  `screener/result`, `news`, background `forecast` jobs
+  `screener/result`, `screener/result.csv`, `screener/presets` (CRUD), `alerts` (CRUD, `evaluate` job, history),
+  `workstation/storage`, `workstation/backup`, `workstation/restore`, `news`, background `forecast` jobs
   (`/jobs/<id>`), calibrated `forecast/calibrated` and `backtest/calibrated`, `ai/*`, `portfolio`,
   `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`.
 - State-changing requests from a browser need the CSRF token (`X-CSRF-Token`); see `tests/test_csrf_contract.py`.
@@ -277,8 +315,8 @@ under one process-wide lock. An unreadable portfolio file is refused, never over
 
 No API keys, broker credentials or internet access are needed. Tests use synthetic data and mocks, keep
 every state file in temporary directories, and the safety tests fail on any outbound network attempt
-(`tests/offline_market.py`). `tests/conftest.py` additionally points the live-order ledger and the watchlist
-file at temp paths for every pytest test.
+(`tests/offline_market.py`). `tests/conftest.py` additionally points the live-order ledger and the watchlist,
+preset and alert files at temp paths for every pytest test.
 
 ```bash
 python -m pytest tests -q                          # full pytest suite (~25 min; includes TensorFlow training)
@@ -286,6 +324,7 @@ python -m pytest tests/test_live_order_safety.py   # live-order idempotency / co
 python -m pytest tests/test_paper_concurrency.py   # paper portfolio + audit log concurrency
 python -m pytest tests/test_chart_analytics.py tests/test_chart_e2e.py   # chart data, indicators, API, browser
 python -m pytest tests/test_screener_watchlists.py tests/test_screener_e2e.py   # watchlists, screener, API, browser
+python -m pytest tests/test_alerts_presets_export.py tests/test_alerts_presets_e2e.py   # alerts, presets, CSV, backup
 python webapp/test_app.py                          # classic web routes and live-trade gates (52 checks)
 python tests/test_trading.py                       # script-style trading checks
 python tests/test_brokers.py                       # Upstox/Groww request building, mocked
@@ -333,6 +372,11 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   again. A cancelled scan stops starting new symbols but downloads already in progress finish. Watchlists are
   single-user and stored on the server's local disk (lost on hosts with an ephemeral filesystem, not shared between
   servers). Symbol existence at the provider is not checked when adding; an unknown ticker shows "no data".
+- **Alerts and persistence:** alerts are evaluated only on request (page open or *Evaluate now*, or an external
+  caller); nothing notifies you while the app is closed, and there is no e-mail/push delivery. Daily bars only. A run
+  checks at most 10 missed bars per alert and at most 30 new downloads (the rest are reported and picked up next run).
+  On the Render free plan the workstation files are lost on every deploy, restart or idle spin-down until a persistent
+  disk (paid) or a backup restore is used. Storage is single-user and single-host.
 - Market-data and AI providers have not been verified against live endpoints by this repository's tests
   (`scripts/verify_providers.py` checks them with your own credentials).
 - The web app's operator secret is a single shared secret, not a user-account system. Do not expose the app

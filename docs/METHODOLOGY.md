@@ -7,7 +7,7 @@ disagree, the code (and the README) win.
 Contents: Data sources · Validation · LSTM target · Confidence · Checkpointing · Ensemble · Date alignment ·
 Model failure · Backtest weighting · Backtesting · Logging · Numerical robustness · Security · Reproducibility ·
 Scilab · Design notes · Interactive chart (candles, indicators, benchmark) · Watchlists and market screener ·
-Release notices (V17–V20).
+Watchlist alerts, presets, CSV export and storage · Release notices (V17–V20).
 
 ## Data sources -- covering "all types of stocks"
 
@@ -861,6 +861,86 @@ a temp file, fsync'd and atomically replaced; the previous document is kept as `
 optimistic concurrency between tabs. A document that fails validation is never overwritten: reads and writes return
 `state_unreadable` until *recover*, which renames the bad file to `<file>.corrupt-<UTC timestamp>` (never deleted),
 restores the backup if it is valid, or starts a fresh default list. Only symbols and names are stored; no market data.
+
+## Watchlist alerts
+
+Code: `alerts.py` (conditions, trigger policy, store, evaluation job). Data path: `screener.load_completed_bars` — the
+screener's daily cache, download budget, process-wide download limit, rate-limit stop and still-forming-bar exclusion.
+
+### Completed-bar policy and evaluation
+
+* Only **completed daily bars** are used. A bar whose exchange session is still trading is removed before anything is
+  computed; `last_data_bar` is the exchange-local date of the last completed bar checked, shown with the exchange time zone.
+* Evaluation runs only on request: *Evaluate now*, the Alerts page opening when the last run is over 15 minutes old, or an
+  external call to `POST /api/v2/alerts/evaluate`. There is no in-process scheduler or loop (a web process on a free
+  host sleeps when idle, so a scheduler there would be unreliable anyway). Runs are jobs on the screener's single worker
+  (never two runs or a run and a scan at once), deduplicated, rate limited, and a full run is refused within 60 s of the
+  previous one (daily bars cannot have changed).
+* Per run: one download per **symbol** (shared by all its alerts), at most `ALERTS_MAX_FETCHES` (30) new downloads, at
+  most 3 in flight, none after a provider rate limit, none after the 90 s deadline. Symbols beyond a limit are reported
+  (`last_reason`) and keep their previous result; the next run continues from the cache.
+* For each alert, every completed bar newer than its `last_data_bar` is checked in order (at most `CATCH_UP_BARS` = 10),
+  so a cross that happened between two runs is still seen. A new alert checks only the newest completed bar (no replay of
+  older history). If there is no new bar, nothing changes.
+* Results are written only for alerts whose revision did not change during the run; an alert edited or deleted meanwhile
+  keeps its new definition and the stale result is discarded (`changed_meanwhile`).
+
+### Conditions (bar *i*, all inputs from bars ≤ *i*)
+
+| Condition | Kind | True on bar *i* when |
+|---|---|---|
+| Close above / below T | level | Cᵢ > T / Cᵢ < T |
+| Close crosses above / below T | event | Cᵢ₋₁ ≤ T < Cᵢ / Cᵢ₋₁ ≥ T > Cᵢ |
+| RSI(n) above / below L | level | Wilder RSI(n)ᵢ > L / < L (`indicators.rsi`) |
+| SMA / EMA crossover (fast f < slow s) | event | up: fᵢ₋₁ ≤ sᵢ₋₁ and fᵢ > sᵢ; down mirrored (`sma_strict`, `ema_seeded`) |
+| Close crosses SMA / EMA(n) | event | up: Cᵢ₋₁ ≤ MAᵢ₋₁ and Cᵢ > MAᵢ; down mirrored |
+| Bollinger breakout (n, k) | event | upper: Cᵢ₋₁ ≤ Uᵢ₋₁ and Cᵢ > Uᵢ; lower: Cᵢ₋₁ ≥ Lᵢ₋₁ and Cᵢ < Lᵢ (population σ) |
+| Volume vs average (n, m) | level | Vᵢ ≥ m × mean(Vᵢ₋ₙ … Vᵢ₋₁) — the bar itself is excluded from its average |
+
+A condition whose inputs are not available (short history, missing or all-zero volume) is *not computable*: it never
+triggers and the alert shows `insufficient_data` with the reason. Thresholds compare unrounded values.
+
+### Trigger, deduplication and cooldown policy
+
+1. **At most one trigger per alert per completed bar** (`last_triggered_bar`): re-running on the same data never
+   re-triggers. This is the cooldown — one daily bar.
+2. **Level conditions are edge-triggered:** after a trigger they are disarmed and re-arm only when the condition is false
+   on a later completed bar. A price that stays above its threshold for a week triggers once, not five times.
+3. **Event conditions** (crosses, breakouts) trigger on the bar where the event happens; each new event is a new trigger.
+4. **frequency `once`** (default): the first trigger sets status `triggered` and the alert is not evaluated again until
+   re-armed (button or `POST /alerts/<id>/rearm`). **frequency `repeat`**: rules 1–3 only.
+5. A new or edited condition starts fresh (armed, no last bar); pausing, notes and expiry do not reset state.
+
+Status precedence: paused > expired (past `expires_at`, compared with today's UTC date) > invalid (stored definition no
+longer validates, or the provider rejects the symbol) > triggered (once-alert fired, or repeat-alert triggered on its
+latest checked bar) > insufficient data > active. Timestamps (`created_at`, `last_evaluated_at`, `triggered_at`) are UTC
+with offset; bar dates are exchange-local.
+
+Validation (`tests/test_alerts_presets_export.py`): each condition on constructed series and against `indicators.py`;
+same-bar deduplication; edge re-arming; event repetition; once-mode; bounded catch-up; first-run newest-bar rule;
+insufficient data; still-forming bar excluded (New York session); cache reuse with chart and screener; budget, rate
+limit and provider errors isolated; edited-during-run discard; concurrent creation; corruption never overwritten.
+
+## Screener presets and CSV export
+
+Presets store the universe, custom symbols, filters and sort — never results or an evaluation date. They are validated
+with the scan rules when saved and re-validated on every read; one that no longer validates is flagged, never applied
+silently. CSV export is generated in memory from a stored scan result with a fixed column order, empty cells for missing
+values and an apostrophe in front of text that a spreadsheet could execute as a formula (`= + - @ | %`, tab, CR).
+
+## Workstation storage (Sprint 4 assessment)
+
+| Option | Fit for this single-user workstation | Cost / complexity | Decision |
+|---|---|---|---|
+| Local JSON files (existing) | Correct and safe on one host (atomic, locked, recoverable) | none | **Kept**, shared by all three stores (`json_store.py`) |
+| Render persistent disk | Makes the local files durable with no code change (`WORKSTATION_DATA_DIR`) | requires a **paid** instance plus disk; one instance only; no zero-downtime deploys | Documented, configurable; **not enabled** (would change cost) |
+| SQLite | Same durability as the disk it sits on; adds nothing on an ephemeral disk | low code, but a migration | Not adopted: no benefit over the JSON store here |
+| PostgreSQL (managed) | Durable across hosts | external service, credentials, driver, schema; free tiers expire or sleep | Not adopted for a single user; revisit if multi-user is needed |
+| Backup / restore of the three documents | Lets the user carry state across resets at zero cost | small | **Implemented** |
+
+The server reports durability honestly: `durable: false` on Render unless `WORKSTATION_STORAGE_DURABLE=true`, `null`
+(unknown) on other hosts. Migration to a new `WORKSTATION_DATA_DIR` copies each valid file from the old working-directory
+location on first use and leaves the original in place (reversible); an unreadable old file is not copied and not touched.
 
 ## Release notices (V17–V20, historical)
 

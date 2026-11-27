@@ -76,3 +76,10 @@ outputs/*
 .watchlists.json.lock
 .watchlists.json.corrupt-*
 .watchlists.json.bak
+
+# Sprint 4: screener presets and alerts (instance state, like watchlists)
+.screener_presets.json
+.screener_presets.json.*
+.alerts.json
+.alerts.json.*
+.watchlists.json.*

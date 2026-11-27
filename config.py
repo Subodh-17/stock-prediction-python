@@ -365,7 +365,29 @@ WARMUP_ON_START = os.getenv("WARMUP_ON_START", "true").lower() != "false"
 # Sprint 3: watchlists and screener.
 # Watchlists are stored server-side in one local JSON file (single-user workstation; see watchlists.py). Like the paper
 # portfolio, it is instance state: gitignored, and lost on hosts with an ephemeral filesystem.
-WATCHLIST_PATH = os.getenv("WATCHLIST_PATH", ".watchlists.json")
+# Sprint 4: every workstation store (watchlists, screener presets, alerts) lives in WORKSTATION_DATA_DIR (default: the
+# working directory, as in Sprint 3). Point it at a persistent disk in production (e.g. a Render disk mounted at
+# /var/data) and set WORKSTATION_STORAGE_DURABLE=true. A per-file *_PATH variable overrides the directory for that file.
+# When WORKSTATION_DATA_DIR is set and a file does not exist there yet, a valid copy at the old working-directory
+# location is copied in on first use (the original is left untouched).
+WORKSTATION_DATA_DIR = os.getenv("WORKSTATION_DATA_DIR", "")
+WORKSTATION_STORAGE_DURABLE = os.getenv("WORKSTATION_STORAGE_DURABLE", "")
+
+
+def _data_file(env_name, filename):
+    return os.getenv(env_name) or os.path.join(WORKSTATION_DATA_DIR or ".", filename)
+
+
+def _legacy_file(env_name, filename):
+    return filename if WORKSTATION_DATA_DIR and not os.getenv(env_name) else ""
+
+
+WATCHLIST_PATH = _data_file("WATCHLIST_PATH", ".watchlists.json")
+WATCHLIST_LEGACY_PATH = _legacy_file("WATCHLIST_PATH", ".watchlists.json")
+SCREENER_PRESETS_PATH = _data_file("SCREENER_PRESETS_PATH", ".screener_presets.json")
+SCREENER_PRESETS_LEGACY_PATH = _legacy_file("SCREENER_PRESETS_PATH", ".screener_presets.json")
+ALERTS_PATH = _data_file("ALERTS_PATH", ".alerts.json")
+ALERTS_LEGACY_PATH = _legacy_file("ALERTS_PATH", ".alerts.json")
 WATCHLIST_MAX_LISTS = int(_env_float("WATCHLIST_MAX_LISTS", 20))
 WATCHLIST_MAX_SYMBOLS = int(_env_float("WATCHLIST_MAX_SYMBOLS", 50))
 # The screener never asks the provider for more than this: at most SCREENER_MAX_SYMBOLS per scan, at most
@@ -378,3 +400,11 @@ SCREENER_CONCURRENCY = max(1, min(8, int(_env_float("SCREENER_CONCURRENCY", 3)))
 SCREENER_SCAN_DEADLINE_SECONDS = _env_float("SCREENER_SCAN_DEADLINE_SECONDS", 90)
 # Optional server-configured universe: comma-separated symbols (validated, capped at SCREENER_MAX_SYMBOLS).
 SCREENER_CUSTOM_UNIVERSE = os.getenv("SCREENER_CUSTOM_UNIVERSE", "")
+
+# Sprint 4: screener presets and watchlist alerts (read-only: alerts never place or modify orders).
+SCREENER_MAX_PRESETS = int(_env_float("SCREENER_MAX_PRESETS", 50))
+ALERTS_MAX = int(_env_float("ALERTS_MAX", 100))                       # alert definitions in total
+ALERTS_MAX_PER_SYMBOL = int(_env_float("ALERTS_MAX_PER_SYMBOL", 10))
+ALERTS_MAX_FETCHES = int(_env_float("ALERTS_MAX_FETCHES", 30))         # uncached downloads per evaluation run
+ALERTS_HISTORY_MAX = int(_env_float("ALERTS_HISTORY_MAX", 500))        # trigger records kept (oldest pruned first)
+ALERTS_MIN_EVAL_INTERVAL_SECONDS = _env_float("ALERTS_MIN_EVAL_INTERVAL_SECONDS", 60)   # explicit runs closer together are refused

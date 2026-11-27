@@ -523,6 +523,86 @@ def prepare_bars(bars: List[dict], inst, as_of: Optional[str], now: datetime) ->
     return bars, partial
 
 
+
+# --------------------------------------------------------------------------------------------------------- shared fetch
+class FetchBudget:
+    """Per-run download budget shared by the symbols of one scan (or one alert evaluation): at most `max_fetches`
+    uncached downloads, no further downloads after a provider rate limit. Thread-safe."""
+    def __init__(self, max_fetches: int, what: str = "scan", again: str = "Scan again"):
+        self.max_fetches, self.what, self.again = max_fetches, what, again
+        self.fetches = self.cache_hits = 0
+        self.rate_limited = False
+        self._lock = threading.Lock()
+
+    def reserve(self) -> Optional[str]:
+        """None if a download may start (and counts it), else the reason it may not."""
+        with self._lock:
+            if self.rate_limited:
+                return f"Not requested: the provider rate-limited an earlier symbol in this {self.what}."
+            if self.fetches >= self.max_fetches:
+                return (f"Not requested: this {self.what} reached its limit of {self.max_fetches} downloads. "
+                        f"{self.again} to continue (already-downloaded symbols are reused).")
+            self.fetches += 1
+            return None
+
+    def hit(self):
+        with self._lock:
+            self.cache_hits += 1
+
+    def limited(self):
+        with self._lock:
+            self.rate_limited = True
+
+
+def load_completed_bars(svc, sym: str, budget: FetchBudget, *, as_of: Optional[str], now: datetime,
+                        deadline: Optional[float] = None) -> dict:
+    """Completed daily bars for `sym` through the shared chart cache, within `budget`. Never raises for provider
+    problems. Returns {"status": "ok", "bars", "extra"} or {"status": skipped | invalid_symbol | rate_limited | no_data |
+    provider_error | insufficient_data, "reason", "extra"}. Bars after `as_of` and a still-forming bar are removed."""
+    if deadline is not None and time.monotonic() > deadline:
+        return {"status": "skipped", "reason": f"Scan time limit ({config.SCREENER_SCAN_DEADLINE_SECONDS:g}s) reached.",
+                "extra": {}}
+    try:
+        cached = svc.candles_cached(sym, TIMEFRAME.yahoo_interval, LOOKBACK)
+    except market_data.InvalidSymbol as e:
+        return {"status": "invalid_symbol", "reason": chart_data.safe_error_message(e), "extra": {}}
+    if not cached:
+        why = budget.reserve()
+        if why:
+            return {"status": "skipped", "reason": why, "extra": {}}
+    try:
+        if cached:
+            got = chart_data._fetch(svc, sym, TIMEFRAME, LOOKBACK)
+        else:
+            with _FETCH_SEM:
+                got = chart_data._fetch(svc, sym, TIMEFRAME, LOOKBACK)
+    except market_data.RateLimited as e:
+        budget.limited()
+        return {"status": "rate_limited", "reason": chart_data.safe_error_message(e), "extra": {}}
+    except market_data.ProviderError as e:
+        kind = getattr(e, "kind", "")
+        return {"status": "no_data" if kind == "no_data" else "provider_error", "reason": chart_data.safe_error_message(e),
+                "extra": {}}
+    except market_data.InvalidSymbol as e:
+        return {"status": "invalid_symbol", "reason": chart_data.safe_error_message(e), "extra": {}}
+    except Exception as e:  # noqa: BLE001 - an adapter bug must not abort the other symbols
+        return {"status": "provider_error", "reason": f"Unexpected provider failure ({type(e).__name__}).", "extra": {}}
+    if got.get("from_cache"):
+        budget.hit()
+    inst = market_data.resolve_instrument(sym)
+    bars, quality = chart_data.normalize_candles(got["frame"], tz_name=inst.timezone, intraday=False)
+    if not bars:
+        return {"status": "no_data", "reason": "The provider returned no valid daily bars.",
+                "extra": {"from_cache": got.get("from_cache")}}
+    bars, partial = prepare_bars(bars, inst, as_of, now)
+    extra = {"partial_bar_excluded": partial, "from_cache": bool(got.get("from_cache")),
+             "cache_age_seconds": got.get("cache_age_seconds"), "bars_available": len(bars),
+             "dropped_bars": sum(quality["dropped"].values()), "retrieved_ts": got.get("retrieved_ts")}
+    if not bars:
+        return {"status": "insufficient_data", "reason": "No completed bars on or before the evaluation date.", "extra": extra}
+    return {"status": "ok", "bars": bars, "extra": extra}
+
+
 # --------------------------------------------------------------------------------------------------------- scan
 def _row(sym: str, status: str, reason: Optional[str] = None, **extra) -> dict:
     try:
@@ -542,15 +622,16 @@ def run_scan(req: dict, *, svc=None, job: Optional[dict] = None, now: Optional[d
     t0 = time.monotonic()
     deadline = t0 + config.SCREENER_SCAN_DEADLINE_SECONDS
     syms = req["symbols"]
-    state = {"fetches": 0, "cache_hits": 0, "done": 0, "rate_limited": False, "cancelled": False}
+    state = {"done": 0, "cancelled": False}
+    budget = FetchBudget(config.SCREENER_MAX_FETCHES, "scan", "Scan again")
     lock = threading.Lock()
     rows: List[Optional[dict]] = [None] * len(syms)
 
     def progress():
         if job is not None:
             with forecast_service._lock:
-                job["progress"] = {"total": len(syms), "done": state["done"], "provider_requests": state["fetches"],
-                                   "cache_hits": state["cache_hits"]}
+                job["progress"] = {"total": len(syms), "done": state["done"], "provider_requests": budget.fetches,
+                                   "cache_hits": budget.cache_hits}
 
     def cancelled() -> bool:
         if job is None:
@@ -563,51 +644,10 @@ def run_scan(req: dict, *, svc=None, job: Optional[dict] = None, now: Optional[d
             with lock:
                 state["cancelled"] = True
             return _row(sym, "skipped", "Scan cancelled before this symbol was evaluated.")
-        if time.monotonic() > deadline:
-            return _row(sym, "skipped", f"Scan time limit ({config.SCREENER_SCAN_DEADLINE_SECONDS:g}s) reached.")
-        try:
-            cached = svc.candles_cached(sym, TIMEFRAME.yahoo_interval, LOOKBACK)
-        except market_data.InvalidSymbol as e:
-            return _row(sym, "invalid_symbol", chart_data.safe_error_message(e))
-        if not cached:
-            with lock:
-                if state["rate_limited"]:
-                    return _row(sym, "skipped", "Not requested: the provider rate-limited an earlier symbol in this scan.")
-                if state["fetches"] >= config.SCREENER_MAX_FETCHES:
-                    return _row(sym, "skipped", f"Not requested: this scan reached its limit of "
-                                                f"{config.SCREENER_MAX_FETCHES} downloads. Scan again to continue "
-                                                f"(already-downloaded symbols are reused).")
-                state["fetches"] += 1
-        try:
-            if cached:
-                got = chart_data._fetch(svc, sym, TIMEFRAME, LOOKBACK)
-            else:
-                with _FETCH_SEM:
-                    got = chart_data._fetch(svc, sym, TIMEFRAME, LOOKBACK)
-        except market_data.RateLimited as e:
-            with lock:
-                state["rate_limited"] = True
-            return _row(sym, "rate_limited", chart_data.safe_error_message(e))
-        except market_data.ProviderError as e:
-            kind = getattr(e, "kind", "")
-            return _row(sym, "no_data" if kind == "no_data" else "provider_error", chart_data.safe_error_message(e))
-        except market_data.InvalidSymbol as e:
-            return _row(sym, "invalid_symbol", chart_data.safe_error_message(e))
-        except Exception as e:  # noqa: BLE001 - an adapter bug must not abort the other symbols
-            return _row(sym, "provider_error", f"Unexpected provider failure ({type(e).__name__}).")
-        if got.get("from_cache"):
-            with lock:
-                state["cache_hits"] += 1
-        inst = market_data.resolve_instrument(sym)
-        bars, quality = chart_data.normalize_candles(got["frame"], tz_name=inst.timezone, intraday=False)
-        if not bars:
-            return _row(sym, "no_data", "The provider returned no valid daily bars.", from_cache=got.get("from_cache"))
-        bars, partial = prepare_bars(bars, inst, req["as_of"], now)
-        extra = {"partial_bar_excluded": partial, "from_cache": bool(got.get("from_cache")),
-                 "cache_age_seconds": got.get("cache_age_seconds"), "bars_available": len(bars),
-                 "dropped_bars": sum(quality["dropped"].values())}
-        if not bars:
-            return _row(sym, "insufficient_data", "No completed bars on or before the evaluation date.", **extra)
+        got = load_completed_bars(svc, sym, budget, as_of=req["as_of"], now=now, deadline=deadline)
+        if got["status"] != "ok":
+            return _row(sym, got["status"], got["reason"], **got["extra"])
+        bars, extra = got["bars"], got["extra"]
         ev = evaluate(bars, req["filters"])
         reason = None
         if ev["status"] == "insufficient_data":
@@ -636,7 +676,7 @@ def run_scan(req: dict, *, svc=None, job: Optional[dict] = None, now: Optional[d
     counts["total"] = len(rows)
     complete = counts["skipped"] == 0
     notes = []
-    if state["rate_limited"]:
+    if budget.rate_limited:
         notes.append("The provider rate-limited this scan; symbols after that were not requested. Wait a minute and scan again.")
     if counts["skipped"] and not state["cancelled"]:
         notes.append(f"{counts['skipped']} symbol(s) were skipped by the scan limits; their results are not shown as matches or misses.")
@@ -647,7 +687,7 @@ def run_scan(req: dict, *, svc=None, job: Optional[dict] = None, now: Optional[d
         "bar_basis": "completed daily bars", "as_of": req["as_of"], "universe": {"id": req["universe"], "label": req["label"],
                                                                                  "size": len(syms)},
         "filters": req["filters"], "counts": counts, "evaluated_bars": evaluated,
-        "provider_requests": state["fetches"], "cache_hits": state["cache_hits"],
+        "provider_requests": budget.fetches, "cache_hits": budget.cache_hits,
         "duration_ms": round((time.monotonic() - t0) * 1000, 1), "freshness": market_data.FRESHNESS_HISTORICAL,
         "provider": "yahoo", "notes": notes, "rows": rows,
         "limits": {"max_symbols": config.SCREENER_MAX_SYMBOLS, "max_fetches_per_scan": config.SCREENER_MAX_FETCHES,
@@ -690,3 +730,62 @@ def submit_scan(req: dict, *, svc=None) -> dict:
             raise forecast_service.Cancelled()
         return rk
     return forecast_service.submit_task("screener", key, fn, executor=_SCAN_EXEC)
+
+
+# --------------------------------------------------------------------------------------------------------- CSV export
+# Stable column order (documented in docs/API.md). There is no company-name column: the history provider does not
+# supply names reliably, and the export never guesses.
+CSV_COLUMNS = ("symbol", "exchange", "currency", "status", "evaluated_bar", "close", "prev_close", "change", "change_pct",
+               "volume", "avg_volume", "rvol", "rvol_period", "rsi", "rsi_period", "sma_50", "sma_200", "other_moving_averages",
+               "trend", "volatility_20d", "bb_lower", "bb_middle", "bb_upper", "bb_period", "bb_k", "pctb", "bandwidth",
+               "checks_passed", "checks_total", "filter_results", "reason", "partial_bar_excluded", "from_cache",
+               "data_retrieved_utc", "freshness", "timeframe", "as_of", "scan_ts_utc", "universe")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|", "%")
+_METRIC_COLS = ("close", "prev_close", "change", "change_pct", "volume", "avg_volume", "rvol", "rvol_period", "rsi",
+                "rsi_period", "sma_50", "sma_200", "trend", "volatility_20d", "bb_lower", "bb_middle", "bb_upper",
+                "bb_period", "bb_k", "pctb", "bandwidth")
+_MA_RE = re.compile(r"^(sma|ema)_\d+$")
+
+
+def csv_text(v) -> str:
+    """One CSV cell. Numbers are written as numbers; text that a spreadsheet could execute as a formula (leading = + - @
+    tab, CR, | or %) is prefixed with an apostrophe; line breaks inside text become spaces. Missing values are empty."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        if isinstance(v, float) and not math.isfinite(v):
+            return ""
+        return repr(v) if isinstance(v, float) else str(v)
+    text = " ".join(str(v).split())                   # tabs, CR and LF inside text become single spaces
+    return "'" + text if text.startswith(_FORMULA_PREFIXES) else text
+
+
+def to_csv(result: dict) -> Tuple[bytes, str]:
+    """(UTF-8 CSV bytes with BOM, safe file name) for a stored scan result. Generated in memory; nothing is written to
+    disk. Rows follow the result's universe order."""
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
+    w.writerow(CSV_COLUMNS)
+    meta = {"freshness": result.get("freshness"), "timeframe": result.get("timeframe"), "as_of": result.get("as_of"),
+            "scan_ts_utc": result.get("scan_ts"), "universe": (result.get("universe") or {}).get("label")}
+    for r in result.get("rows") or []:
+        m = r.get("metrics") or {}
+        checks = r.get("checks") or []
+        others = "; ".join(f"{k}={csv_text(m[k])}" for k in sorted(m) if _MA_RE.match(k) and k not in ("sma_50", "sma_200")
+                           and m[k] is not None)
+        results = "; ".join(f"{c.get('label')}: {'pass' if c.get('pass') is True else 'fail' if c.get('pass') is False else 'unknown'}"
+                            for c in checks)
+        row = {"symbol": r.get("symbol"), "exchange": r.get("exchange"), "currency": r.get("currency"),
+               "status": r.get("status"), "evaluated_bar": r.get("evaluated_bar"),
+               **{k: m.get(k) for k in _METRIC_COLS}, "other_moving_averages": others,
+               "checks_passed": sum(1 for c in checks if c.get("pass") is True), "checks_total": len(checks),
+               "filter_results": results, "reason": r.get("reason"), "partial_bar_excluded": r.get("partial_bar_excluded"),
+               "from_cache": r.get("from_cache"), "data_retrieved_utc": r.get("retrieved_ts"), **meta}
+        w.writerow([csv_text(row.get(c)) for c in CSV_COLUMNS])
+    uid = re.sub(r"[^A-Za-z0-9_-]", "", str((result.get("universe") or {}).get("id") or "scan"))[:24] or "scan"
+    day = re.sub(r"[^0-9-]", "", str(result.get("scan_ts") or ""))[:10] or "undated"
+    return ("﻿" + buf.getvalue()).encode("utf-8"), f"screener_{uid}_{day}.csv"

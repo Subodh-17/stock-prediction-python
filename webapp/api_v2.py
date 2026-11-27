@@ -28,7 +28,10 @@ import market_data
 import indicators
 import chart_data
 import screener
+import screener_presets
+import alerts
 import watchlists
+import workstation_backup
 import forecast_service
 import news_feed
 import research
@@ -294,11 +297,11 @@ WATCHLIST_WRITE_RPM = 120          # per client IP; edits are cheap but each one
 _MAX_JSON_BYTES = 16 * 1024
 
 
-def _json_body(allowed: set = None) -> dict:
-    if (request.content_length or 0) > _MAX_JSON_BYTES:
+def _json_body(allowed: set = None, max_bytes: int = _MAX_JSON_BYTES) -> dict:
+    if (request.content_length or 0) > max_bytes:
         raise _Bad("Request body too large.")
     raw = request.get_data()
-    if len(raw) > _MAX_JSON_BYTES:
+    if len(raw) > max_bytes:
         raise _Bad("Request body too large.")
     if not raw.strip():
         body = {}
@@ -325,13 +328,14 @@ def _revision_param(value):
     return value                    # watchlists validates the type of a JSON value
 
 
-def _wl_route(write: bool = False):
-    """Maps WatchlistError to its status; write routes are additionally rate limited (separate bucket)."""
+def _wl_route(write: bool = False, bucket: str = "watchlist_write"):
+    """Maps store errors (watchlists, presets, alerts, backup: json_store.StoreError) to their status; write routes are
+    additionally rate limited, one bucket per store."""
     def deco(fn):
         @wraps(fn)
         def wrapper(*a, **kw):
             if write:
-                limited = check_rate("watchlist_write", WATCHLIST_WRITE_RPM)
+                limited = check_rate(bucket, WATCHLIST_WRITE_RPM)
                 if limited:
                     return limited
             try:
@@ -432,6 +436,184 @@ def screener_result():
     if not res:
         return _err("not_found", "No stored scan for this key (results expire after 15 minutes). Scan again.", 404)
     return jsonify(res)
+
+
+@bp.get("/screener/result.csv")
+def screener_result_csv():
+    """The stored scan result as CSV, generated in memory (no server-side file). Same key and lifetime as /result."""
+    res = screener.get_result(request.args.get("key", ""))
+    if not res:
+        return _err("not_found", "No stored scan for this key (results expire after 15 minutes). Scan again.", 404)
+    data, name = screener.to_csv(res)
+    from flask import Response
+    return Response(data, mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"})
+
+
+# ---------------------------------------------------------------- screener presets (Sprint 4)
+_PRESET_WRITE = {"write": True, "bucket": "preset_write"}
+
+
+@bp.get("/screener/presets")
+@_wl_route()
+def presets_list():
+    return jsonify(screener_presets.list_all())
+
+
+@bp.post("/screener/presets")
+@state_changing
+@_wl_route(**_PRESET_WRITE)
+def presets_create():
+    body = _json_body({"name", "config"})
+    return jsonify(screener_presets.create(body.get("name"), body.get("config"))), 201
+
+
+@bp.post("/screener/presets/recover")
+@state_changing
+@_wl_route(**_PRESET_WRITE)
+def presets_recover():
+    _json_body(set())
+    return jsonify(screener_presets.recover())
+
+
+@bp.get("/screener/presets/<pid>")
+@_wl_route()
+def presets_get(pid):
+    return jsonify(screener_presets.get(pid))
+
+
+@bp.put("/screener/presets/<pid>")
+@state_changing
+@_wl_route(**_PRESET_WRITE)
+def presets_update(pid):
+    body = _json_body({"name", "config", "revision"})
+    return jsonify(screener_presets.update(pid, name=body.get("name"), cfg=body.get("config"),
+                                           revision=_revision_param(body.get("revision"))))
+
+
+@bp.delete("/screener/presets/<pid>")
+@state_changing
+@_wl_route(**_PRESET_WRITE)
+def presets_delete(pid):
+    return jsonify(screener_presets.delete(pid, _revision_param(request.args.get("revision"))))
+
+
+@bp.post("/screener/presets/<pid>/duplicate")
+@state_changing
+@_wl_route(**_PRESET_WRITE)
+def presets_duplicate(pid):
+    return jsonify(screener_presets.duplicate(pid, _json_body({"name"}).get("name"))), 201
+
+
+# ---------------------------------------------------------------- watchlist alerts (Sprint 4; read-only, never trades)
+_ALERT_WRITE = {"write": True, "bucket": "alert_write"}
+
+
+@bp.get("/alerts")
+@_wl_route()
+def alerts_list():
+    raw = request.args.get("history", "100")
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 4:
+        raise _Bad("history must be a number of entries (0-500).")
+    return jsonify(alerts.list_all(int(raw)))
+
+
+@bp.post("/alerts")
+@state_changing
+@_wl_route(**_ALERT_WRITE)
+def alerts_create():
+    b = _json_body({"symbol", "condition", "frequency", "note", "expires_at", "enabled"})
+    return jsonify(alerts.create(b.get("symbol"), b.get("condition"), b.get("frequency"), b.get("note"),
+                                 b.get("expires_at"), b.get("enabled", True))), 201
+
+
+@bp.post("/alerts/evaluate")
+@state_changing             # reads market data only, but can trigger provider downloads: same-origin + CSRF required
+@rate_limited
+@_wl_route()
+def alerts_evaluate():
+    body = _json_body({"ids"})
+    job = alerts.submit_evaluation(body.get("ids"))
+    return jsonify(_job_json(job)), 202
+
+
+@bp.delete("/alerts/history")
+@state_changing
+@_wl_route(**_ALERT_WRITE)
+def alerts_clear_history():
+    return jsonify(alerts.clear_history())
+
+
+@bp.post("/alerts/recover")
+@state_changing
+@_wl_route(**_ALERT_WRITE)
+def alerts_recover():
+    _json_body(set())
+    return jsonify(alerts.recover())
+
+
+@bp.get("/alerts/<aid>")
+@_wl_route()
+def alerts_get(aid):
+    return jsonify(alerts.get(aid))
+
+
+@bp.put("/alerts/<aid>")
+@state_changing
+@_wl_route(**_ALERT_WRITE)
+def alerts_update(aid):
+    body = _json_body({"condition", "frequency", "note", "enabled", "expires_at", "revision"})
+    rev = _revision_param(body.pop("revision", None))
+    return jsonify(alerts.update(aid, body, rev))
+
+
+@bp.delete("/alerts/<aid>")
+@state_changing
+@_wl_route(**_ALERT_WRITE)
+def alerts_delete(aid):
+    return jsonify(alerts.delete(aid, _revision_param(request.args.get("revision"))))
+
+
+@bp.post("/alerts/<aid>/rearm")
+@state_changing
+@_wl_route(**_ALERT_WRITE)
+def alerts_rearm(aid):
+    return jsonify(alerts.rearm(aid, _revision_param(_json_body({"revision"}).get("revision"))))
+
+
+# ---------------------------------------------------------------- workstation storage & backup (Sprint 4)
+_BACKUP_MAX_BYTES = 200 * 1024
+
+
+@bp.get("/workstation/storage")
+@_wl_route()
+def workstation_storage():
+    return jsonify(workstation_backup.storage_status())
+
+
+@bp.get("/workstation/backup")
+@_wl_route()
+def workstation_backup_download():
+    import json as _json
+    from flask import Response
+    data = _json.dumps(workstation_backup.export(), indent=2, ensure_ascii=False).encode("utf-8")
+    day = json_store_day()
+    return Response(data, mimetype="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="workstation-backup-{day}.json"',
+                             "X-Content-Type-Options": "nosniff"})
+
+
+def json_store_day() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+@bp.post("/workstation/restore")
+@state_changing
+@_wl_route(write=True, bucket="backup_restore")
+def workstation_restore():
+    body = _json_body({"backup", "replace"}, max_bytes=_BACKUP_MAX_BYTES)
+    return jsonify(workstation_backup.restore(body.get("backup"), body.get("replace")))
 
 
 @bp.get("/news")

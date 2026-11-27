@@ -187,6 +187,16 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | GET | `/screener/capabilities` | Universes, filter bounds, defaults, request limits |
 | POST | `/screener/scan` | `{universe, watchlist_id?, symbols?, filters, as_of?}` -> `202` + job (progress in `/jobs/<id>`) |
 | GET | `/screener/result?key=` | Scan rows (the job's `result_key`; kept 15 minutes) |
+| GET | `/screener/result.csv?key=` | The same rows as a CSV download (see [CSV export](#screener-csv-export)) |
+| GET, POST | `/screener/presets` | List presets; create `{name, config}` -> `201` |
+| GET, PUT, DELETE | `/screener/presets/<id>` | One preset; update `{name?, config?, revision?}`; delete `?revision=` |
+| POST | `/screener/presets/<id>/duplicate`, `/screener/presets/recover` | Copy a preset `{name?}` -> `201`; recover an unreadable file |
+| GET, POST | `/alerts` | List alerts + history + catalog (`?history=0-500`); create -> `201` (see [Alerts API](#alerts-api)) |
+| GET, PUT, DELETE | `/alerts/<id>` | One alert; edit `{condition?, frequency?, note?, enabled?, expires_at?, revision?}`; delete |
+| POST | `/alerts/<id>/rearm`, `/alerts/evaluate`, `/alerts/recover` | Re-arm a triggered once-alert; evaluate (`202` + job); recover |
+| DELETE | `/alerts/history` | Clear the trigger history |
+| GET | `/workstation/storage`, `/workstation/backup` | Storage durability and file states; download a backup |
+| POST | `/workstation/restore` | `{backup, replace: true}` -- restore watchlists, presets and alerts from a backup |
 | GET | `/news?symbol=` | Headlines from `NEWS_FEEDS`, or `status: not_configured` |
 | POST | `/forecast` | `{symbol, period, epochs, walk_forward}` -> `202` + job (background) |
 | POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`) |
@@ -442,7 +452,82 @@ from starting (downloads already in flight finish) and keeps the rows evaluated 
 provider_error, rate_limited, invalid_symbol, skipped, evaluated, total`), `evaluated_bars[]`, `provider_requests`,
 `cache_hits`, `duration_ms`, `freshness` (`historical`), `provider`, `notes[]`, `limits`, and `rows[]` in universe
 order: `symbol`, `exchange`, `currency`, `timezone`, `status`, `reason` (sanitised), `evaluated_bar`,
-`partial_bar_excluded`, `from_cache`, `cache_age_seconds`, `bars_available`, `dropped_bars`, `metrics` (`close,
+`partial_bar_excluded`, `from_cache`, `cache_age_seconds`, `bars_available`, `dropped_bars`, `retrieved_ts` (when the daily bars were fetched from the provider, UTC), `metrics` (`close,
 prev_close, change, change_pct, volume, avg_volume, rvol, rvol_period, rsi, rsi_period, sma_50, sma_200, trend,
 volatility_20d, bb_upper, bb_middle, bb_lower, pctb, bandwidth`, plus the SMA/EMA values a filter used; `null` when
 not computable) and `checks[]` (`id, label, pass: true | false | null`). Unknown or expired key: `404`.
+
+# Sprint 4: presets, CSV export, alerts, storage
+
+Code: `screener_presets.py`, `screener.py` (`to_csv`), `alerts.py`, `json_store.py`, `workstation_backup.py`; routes in
+`webapp/api_v2.py`. Tests: `tests/test_alerts_presets_export.py`, `tests/test_alerts_presets_e2e.py`. All store errors use
+the watchlist error schema and codes (`invalid_input`, `invalid_name`, `invalid_config`, `invalid_condition`,
+`limit_reached`, `duplicate_name`, `duplicate_alert`, `stale_revision`, `not_found`, `state_unreadable` 503,
+`storage_error` 500, `nothing_to_recover` 409). Writes need the CSRF header and are rate limited per store (120/min/IP).
+None of these routes can place, change or read orders, portfolios or broker state.
+
+## Screener presets
+
+Preset: `id` (`ps_…`), `name` (1–60 chars, unique case-insensitively), `revision`, `created_at`, `updated_at`, `config`,
+`valid`, `problem`. `config` = `{universe, watchlist_id?, symbols?, filters, sort?}` with the same rules as
+`POST /screener/scan` (`as_of` is not stored) plus `sort: {key, desc}`, `key` one of `symbol, status, close, chg, vol, rvol,
+rsi, sma, trend, vola, bar`. At most 4096 bytes of config and 50 presets. Saved configs are normalised; on every read each
+preset is re-validated and an invalid one is returned with `valid: false` and `problem`.
+
+## Screener CSV export
+
+`GET /screener/result.csv?key=<result_key>` -> `200 text/csv; charset=utf-8`, `Content-Disposition: attachment;
+filename="screener_<universe>_<YYYY-MM-DD>.csv"`, UTF-8 with BOM, CRLF line ends, one header row then one row per symbol
+in universe order (at most 50). `404` for an unknown or expired key (results are kept 15 minutes). Columns, in order:
+
+`symbol, exchange, currency, status, evaluated_bar, close, prev_close, change, change_pct, volume, avg_volume, rvol,
+rvol_period, rsi, rsi_period, sma_50, sma_200, other_moving_averages, trend, volatility_20d, bb_lower, bb_middle, bb_upper,
+bb_period, bb_k, pctb, bandwidth, checks_passed, checks_total, filter_results, reason, partial_bar_excluded, from_cache,
+data_retrieved_utc, freshness, timeframe, as_of, scan_ts_utc, universe`
+
+Missing values are empty cells. `other_moving_averages` lists any extra SMA/EMA values a filter used (`ema_12=…; ema_26=…`);
+`filter_results` lists `label: pass|fail|unknown`. Text cells that start with `= + - @ | %`, a tab or CR are prefixed with
+`'` so spreadsheets do not run them as formulas; line breaks inside text become spaces. There is no company-name column
+(the provider does not supply names reliably). Nothing is written to disk.
+
+## Alerts API
+
+Alert object: `id` (`al_…`), `symbol` (canonical), `condition`, `description`, `kind` (`level` | `event`), `frequency`
+(`once` | `repeat`), `note` (≤ 200 chars), `enabled`, `expires_at` (date or null), `status` (`active | triggered | paused |
+expired | invalid | insufficient_data`), `problem`, `created_at`, `updated_at`, `revision`, `fired`, `last_evaluated_at`
+(UTC), `last_data_bar` (exchange-local date of the completed bar last checked), `last_result` (`ok | insufficient_data |
+no_data | provider_error | rate_limited | invalid_symbol`), `last_reason`, `last_values`, `last_triggered_at`,
+`last_triggered_bar`, `trigger_count`, `exchange`, `timezone`.
+
+Conditions (`condition.type` and parameters; bounds as for the screener):
+
+| type | parameters |
+|---|---|
+| `price_above`, `price_below`, `price_cross_above`, `price_cross_below` | `threshold` (> 0) |
+| `rsi_above`, `rsi_below` | `period` 2–100, `threshold` 0–100 |
+| `sma_cross`, `ema_cross` | `fast` < `slow` (2–200), `direction` `up` \| `down` |
+| `price_cross_sma`, `price_cross_ema` | `period` 2–200, `direction` `up` \| `down` |
+| `bb_breakout` | `period` 5–100, `k` 0.5–4, `side` `upper` \| `lower` |
+| `volume_vs_avg` | `period` 5–100, `multiple` 0.1–100 |
+
+`POST /alerts {symbol, condition, frequency?, note?, expires_at?, enabled?}` -> `201`; `409 duplicate_alert` for the same
+symbol and condition; at most 100 alerts and 10 per symbol; `expires_at` today … one year ahead. `PUT` changes any of
+`condition, frequency, note, enabled, expires_at` (the symbol cannot change); a new condition resets the evaluation state.
+`DELETE /alerts/<id>` keeps the alert's past triggers in the history.
+
+`POST /alerts/evaluate {ids?}` -> `202` + job (`kind: "alerts"`, progress `{total, done, provider_requests, cache_hits,
+alerts}`), on the screener worker. Identical in-flight requests share one job. A full run requested less than
+`ALERTS_MIN_EVAL_INTERVAL_SECONDS` (60) after the previous full run finished -> `409 evaluated_recently`. Also rate
+limited with `WEBAPP_EXPENSIVE_RPM`. Cancel with `POST /jobs/<id>/cancel`. The summary is stored as `last_run` (`at,
+status, scope, alerts, symbols, provider_requests, cache_hits, duration_ms, triggered, evaluated, insufficient_data,
+skipped, errors, changed_meanwhile`). History entries: `alert_id, symbol, description, bar, triggered_at, values,
+timezone` (latest `ALERTS_HISTORY_MAX` = 500 kept).
+
+## Storage and backup
+
+`GET /workstation/storage` -> `{durability: {durable: true|false|null, kind, note}, stores: {watchlists,
+screener_presets, alerts: {exists, readable, bytes?, error?}}}` (no paths). `GET /workstation/backup` -> JSON attachment
+`{format: "quant-workstation-backup", version: 1, exported_at, contents, stores: {watchlists, screener_presets, alerts}}`.
+`POST /workstation/restore {backup, replace: true}` (body ≤ 200 KB) validates every document first and changes nothing if
+one is invalid (`400 invalid_backup`); without `replace: true` -> `400 confirmation_required`. Replaced files keep their
+previous version as `.bak`; revisions continue upward.

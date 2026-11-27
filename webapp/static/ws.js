@@ -1070,15 +1070,16 @@ function msgLine() {   // one polite status line per form; errors are announced,
   el.clear = () => { el.className = 'wl-msg'; el.textContent = ''; };
   return el;
 }
-function recoverBox(e, after) {
-  const btn = h('button', { class: 'btn', type: 'button', text: 'Recover watchlists' }), out = msgLine();
+function recoverBox(e, after, path, what) {   // path/what: the store's recover route and plural name (default: watchlists)
+  path = path || '/watchlists/recover'; what = what || 'watchlists';
+  const btn = h('button', { class: 'btn', type: 'button', text: `Recover ${what}` }), out = msgLine();
   btn.addEventListener('click', async () => {
     btn.disabled = true;
-    try { const r = await api('/watchlists/recover', {}); WL.data = r; out.ok(r.recovered_from === 'backup' ? `Restored the last good copy. The unreadable file was kept as ${r.preserved_as}.` : `Started a fresh Default list. The unreadable file was kept as ${r.preserved_as}.`); if (after) setTimeout(after, 600); }
+    try { const r = await api(path, {}); if (path === '/watchlists/recover') WL.data = r; out.ok(r.recovered_from === 'backup' ? `Restored the last good copy. The unreadable file was kept as ${r.preserved_as}.` : `Started ${what === 'watchlists' ? 'a fresh Default list' : 'with no saved ' + what}. The unreadable file was kept as ${r.preserved_as}.`); if (after) setTimeout(after, 600); }
     catch (x) { out.err(x.message); btn.disabled = false; }
   });
-  return note('err', h('b', { text: 'Saved watchlists could not be read. ' }), e.message,
-    h('div', { class: 'dim', style: 'margin-top:6px', text: 'Nothing has been changed. Recover moves the unreadable file aside (it is not deleted) and restores the last good backup if there is one, otherwise starts a fresh Default list.' }),
+  return note('err', h('b', { text: `Saved ${what} could not be read. ` }), e.message,
+    h('div', { class: 'dim', style: 'margin-top:6px', text: 'Nothing has been changed. Recover moves the unreadable file aside (it is not deleted) and restores the last good backup if there is one, otherwise starts fresh.' }),
     h('div', { class: 'row', style: 'margin-top:8px' }, btn), out);
 }
 const wlErr = (e, after) => e && e.code === 'state_unreadable' ? recoverBox(e, after) : errBox(e);
@@ -1212,7 +1213,7 @@ VIEWS.watchlists = async root => {
     const items = WL.data.watchlists.map(w => h('li', {}, h('button', { type: 'button', class: 'wl-item' + (w.id === sel ? ' act' : ''), 'aria-current': w.id === sel ? 'true' : 'false', 'data-id': w.id,
       onclick: () => { sel = w.id; store.set('ws.wl.sel', sel); drawList(); drawDetail(); } },
       h('span', { class: 'wl-name', text: w.name }), w.is_default ? h('span', { class: 'tag ok', text: 'DEFAULT' }) : '', h('span', { class: 'dim num', text: String(w.count) }))));
-    listBody.replaceChildren(h('div', { class: 'wl-top' }, h('ul', { class: 'wl-list', 'aria-label': 'Watchlists' }, items), h('div', { class: 'wl-new' }, newForm, newMsg)), legacyNote(WL.data.default_id, () => render()));
+    listBody.replaceChildren(storageNote(WL.data.durability), h('div', { class: 'wl-top' }, h('ul', { class: 'wl-list', 'aria-label': 'Watchlists' }, items), h('div', { class: 'wl-new' }, newForm, newMsg)), legacyNote(WL.data.default_id, () => render()));
   }
   async function drawDetail(keepMsg) {
     const w = wlById(sel); if (!w) { sel = WL.data.default_id; return drawDetail(); }
@@ -1269,7 +1270,9 @@ VIEWS.watchlists = async root => {
       { k: 'sma', h: 'vs SMA 50', num: 1, get: r => vsSma(r.t && r.t.metrics), f: r => signed(vsSma(r.t && r.t.metrics)) },
       { k: 'bar', h: 'Daily bar', get: r => r.t && r.t.evaluated_bar, f: r => r.t && r.t.evaluated_bar ? r.t.evaluated_bar : (r.t ? statusTag(r.t) : (tech.error ? h('span', { class: 'dn', title: tech.error.message, text: 'unavailable' }) : '—')) },
       { k: 'src', h: 'Source', f: r => h('span', { class: r.q.error ? 'dn' : 'dim', title: r.q.error || (r.q.selection_trail ? r.q.selection_trail.map(t => `${t.provider}: ${t.outcome}`).join('; ') : ''), text: r.q.error ? 'quote unavailable' : (r.q.provider || '—') + (r.q.from_cache ? ' (cached)' : '') }) },
-      { k: 'rm', h: '', f: r => h('button', { class: 'btn sm', type: 'button', 'aria-label': `Remove ${r.symbol} from ${w.name}`, text: 'Remove', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, r.symbol); msg.ok(`Removed ${r.symbol}.`); refreshAll(msg); } catch (x) { msg.err(x.message); e.target.disabled = false; } } }) }];
+      { k: 'rm', h: '', f: r => h('div', { class: 'btn-group' },
+        h('button', { class: 'btn sm', type: 'button', 'aria-label': `Create an alert for ${r.symbol}`, title: 'Create a condition alert for this symbol', text: 'Alert…', onclick: () => { store.set('ws.alert.prefill', { symbol: r.symbol }); go('alerts'); } }),
+        h('button', { class: 'btn sm', type: 'button', 'aria-label': `Remove ${r.symbol} from ${w.name}`, text: 'Remove', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, r.symbol); msg.ok(`Removed ${r.symbol}.`); refreshAll(msg); } catch (x) { msg.err(x.message); e.target.disabled = false; } } })) }];
     tableBox.replaceChildren(sortTable(cols, rows, { label: `Symbols in ${w.name}`, page: 25, state: S.wlSort || (S.wlSort = { k: null, desc: false, page: 0 }) }),
       tech.error ? note('warn', h('b', { text: 'Daily technicals unavailable. ' }), tech.error.message) : '',
       tech.notes.length ? note('warn', h('b', { text: 'Some technicals were not computed. ' }), ...tech.notes) : '');
@@ -1335,6 +1338,21 @@ function scrBody(st, caps) {
   if (st.universe === 'custom') { const syms = st.custom.split(/[\s,]+/).map(s => s.trim()).filter(Boolean); if (!syms.length) errs.push('Type at least one symbol for a custom list.'); if (syms.length > caps.limits.max_symbols) errs.push(`A custom list holds at most ${caps.limits.max_symbols} symbols.`); body.symbols = syms; }
   if (st.as_of) body.as_of = st.as_of;
   return { body, errs };
+}
+
+// Inverse of scrBody(): a saved preset configuration -> form state (fields not in the preset keep their defaults).
+function stFromConfig(c) {
+  const f = c.filters || {}, o = { universe: c.universe, watchlist_id: c.watchlist_id || '', custom: (c.symbols || []).join(' ') };
+  const put = (k, v) => { if (v != null) o[k] = v; };
+  put('price_min', f.price_min); put('price_max', f.price_max); put('chg_min', f.change_pct_min); put('chg_max', f.change_pct_max);
+  put('chga_min', f.change_min); put('chga_max', f.change_max); put('vol_min', f.volume_min);
+  if (f.price_vs_sma) { o.psma_side = f.price_vs_sma.side; o.psma_period = f.price_vs_sma.period; }
+  for (const k of ['sma', 'ema']) { const x = f[k + '_cross']; if (x) { o[k + '_cond'] = x.condition; o[k + '_fast'] = x.fast; o[k + '_slow'] = x.slow; o[k + '_within'] = x.within; } }
+  if (f.rsi) { o.rsi_period = f.rsi.period; put('rsi_min', f.rsi.min); put('rsi_max', f.rsi.max); if (f.rsi.zone) { o.rsi_zone = f.rsi.zone; put('rsi_os', f.rsi.oversold); put('rsi_ob', f.rsi.overbought); } }
+  if (f.rvol) { o.rvol_period = f.rvol.period; put('rvol_min', f.rvol.min); put('rvol_max', f.rvol.max); }
+  if (f.bollinger) { const b = f.bollinger; o.bb_period = b.period; o.bb_k = b.k; put('bb_pos', b.position); put('bb_pctb_min', b.pctb_min); put('bb_pctb_max', b.pctb_max);
+    if (b.squeeze) { o.bb_squeeze = true; o.bb_sq_lb = b.squeeze_lookback; } }
+  return o;
 }
 
 VIEWS.screener = async root => {
@@ -1408,7 +1426,54 @@ VIEWS.screener = async root => {
   if (!addSel.value && lists.length) addSel.value = WL.data.default_id;
   addSel.addEventListener('change', () => store.set('ws.scr.addto', addSel.value));
   const addBar = lists.length ? h('div', { class: 'row scr-addbar' }, h('div', { class: 'fld' }, h('label', { for: 'scr-addto', text: 'Add results to' }), addSel), addMsg) : '';
-  top.replaceChildren(panel('Filters', [form, formErr, h('div', { class: 'row', style: 'margin-top:10px' }, scanBtn, cancelBtn, resetBtn), progRow],
+  // ---- saved presets (server-side): universe, symbols, filters and sort -- never scan results
+  const P = { list: [], cur: store.get('ws.scr.preset', '') || '' };
+  const presetSel = h('select', { class: 'sel sm', id: 'scr-preset' }), presetName = h('input', { class: 'inp sm', id: 'scr-preset-name', maxlength: '60', placeholder: 'Name for a new preset', autocomplete: 'off' });
+  const presetMsg = msgLine(), presetRow = h('div', { class: 'row scr-presets' });
+  const cfgFromSt = () => { const { body, errs } = scrBody(st, caps); if (errs.length) throw new Error(errs.join(' ')); delete body.as_of;
+    if (S.scrSort && S.scrSort.k) body.sort = { key: S.scrSort.k, desc: !!S.scrSort.desc }; return body; };
+  const curPreset = () => P.list.find(p => p.id === presetSel.value);
+  const pAct = async (fn, ok, keep) => { try { const r = await fn(); presetMsg.ok(typeof ok === 'function' ? ok(r) : ok); await loadPresets(keep === undefined ? (r && r.id) || presetSel.value : keep); } catch (x) { presetMsg.err(x.message); if (x.status === 409) loadPresets(presetSel.value); } };
+  function applyPreset(p) {
+    if (!p.valid) { presetMsg.err(`“${p.name}” cannot be loaded: ${p.problem} Edit the filters and use Update to repair it, or delete it.`); return; }
+    Object.assign(st, scrDefaults(), stFromConfig(p.config)); save(); ctl.forEach(f => f()); onChange();
+    S.scrSort = p.config.sort ? { k: p.config.sort.key, desc: p.config.sort.desc, page: 0 } : { k: 'status', desc: false, page: 0 };
+    P.cur = p.id; store.set('ws.scr.preset', p.id); formErr.textContent = '';
+    presetMsg.ok(`Loaded “${p.name}”. Press Scan to run it.`); drawPresetRow();
+  }
+  function drawPresetRow() {
+    const p = curPreset(), confirmDel = h('span', { class: 'row', hidden: true });
+    const del = h('button', { class: 'btn sm', type: 'button', text: 'Delete…', disabled: !p });
+    del.addEventListener('click', () => { confirmDel.hidden = false; del.hidden = true; confirmDel.querySelector('button').focus(); });
+    confirmDel.append(h('span', { class: 'dim', text: p ? `Delete “${p.name}”? ` : '' }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Yes, delete', onclick: () => pAct(() => api(`/screener/presets/${enc(p.id)}?revision=${p.revision}`, undefined, 'DELETE'), `Deleted “${p && p.name}”.`, '') }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Keep', onclick: () => { confirmDel.hidden = true; del.hidden = false; del.focus(); } }));
+    presetRow.replaceChildren(
+      h('div', { class: 'fld' }, h('label', { for: 'scr-preset', text: 'Saved presets' }), presetSel),
+      h('button', { class: 'btn sm', type: 'button', text: 'Load', disabled: !p, onclick: () => applyPreset(curPreset()) }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Update', disabled: !p, title: 'Save the current universe, filters and sort into the selected preset',
+        onclick: () => pAct(() => api(`/screener/presets/${enc(p.id)}`, { config: cfgFromSt(), revision: p.revision }, 'PUT'), r => `Updated “${r.name}”.`) }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Duplicate', disabled: !p, onclick: () => pAct(() => api(`/screener/presets/${enc(p.id)}/duplicate`, {}), r => `Created “${r.name}”.`) }),
+      h('div', { class: 'fld' }, h('label', { for: 'scr-preset-name', text: 'Preset name' }), presetName),
+      h('button', { class: 'btn sm', type: 'button', text: 'Save as new', onclick: () => { const n = presetName.value.trim(); if (!n) { presetMsg.err('Type a name for the new preset.'); presetName.focus(); return; }
+        pAct(async () => { const r = await api('/screener/presets', { name: n, config: cfgFromSt() }); presetName.value = ''; P.cur = r.id; store.set('ws.scr.preset', r.id); return r; }, r => `Saved “${r.name}”.`); } }),
+      h('button', { class: 'btn sm', type: 'button', text: 'Rename', disabled: !p, title: 'Rename the selected preset to the name typed in Preset name',
+        onclick: () => { const n = presetName.value.trim(); if (!n) { presetMsg.err('Type the new name in Preset name.'); presetName.focus(); return; }
+          pAct(async () => { const r = await api(`/screener/presets/${enc(p.id)}`, { name: n, revision: p.revision }, 'PUT'); presetName.value = ''; return r; }, r => `Renamed to “${r.name}”.`); } }),
+      del, confirmDel);
+    if (p && !p.valid) presetRow.append(h('span', { class: 'wn scr-hint', text: `⚠ ${p.problem}` }));
+  }
+  async function loadPresets(selectId) {
+    try { const r = await api('/screener/presets'); P.list = r.presets; }
+    catch (e) { if (e.code === 'state_unreadable') presetRow.replaceChildren(recoverBox(e, () => loadPresets(), '/screener/presets/recover', 'presets')); else presetMsg.err(e.message); return; }
+    presetSel.replaceChildren(h('option', { value: '', text: P.list.length ? 'Choose a preset…' : 'No saved presets yet' }),
+      ...P.list.map(p => h('option', { value: p.id, text: (p.valid ? '' : '⚠ ') + p.name })));
+    presetSel.value = P.list.some(p => p.id === selectId) ? selectId : (P.list.some(p => p.id === P.cur) ? P.cur : '');
+    drawPresetRow();
+  }
+  presetSel.addEventListener('change', () => { presetMsg.clear(); drawPresetRow(); });
+  loadPresets(P.cur);
+  top.replaceChildren(panel('Filters', [presetRow, presetMsg, form, formErr, h('div', { class: 'row', style: 'margin-top:10px' }, scanBtn, cancelBtn, resetBtn), progRow],
     `Daily completed bars over ${caps.lookback} from ${caps.provider === 'yahoo' ? 'Yahoo Finance (yfinance)' : caps.provider}. A scan covers at most ${caps.limits.max_symbols} symbols and makes at most ${caps.limits.max_fetches_per_scan} new downloads (${caps.limits.concurrency} at a time); downloaded symbols are reused from the cache.`));
   root.append(bento(panel('Results', [addBar, resBox], 'Filters are combined with AND. “Insufficient data” means a filter could not be evaluated (too little history or no volume); it is never counted as a match or a miss. Missing values sort last.', null, 'c12 minw0')));
   onChange();
@@ -1436,8 +1501,11 @@ VIEWS.screener = async root => {
       { k: 'add', h: '', f: r => { const has = inTarget().has(r.symbol); return h('button', { class: 'btn sm', type: 'button', disabled: !lists.length || has, 'aria-label': has ? `${r.symbol} is already in the selected watchlist` : `Add ${r.symbol} to the selected watchlist`, text: has ? 'Listed' : '+ Add',
           onclick: async e => { const b = e.target; b.disabled = true; try { await wlAdd(addSel.value, r.symbol); await wlLoad(); b.textContent = 'Listed'; addMsg.ok(`Added ${r.symbol} to “${(wlById(addSel.value) || {}).name}”.`); } catch (x) { addMsg.err(x.message); b.disabled = x.code === 'duplicate_symbol'; if (x.code === 'duplicate_symbol') b.textContent = 'Listed'; } } }); } }];
     const st0 = S.scrSort || (S.scrSort = { k: 'status', desc: false, page: 0 });
-    const matches = res.counts.match;
-    resBox.replaceChildren(scanSummary(res), matches === 0 && res.counts.evaluated ? note('warn', h('b', { text: 'No symbol matched every filter. ' }), 'Loosen a filter or choose a different universe. All evaluated symbols are listed below.') : '',
+    const matches = res.counts.match, csvMsg = msgLine();
+    const csvBtn = h('button', { class: 'btn sm', type: 'button', text: '⤓ Export CSV', title: 'Download these results (all rows, every column) as a CSV file',
+      onclick: async () => { csvBtn.disabled = true; try { await downloadFrom(`/screener/result.csv?key=${enc(res.key)}`, 'screener.csv'); csvMsg.ok('CSV downloaded.'); }
+        catch (x) { csvMsg.err(x.status === 404 ? 'These results have expired on the server (kept 15 minutes). Scan again, then export.' : x.message); } finally { csvBtn.disabled = false; } } });
+    resBox.replaceChildren(h('div', { class: 'row scr-export' }, csvBtn, csvMsg), scanSummary(res), matches === 0 && res.counts.evaluated ? note('warn', h('b', { text: 'No symbol matched every filter. ' }), 'Loosen a filter or choose a different universe. All evaluated symbols are listed below.') : '',
       sortTable(cols, shown, { label: 'Screener results', page: 25, state: st0 }));
     addSel.onchange = () => { store.set('ws.scr.addto', addSel.value); renderResults(res); };
   }
@@ -1458,6 +1526,214 @@ VIEWS.screener = async root => {
   const scanSeq = { n: 0 };
   if (S.scrLast) renderResults(S.scrLast);
   else resBox.replaceChildren(empty('No scan yet', 'Choose a universe and filters, then press Scan. With no filters every symbol that has data is listed.'));
+};
+
+/* ---------------------------------------------------------------- alerts (Sprint 4) */
+// Read-only condition alerts on completed daily bars. They are evaluated only on request (Evaluate now, or automatically
+// when this page opens and the last run is older than 15 minutes); there is no background loop, and nothing here can
+// place or change an order.
+const ALERT_TYPES = [['price_above', 'Close above a price'], ['price_below', 'Close below a price'], ['price_cross_above', 'Close crosses above a price'],
+  ['price_cross_below', 'Close crosses below a price'], ['rsi_above', 'RSI above a level'], ['rsi_below', 'RSI below a level'], ['sma_cross', 'SMA crossover'],
+  ['ema_cross', 'EMA crossover'], ['price_cross_sma', 'Close crosses an SMA'], ['price_cross_ema', 'Close crosses an EMA'], ['bb_breakout', 'Bollinger Band breakout'],
+  ['volume_vs_avg', 'Volume vs its average']];
+const ALERT_DEFAULTS = { price_above: { threshold: '' }, price_below: { threshold: '' }, price_cross_above: { threshold: '' }, price_cross_below: { threshold: '' },
+  rsi_above: { period: 14, threshold: 70 }, rsi_below: { period: 14, threshold: 30 }, sma_cross: { fast: 50, slow: 200, direction: 'up' }, ema_cross: { fast: 12, slow: 26, direction: 'up' },
+  price_cross_sma: { period: 50, direction: 'up' }, price_cross_ema: { period: 20, direction: 'up' }, bb_breakout: { period: 20, k: 2, side: 'upper' }, volume_vs_avg: { period: 20, multiple: 2 } };
+const ALERT_PARAM = { threshold: 'Price', period: 'Period (bars)', fast: 'Fast period', slow: 'Slow period', direction: 'Direction', k: 'Multiplier (σ)', side: 'Band', multiple: 'Multiple of the average (×)' };
+const ALERT_CHOICE = { up: 'Crosses above', down: 'Crosses below', upper: 'Breaks above the upper band', lower: 'Breaks below the lower band' };
+// Key order is the default sort order: what needs attention first.
+const ALERT_STATUS = { triggered: ['⚑', 'Triggered', 'up'], invalid: ['✕', 'Invalid', 'dn'], insufficient_data: ['…', 'Insufficient data', 'wn'],
+  active: ['●', 'Active', 'ok'], paused: ['❚❚', 'Paused', 'mu'], expired: ['⌛', 'Expired', 'mu'] };
+const alertTag = a => { const [g, l, k] = ALERT_STATUS[a.status] || ['?', a.status, 'mu']; return h('span', { class: `tag st ${k}`, title: a.problem || a.last_reason || l, text: `${g} ${l}` }); };
+const fmtVals = v => !v || !Object.keys(v).length ? '—' : Object.entries(v).filter(([k]) => k !== 'threshold').map(([k, x]) => `${k.replace(/_/g, ' ')} ${typeof x === 'number' ? (Math.abs(x) >= 1e5 ? big(x) : nf(x, 2)) : x}`).join(' · ');
+const tzShort = tz => !tz ? '' : tz.split('/').pop().replace(/_/g, ' ');
+async function downloadFrom(path, fallbackName) {   // same-origin GET -> in-memory blob -> save dialog (no server-side file)
+  const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
+  let r; try { r = await fetch(apiBase + '/api/v2' + path, { credentials: 'include' }); } catch { throw new Error('Network error: the server is unreachable.'); }
+  if (!r.ok) { let j = null; try { j = await r.json(); } catch { /* not JSON */ } const e = new Error((j && j.message) || `Download failed (${r.status})`); e.status = r.status; throw e; }
+  const blob = await r.blob(), m = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
+  const a = h('a', { href: URL.createObjectURL(blob), download: (m && m[1]) || fallbackName, hidden: true });
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+async function pollJob(id, onProgress, ctl) {
+  for (;;) {
+    const j = await api(`/jobs/${enc(id)}`);
+    if (onProgress) onProgress(j);
+    if (['done', 'failed', 'cancelled', 'timeout'].includes(j.status)) return j;
+    await sleep(600);
+    if (ctl && ctl.dead) return null;
+  }
+}
+function storageNote(d) {
+  if (!d || d.durable !== false) return '';
+  return note('warn', h('b', { text: 'Storage on this server is not persistent. ' }), d.note, ' ', h('a', { href: '#/settings', text: 'Download a backup in Settings' }), '.');
+}
+
+VIEWS.alerts = async root => {
+  root.append(h('h1', { text: 'Alerts' }), h('p', { class: 'sub', text: 'Condition alerts on completed daily bars for any symbol. An alert only records a trigger here — it never places, changes or cancels an order. Alerts are evaluated when you press Evaluate now, and automatically when this page opens if the last run is more than 15 minutes old; nothing runs in the background.' }));
+  const top = h('div', { class: 'c12 minw0' }, loading('Loading alerts…'));
+  root.append(bento(top));
+  let data;
+  const reload = async () => { data = await api('/alerts?history=100'); return data; };
+  try { await reload(); } catch (e) { top.replaceChildren(e && e.code === 'state_unreadable' ? recoverBox(e, () => render(), '/alerts/recover', 'alerts') : errBox(e)); return; }
+  if (cur() !== 'alerts') return;
+  const C = data.catalog.conditions, L = data.limits;
+  const msg = msgLine(), runMsg = msgLine(), formBox = h('div', {}), listBox = h('div', {}), histBox = h('div', {}), runBox = h('div', { class: 'al-run' });
+  const pend = store.get('ws.alert.prefill', null); store.set('ws.alert.prefill', null);
+  const F = { editing: null, symbol: pend && typeof pend.symbol === 'string' ? pend.symbol.slice(0, 24) : '', type: 'price_above', params: { ...ALERT_DEFAULTS.price_above }, frequency: 'once', note: '', expires_at: '' };
+
+  // ---- create / edit form
+  function renderForm() {
+    const spec = C[F.type].params, isRsi = F.type.startsWith('rsi');
+    const sym = h('input', { class: 'inp', id: 'al-sym', maxlength: '24', placeholder: 'e.g. AAPL, NSE:TCS', autocomplete: 'off', spellcheck: 'false', value: F.symbol, disabled: !!F.editing });
+    sym.addEventListener('input', () => { F.symbol = sym.value; });
+    const typeSel = h('select', { class: 'sel', id: 'al-type' }, ALERT_TYPES.map(([v, l]) => h('option', { value: v, text: l })));
+    typeSel.value = F.type;
+    typeSel.addEventListener('change', () => { F.type = typeSel.value; F.params = { ...ALERT_DEFAULTS[F.type] }; renderForm(); $('#al-type') && $('#al-type').focus(); });
+    const params = Object.entries(spec).map(([p, b]) => {
+      const id = 'al-p-' + p, label = p === 'threshold' && isRsi ? 'RSI level' : ALERT_PARAM[p];
+      let el;
+      if (typeof b[0] === 'string') { el = h('select', { class: 'sel', id }, b.map(v => h('option', { value: v, text: ALERT_CHOICE[v] || v }))); el.value = String(F.params[p] ?? b[0]); el.addEventListener('change', () => { F.params[p] = el.value; }); }
+      else { el = h('input', { class: 'inp', id, type: 'number', inputmode: 'decimal', step: ['period', 'fast', 'slow'].includes(p) ? '1' : 'any', min: String(b[0]), max: String(b[1]), value: String(F.params[p] ?? ''), placeholder: p === 'threshold' && !isRsi ? 'e.g. 150' : '' });
+        el.addEventListener('input', () => { F.params[p] = el.value; }); }
+      return h('div', { class: 'fld' }, h('label', { for: id, text: label }), el);
+    });
+    const freq = h('select', { class: 'sel', id: 'al-freq' }, h('option', { value: 'once', text: 'Once, then wait to be re-armed' }), h('option', { value: 'repeat', text: 'Every new occurrence (max once per daily bar)' }));
+    freq.value = F.frequency; freq.addEventListener('change', () => { F.frequency = freq.value; });
+    const noteIn = h('input', { class: 'inp', id: 'al-note', maxlength: String(L.note_max_length), placeholder: 'Optional note', value: F.note, autocomplete: 'off' });
+    noteIn.addEventListener('input', () => { F.note = noteIn.value; });
+    const exp = h('input', { class: 'inp', id: 'al-exp', type: 'date', value: F.expires_at });
+    exp.addEventListener('change', () => { F.expires_at = exp.value; });
+    const fld = (id, label, el, hint) => h('div', { class: 'fld' }, h('label', { for: id, text: label }), el, hint ? h('span', { class: 'dim scr-hint', text: hint }) : '');
+    const submit = h('button', { class: 'btn pri', type: 'submit', text: F.editing ? 'Save changes' : 'Create alert' });
+    const cancel = F.editing ? h('button', { class: 'btn', type: 'button', text: 'Cancel edit', onclick: () => { Object.assign(F, { editing: null, symbol: '', note: '', expires_at: '' }); msg.clear(); renderForm(); } }) : '';
+    formBox.replaceChildren(h('form', { class: 'al-form', 'aria-label': F.editing ? 'Edit alert' : 'New alert', onsubmit: e => { e.preventDefault(); saveAlert(); } },
+      h('div', { class: 'al-grid' }, fld('al-sym', 'Symbol', sym, F.editing ? 'The symbol of an existing alert cannot change.' : ''), fld('al-type', 'Condition', typeSel), ...params,
+        fld('al-freq', 'Trigger', freq), fld('al-note', 'Note', noteIn), fld('al-exp', 'Expires on (optional)', exp, 'Within one year.')),
+      h('div', { class: 'row', style: 'margin-top:10px' }, submit, cancel), msg));
+  }
+  function condFromForm() {   // same bounds as the server; the server validates again
+    const spec = C[F.type].params, cond = { type: F.type }, errs = [];
+    for (const [p, b] of Object.entries(spec)) {
+      const v = F.params[p];
+      if (typeof b[0] === 'string') { if (!b.includes(v)) errs.push(`Choose a ${ALERT_PARAM[p].toLowerCase()}.`); cond[p] = v; continue; }
+      const x = Number(v), label = p === 'threshold' && F.type.startsWith('rsi') ? 'RSI level' : ALERT_PARAM[p];
+      if (v === '' || v == null || !isFinite(x)) { errs.push(`${label} must be a number.`); continue; }
+      if (['period', 'fast', 'slow'].includes(p) && !Number.isInteger(x)) { errs.push(`${label} must be a whole number.`); continue; }
+      if (x < b[0] || x > b[1] || (p === 'threshold' && F.type.startsWith('price') && x <= 0)) { errs.push(`${label} must be between ${b[0]} and ${b[1]}${p === 'threshold' && F.type.startsWith('price') ? ' and above 0' : ''}.`); continue; }
+      cond[p] = x;
+    }
+    if (cond.fast != null && cond.slow != null && cond.fast >= cond.slow) errs.push('The fast period must be shorter than the slow period.');
+    return { cond, errs };
+  }
+  async function saveAlert() {
+    const { cond, errs } = condFromForm();
+    if (!F.editing && !F.symbol.trim()) errs.unshift('Enter a symbol.');
+    if (errs.length) { msg.err(errs.join(' ')); return; }
+    try {
+      if (F.editing) {
+        const a = await api(`/alerts/${enc(F.editing.id)}`, { condition: cond, frequency: F.frequency, note: F.note, expires_at: F.expires_at || null, revision: F.editing.revision }, 'PUT');
+        msg.ok(`Saved: ${a.symbol} · ${a.description}.`);
+      } else {
+        const a = await api('/alerts', { symbol: F.symbol.trim(), condition: cond, frequency: F.frequency, note: F.note, expires_at: F.expires_at || null });
+        msg.ok(`Created: ${a.symbol} · ${a.description}. It is checked on the next evaluation.`);
+      }
+      Object.assign(F, { editing: null, symbol: '', note: '', expires_at: '' });
+      await reload(); renderForm(); renderList(); renderHist();
+    } catch (x) { msg.err(x.message); if (x.code === 'stale_revision') { await reload(); renderList(); } }
+  }
+  function editAlert(a) {
+    Object.assign(F, { editing: a, symbol: a.symbol, type: a.condition.type, params: { ...a.condition }, frequency: a.frequency, note: a.note, expires_at: a.expires_at || '' });
+    delete F.params.type; msg.clear(); renderForm();
+    const t = $('#al-type'); if (t) { t.scrollIntoView({ block: 'center' }); t.focus(); }
+  }
+
+  // ---- list
+  const act = async (fn, okText) => { try { await fn(); runMsg.ok(okText); await reload(); renderList(); renderHist(); } catch (x) { runMsg.err(x.message); if (x.status === 409) { await reload(); renderList(); } } };
+  function actions(a) {
+    const box = h('div', { class: 'btn-group al-acts' });
+    const del = h('button', { class: 'btn sm', type: 'button', text: 'Delete…', 'aria-label': `Delete alert ${a.symbol} ${a.description}` });
+    del.addEventListener('click', () => {
+      box.replaceChildren(h('span', { class: 'dim', text: 'Delete? ' }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Yes, delete', onclick: () => act(() => api(`/alerts/${enc(a.id)}?revision=${a.revision}`, undefined, 'DELETE'), `Deleted the ${a.symbol} alert. Its past triggers stay in the history.`) }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Keep', onclick: () => { box.replaceWith(actions(a)); } }));
+      box.querySelector('button').focus();
+    });
+    box.append(h('button', { class: 'btn sm', type: 'button', text: 'Edit', 'aria-label': `Edit alert ${a.symbol} ${a.description}`, onclick: () => editAlert(a) }),
+      h('button', { class: 'btn sm', type: 'button', text: a.enabled ? 'Pause' : 'Resume', 'aria-label': `${a.enabled ? 'Pause' : 'Resume'} alert ${a.symbol} ${a.description}`,
+        onclick: () => act(() => api(`/alerts/${enc(a.id)}`, { enabled: !a.enabled, revision: a.revision }, 'PUT'), a.enabled ? 'Paused.' : 'Resumed.') }),
+      a.fired ? h('button', { class: 'btn sm', type: 'button', text: 'Re-arm', 'aria-label': `Re-arm alert ${a.symbol} ${a.description}`, onclick: () => act(() => api(`/alerts/${enc(a.id)}/rearm`, { revision: a.revision }), 'Re-armed: it will be checked again on the next evaluation.') }) : '', del);
+    return box;
+  }
+  function renderList() {
+    const rows = data.alerts;
+    const lr = data.last_run;
+    runBox.replaceChildren(h('span', { class: 'badge b-historical', title: 'Alerts use completed daily bars from the history provider; never live or intraday prices' }, '▤ Historical · completed daily bars'), ' ',
+      lr ? h('span', { class: 'dim', text: `Last evaluated ${tsLocal(lr.at)} · ${lr.alerts} alert${lr.alerts === 1 ? '' : 's'} on ${lr.symbols} symbol${lr.symbols === 1 ? '' : 's'} · ${lr.triggered} triggered · ${lr.provider_requests} download${lr.provider_requests === 1 ? '' : 's'}, ${lr.cache_hits} from cache${lr.status !== 'complete' ? ` · ${lr.status}` : ''}${lr.changed_meanwhile ? ` · ${lr.changed_meanwhile} edited during the run (not applied)` : ''}` })
+        : h('span', { class: 'dim', text: 'Not evaluated yet.' }));
+    if (!rows.length) { listBox.replaceChildren(empty('No alerts yet', 'Create one above, or use Alert… on a row in Watchlists.')); return; }
+    const cols = [
+      { k: 'symbol', h: 'Symbol', row: 1, get: r => r.symbol, f: r => h('a', { href: '#/research', title: `Open ${r.symbol} in Instrument Research`, onclick: e => { e.preventDefault(); openResearch(r.symbol); }, text: r.symbol }) },
+      { k: 'cond', h: 'Condition', get: r => r.description, f: r => h('div', { class: 'al-cond' }, h('span', { text: r.description }),
+          h('span', { class: 'dim', text: (r.frequency === 'once' ? 'Once' : 'Repeat') + (r.expires_at ? ` · expires ${r.expires_at}` : '') + (r.note ? ` · ${r.note}` : '') }), r.problem ? h('span', { class: 'dn', text: r.problem }) : '') },
+      { k: 'status', h: 'Status', get: r => Object.keys(ALERT_STATUS).indexOf(r.status), f: r => alertTag(r) },
+      { k: 'val', h: 'Last value', f: r => r.last_result && r.last_result !== 'ok' && r.last_result !== 'insufficient_data' ? h('span', { class: 'dn', title: r.last_reason || '', text: r.last_result.replace(/_/g, ' ') }) : h('span', { title: r.last_reason || '', text: fmtVals(r.last_values) }) },
+      { k: 'bar', h: 'Data bar', get: r => r.last_data_bar, f: r => r.last_data_bar ? h('span', { title: `Completed daily bar, exchange-local date (${r.timezone})`, text: `${r.last_data_bar} · ${tzShort(r.timezone)}` }) : '—' },
+      { k: 'evald', h: 'Last evaluated', get: r => r.last_evaluated_at, f: r => r.last_evaluated_at ? h('span', { title: tsLocal(r.last_evaluated_at), text: tsShort(r.last_evaluated_at) }) : h('span', { class: 'dim', title: r.last_reason || '', text: r.last_reason ? 'not checked' : 'not yet' }) },
+      { k: 'trig', h: 'Last triggered', get: r => r.last_triggered_at, f: r => r.last_triggered_at ? h('span', { title: `Bar ${r.last_triggered_bar}; triggered ${r.trigger_count} time${r.trigger_count === 1 ? '' : 's'}`, text: `${r.last_triggered_bar} (${r.trigger_count}×)` }) : '—' },
+      { k: 'act', h: '', f: r => actions(r) }];
+    listBox.replaceChildren(sortTable(cols, rows, { label: 'Alerts', page: 25, state: S.alSort || (S.alSort = { k: 'status', desc: false, page: 0 }) }));
+  }
+  function renderHist() {
+    const rows = data.history.map(x => ({ ...x, symbol: x.symbol }));
+    const clear = h('button', { class: 'btn sm', type: 'button', text: 'Clear history…', disabled: !rows.length });
+    const bar = h('div', { class: 'row al-histbar' }, clear);
+    clear.addEventListener('click', () => {
+      bar.replaceChildren(h('span', { class: 'dim', text: `Delete all ${rows.length} history entries? This cannot be undone. ` }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Yes, clear', onclick: () => act(() => api('/alerts/history', undefined, 'DELETE'), 'History cleared.') }),
+        h('button', { class: 'btn sm', type: 'button', text: 'Keep', onclick: () => renderHist() }));
+      bar.querySelector('button').focus();
+    });
+    if (!rows.length) { histBox.replaceChildren(bar, empty('No triggers yet', 'When an alert triggers it is recorded here with the bar it describes.')); return; }
+    const cols = [
+      { k: 'at', h: 'Triggered', get: r => r.triggered_at, f: r => tsLocal(r.triggered_at) },
+      { k: 'bar', h: 'Daily bar', get: r => r.bar, f: r => `${r.bar} · ${tzShort(r.timezone)}` },
+      { k: 'symbol', h: 'Symbol', row: 1, get: r => r.symbol, f: r => r.symbol },
+      { k: 'desc', h: 'Condition', get: r => r.description, f: r => r.description },
+      { k: 'vals', h: 'Values', f: r => fmtVals(r.values) }];
+    histBox.replaceChildren(bar, sortTable(cols, rows, { label: 'Alert history', page: 25, state: { k: 'at', desc: true, page: 0 } }));
+  }
+
+  // ---- evaluation
+  const evalBtn = h('button', { class: 'btn pri', type: 'button', text: 'Evaluate now' }), prog = h('progress', { max: '1', value: '0', class: 'scr-prog', hidden: true, 'aria-label': 'Evaluation progress' });
+  const ctl = { dead: false };
+  window.addEventListener('hashchange', () => { ctl.dead = true; }, { once: true });
+  async function evaluate(auto) {
+    evalBtn.disabled = true; prog.hidden = false; prog.value = 0; runMsg.clear();
+    try {
+      const j0 = await api('/alerts/evaluate', {});
+      const j = await pollJob(j0.id, x => { const p = x.progress || {}; prog.max = Math.max(1, p.total || 1); prog.value = p.done || 0;
+        runMsg.className = 'wl-msg'; runMsg.textContent = x.status === 'queued' ? 'Queued behind a screener scan…' : `Checking ${p.done || 0} of ${p.total || 0} symbols · ${p.provider_requests || 0} downloads · ${p.cache_hits || 0} from cache`; }, ctl);
+      if (!j || ctl.dead) return;
+      if (j.status === 'failed' || j.status === 'timeout') throw new Error(j.error || 'The evaluation did not finish.');
+      await reload(); renderList(); renderHist();
+      const lr = data.last_run;
+      if (lr) runMsg.ok(`${auto ? 'Evaluated automatically' : 'Evaluated'}: ${lr.triggered} triggered${lr.skipped ? `, ${lr.skipped} not checked (limits)` : ''}${lr.errors ? `, ${lr.errors} with data errors` : ''}.`);
+    } catch (x) { if (!ctl.dead) runMsg.err(x.message); }
+    finally { if (!ctl.dead) { evalBtn.disabled = false; prog.hidden = true; } }
+  }
+  evalBtn.addEventListener('click', () => evaluate(false));
+
+  top.replaceChildren(storageNote(data.durability),
+    panel(F.editing ? 'Edit alert' : 'New alert', formBox, `Up to ${L.max_alerts} alerts, ${L.max_per_symbol} per symbol. A duplicate (same symbol and condition) is refused.`),
+    panel('Your alerts', [h('div', { class: 'row al-toolbar' }, evalBtn, prog, runBox), runMsg, listBox],
+      'Rules: each alert is checked on completed daily bars only (a bar still trading is ignored); every new bar since its last check is examined, up to 10. It triggers at most once per bar. “Above/below” alerts trigger when the condition becomes true and re-arm only after it has been false on a later bar; crossings and breakouts trigger on the bar they happen. “Once” alerts stop after their first trigger until you re-arm them.', null, 'minw0'),
+    panel('Trigger history', histBox, `The latest ${L.history_max} triggers are kept. Times are your local time; daily bars are exchange-local dates.`, null, 'minw0'));
+  renderForm(); renderList(); renderHist();
+  if (pend && pend.symbol) { const t = $('#al-type'); if (t) t.focus(); }
+  const evaluable = data.alerts.some(a => ['active', 'insufficient_data'].includes(a.status) || (a.status === 'triggered' && a.frequency === 'repeat'));
+  const stale = !data.last_run || Date.now() - new Date(data.last_run.at).getTime() > 15 * 60 * 1000;
+  if (evaluable && stale && (!S.alAutoAt || Date.now() - S.alAutoAt > 15 * 60 * 1000)) { S.alAutoAt = Date.now(); evaluate(true); }
 };
 
 VIEWS.forecast = async root => {
@@ -1868,13 +2144,46 @@ VIEWS.health = async root => {
   } catch (e) { body.replaceChildren(errBox(e)); }
 };
 
+async function drawWorkstationData(box) {
+  box.replaceChildren(loading('Checking storage…'));
+  let st; try { st = await api('/workstation/storage'); } catch (e) { box.replaceChildren(errBox(e)); return; }
+  const d = st.durability, msg = msgLine();
+  const NAMES = { watchlists: 'Watchlists', screener_presets: 'Screener presets', alerts: 'Alerts' };
+  const rows = Object.entries(st.stores).map(([k, v]) => ({ k, ...v }));
+  const dl = h('button', { class: 'btn', type: 'button', text: '⤓ Download backup', onclick: async () => { dl.disabled = true; try { await downloadFrom('/workstation/backup', 'workstation-backup.json'); msg.ok('Backup downloaded. Keep it somewhere safe.'); } catch (x) { msg.err(x.message); } finally { dl.disabled = false; } } });
+  const file = h('input', { type: 'file', id: 'ws-restore-file', accept: 'application/json,.json', class: 'inp' });
+  const sure = h('input', { type: 'checkbox', id: 'ws-restore-ok' });
+  const go2 = h('button', { class: 'btn', type: 'button', text: 'Restore backup', disabled: true });
+  const sync = () => { go2.disabled = !(file.files && file.files.length && sure.checked); };
+  file.addEventListener('change', sync); sure.addEventListener('change', sync);
+  go2.addEventListener('click', async () => {
+    const f = file.files[0]; if (!f) return;
+    if (f.size > 200 * 1024) { msg.err('This file is larger than 200 KB, the maximum backup size.'); return; }
+    go2.disabled = true;
+    try {
+      let backup; try { backup = JSON.parse(await f.text()); } catch { throw new Error('This file is not valid JSON.'); }
+      const r = await api('/workstation/restore', { backup, replace: true });
+      msg.ok(`Restored: ${Object.entries(r.restored).map(([k, n]) => `${n} ${NAMES[k].toLowerCase()}`).join(', ')}. ${r.note}`);
+      WL.data = null; sure.checked = false; file.value = ''; setTimeout(() => drawWorkstationData(box), 1500);
+    } catch (x) { msg.err(x.message); } finally { sync(); }
+  });
+  box.replaceChildren(note(d.durable === false ? 'warn' : '', h('b', { text: d.durable === false ? 'Not persistent. ' : d.durable ? 'Persistent storage. ' : 'Local disk. ' }), d.note),
+    table([{ h: 'Saved data', f: r => NAMES[r.k] || r.k }, { h: 'State', f: r => !r.exists ? 'nothing saved yet' : r.readable ? 'saved' : h('span', { class: 'dn', text: 'unreadable — recover it on its page' }) },
+      { h: 'Size', num: 1, f: r => r.bytes ? `${nf(r.bytes / 1024, 1)} KB` : '—' }], rows, { label: 'Workstation data files' }),
+    h('div', { class: 'row', style: 'margin-top:10px;align-items:flex-end' }, dl,
+      h('div', { class: 'fld' }, h('label', { for: 'ws-restore-file', text: 'Restore from a backup file' }), file),
+      h('label', { class: 'pc-chk', for: 'ws-restore-ok' }, sure, 'Replace my current watchlists, presets and alerts'), go2), msg);
+}
+
 VIEWS.settings = async root => {
   root.append(h('h1', { text: 'Settings' }), h('p', { class: 'sub', text: 'Server settings and secrets live in .env and need a restart. Nothing secret is shown or stored in the browser; the preferences below are non-secret and stay in this browser.' }));
   const pr = panel('Browser preferences', h('form', { class: 'row', onsubmit: e => { e.preventDefault(); prefs.refresh = +e.target.rf.value; prefs.period = e.target.pp.value; store.set('ws.prefs', prefs); $('#refresh').value = prefs.refresh; schedule(); setTheme(e.target.th.value); e.target.after(note('ok', 'Saved in this browser.')); } },
     h('div', { class: 'fld' }, h('label', { for: 'th', text: 'Color theme' }), h('select', { class: 'sel', id: 'th', name: 'th' }, [['auto', 'Auto (system)'], ['dark', 'Dark (graphite)'], ['light', 'Light (paper)']].map(([v, t]) => h('option', { value: v, selected: getTheme() === v, text: t })))),
     h('div', { class: 'fld' }, h('label', { for: 'rf', text: 'Quote auto-refresh' }), h('select', { class: 'sel', id: 'rf', name: 'rf' }, [[0, 'Off (manual)'], [15, '15 s'], [30, '30 s'], [60, '1 min'], [300, '5 min']].map(([v, t]) => h('option', { value: v, selected: Number(prefs.refresh) === v, text: t })))),
     h('div', { class: 'fld' }, h('label', { for: 'pp', text: 'Default chart range' }), h('select', { class: 'sel', id: 'pp', name: 'pp' }, ['1mo', '3mo', '6mo', '1y', '2y', '5y'].map(p => h('option', { value: p, selected: p === prefs.period, text: p })))), h('button', { class: 'btn', type: 'submit', text: 'Save' })), 'Auto-refresh only re-fetches quotes; it never retrains models and pauses while the tab is hidden.', null, 'c12');
-  const body = h('div', { class: 'c12' }); root.append(bento(pr, body));
+  const dataBox = h('div', {}), dataPanel = panel('Workstation data & backup', dataBox, 'The backup file contains only your watchlists, screener presets and alerts (with their history). No prices, portfolio, broker, AI or server settings, and no file paths.', null, 'c12');
+  const body = h('div', { class: 'c12' }); root.append(bento(pr, dataPanel, body));
+  drawWorkstationData(dataBox);
   try {
     const s = await api('/settings'), kv = o => h('dl', { class: 'kv' }, Object.entries(o).flatMap(([k, v]) => [h('dt', { text: k.replace(/_/g, ' ') }), h('dd', { text: v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v) })]));
     body.append(bento(panel('Data sources', kv(s.data), null, null, 'c6'), panel('Models', kv(s.models), null, null, 'c6'), panel('Risk & trading', kv({ ...s.risk, ...s.trading }), 'Paper is the default. Live trading needs ENABLE_LIVE_TRADING=true AND a 32+ character WEBAPP_LIVE_TRADING_TOKEN, and is available only through the gated classic flow.', null, 'c6'),
@@ -1980,7 +2289,7 @@ window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); v
 /* ---------------------------------------------------------------- keyboard shortcuts */
 // "/" symbol box · "?" shortcut list · "g" then a letter jumps to a section. Ignored while typing in a field,
 // with Ctrl/Alt/Meta held (browser and OS shortcuts win), and while a modal dialog is open.
-const NAV_KEYS = { o: 'overview', r: 'research', w: 'watchlists', n: 'screener', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', h: 'health', s: 'settings' };
+const NAV_KEYS = { o: 'overview', r: 'research', w: 'watchlists', n: 'screener', l: 'alerts', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', h: 'health', s: 'settings' };
 let gPressedAt = 0, kbdReturnFocus = null;
 function openShortcuts() {
   const d = $('#kbd-help'); if (!d || d.open) return;

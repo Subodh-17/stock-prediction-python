@@ -25,6 +25,7 @@ import chart_data as cd                      # noqa: E402
 import config                                # noqa: E402
 import forecast_service as fs                # noqa: E402
 import indicators                            # noqa: E402
+import json_store                            # noqa: E402
 import market_data as md                     # noqa: E402
 import screener as sc                        # noqa: E402
 import watchlists as wl                      # noqa: E402
@@ -250,11 +251,11 @@ def test_failed_write_changes_nothing_and_leaves_no_temp_files(monkeypatch):
         if dst == config.WATCHLIST_PATH:
             raise OSError("disk full at C:\\Users\\someone\\secret")
         return real(src, dst)
-    monkeypatch.setattr(wl.os, "replace", boom)
+    monkeypatch.setattr(json_store.os, "replace", boom)   # the shared store (Sprint 4) does the write
     with pytest.raises(wl.StorageError) as e:
         wl.add_symbol(wl.DEFAULT_ID, "MSFT")
     assert "Users" not in str(e.value) and "disk full" not in str(e.value)
-    monkeypatch.setattr(wl.os, "replace", real)
+    monkeypatch.setattr(json_store.os, "replace", real)
     assert file_bytes(config.WATCHLIST_PATH) == before
     d = os.path.dirname(config.WATCHLIST_PATH)
     assert not [f for f in os.listdir(d) if f.endswith(".tmp")]
@@ -827,7 +828,7 @@ def test_persistence_errors_are_safe_and_recoverable_through_the_api(client, mon
     assert r.status_code == 200 and r.get_json()["recovered_from"] == "fresh"
     assert os.path.dirname(str(config.WATCHLIST_PATH)) not in r.get_data(as_text=True)
     assert client.post("/api/v2/watchlists/recover").status_code == 409
-    monkeypatch.setattr(wl, "_atomic_write", lambda *a, **k: (_ for _ in ()).throw(wl.StorageError("Could not save watchlists (OSError). Nothing was changed.")))
+    monkeypatch.setattr(json_store, "atomic_write", lambda *a, **k: (_ for _ in ()).throw(wl.StorageError("Could not save watchlists (OSError). Nothing was changed.")))
     r = client.post("/api/v2/watchlists", json={"name": "Nope"})
     assert r.status_code == 500 and r.get_json()["error"] == "storage_error"
 
