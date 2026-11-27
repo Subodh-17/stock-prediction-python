@@ -264,6 +264,13 @@ def test_preset_names_and_limits(monkeypatch):
         ps.duplicate(ps.list_all()["presets"][0]["id"])
 
 
+def test_preset_duplicate_long_name_with_boundary_space():
+    spaced = ps.create("A" * 47 + " BBBBB", {"universe": "us_large_caps"})
+    copy = ps.duplicate(spaced["id"])
+    assert copy["name"] == "A" * 47 + " (copy)"
+    assert ps.get(copy["id"])["name"] == copy["name"]
+
+
 def test_preset_pointing_at_a_deleted_watchlist_is_flagged_not_silently_used():
     w = wl.create("Temp"); wl.add_symbol(w["id"], "AAPL")
     p = ps.create("WL scan", {"universe": "watchlist", "watchlist_id": w["id"]})
