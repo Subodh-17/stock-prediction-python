@@ -47,9 +47,9 @@ def test_every_page_and_asset_renders(env):
     html = r.get_data(as_text=True)
     assert "Run Prediction" in html and 'name="ticker"' in html and 'name="csrf-token"' in html
     for href in re.findall(r'href="#/(\w+)"', html):
-        assert href in {"overview", "research", "watchlists", "screener", "forecast", "evaluation", "backtest", "ai",
-                        "portfolio", "risk", "health", "settings"}
-    assert len(set(re.findall(r'href="#/(\w+)"', html))) == 12      # Sprint 3 added Watchlists and Market Screener
+        assert href in {"overview", "research", "watchlists", "screener", "alerts", "forecast", "evaluation", "backtest",
+                        "ai", "portfolio", "risk", "health", "settings"}
+    assert len(set(re.findall(r'href="#/(\w+)"', html))) == 13      # Sprint 3: Watchlists, Market Screener; Sprint 4: Alerts
     js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
     for view in set(re.findall(r'href="#/(\w+)"', html)):
         assert f"VIEWS.{view} =" in js, f"nav link #{view} has no implementation"

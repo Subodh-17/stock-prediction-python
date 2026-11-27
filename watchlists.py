@@ -25,20 +25,13 @@ Integrity
 """
 from __future__ import annotations
 
-import copy
-import json
-import os
 import re
 import secrets
-import tempfile
-import threading
-import time
 import unicodedata
-from contextlib import contextmanager
-from datetime import datetime, timezone
-from typing import Callable, Iterator, Optional
+from typing import Callable, Optional
 
 import config
+import json_store
 import market_data
 
 VERSION = 1
@@ -48,38 +41,14 @@ NAME_MAX = 40
 SYMBOL_INPUT_MAX = 24            # same bound as the workstation's symbol box
 _ID_RE = re.compile(r"^wl_[a-z0-9]{1,24}$")
 _NAME_RE = re.compile(r"^[\w .,&()'+#/:-]+$", re.UNICODE)
-_LOCK = threading.RLock()
-_OS_LOCK_TIMEOUT_SECONDS = 5.0
-_REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.15)   # Windows: another program may briefly hold the file open
 
 
-class WatchlistError(Exception):
-    """A failure whose message is safe to show to the user. `status` is the HTTP status the API returns."""
-    status = 400
-    code = "invalid_input"
-
-    def __init__(self, message: str, code: Optional[str] = None, status: Optional[int] = None):
-        super().__init__(message)
-        if code:
-            self.code = code
-        if status:
-            self.status = status
-
-
-class NotFound(WatchlistError):
-    status, code = 404, "not_found"
-
-
-class Conflict(WatchlistError):
-    status, code = 409, "conflict"
-
-
-class StateUnreadable(WatchlistError):
-    status, code = 503, "state_unreadable"
-
-
-class StorageError(WatchlistError):
-    status, code = 500, "storage_error"
+# Errors are the shared store's classes (json_store), so one API handler maps watchlist, preset and alert errors alike.
+WatchlistError = json_store.StoreError
+NotFound = json_store.NotFound
+Conflict = json_store.Conflict
+StateUnreadable = json_store.StateUnreadable
+StorageError = json_store.StorageError
 
 
 # --------------------------------------------------------------------------------------------- validation
@@ -116,16 +85,8 @@ def clean_name(raw) -> str:
     return name
 
 
-def _revision_arg(value) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise WatchlistError("revision must be a non-negative integer.", "invalid_input")
-    return value
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+_revision_arg = json_store.revision_arg
+_now_iso = json_store.now_iso
 
 
 # --------------------------------------------------------------------------------------------- document
@@ -183,136 +144,16 @@ def _path() -> str:
     return config.WATCHLIST_PATH
 
 
-@contextmanager
-def _os_lock(lock_path: str) -> Iterator[None]:
-    """Exclusive advisory lock on a sidecar file (msvcrt on Windows, flock elsewhere), bounded wait."""
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError as e:
-        raise StorageError(f"Could not open the watchlist lock file ({type(e).__name__}).") from None
-    try:
-        if os.name == "nt":
-            import msvcrt
-            deadline = time.monotonic() + _OS_LOCK_TIMEOUT_SECONDS
-            while True:
-                try:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() > deadline:
-                        raise StorageError("Timed out waiting for the watchlist file lock (another process holds it).",
-                                           status=503) from None
-                    time.sleep(0.005)
-            try:
-                yield
-            finally:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+_STORE = json_store.JsonDocStore("watchlists", _path, lambda: _fresh_doc(), lambda d: _validate_doc(d),
+                                 legacy_path=lambda: config.WATCHLIST_LEGACY_PATH or None)
 
 
-@contextmanager
-def _locked() -> Iterator[str]:
-    path = _path()
-    with _LOCK:
-        with _os_lock(path + ".lock"):
-            yield path
-
-
-def _read_raw(path: str) -> Optional[bytes]:
-    try:
-        with open(path, "rb") as f:
-            return f.read(2_000_000)
-    except FileNotFoundError:
-        return None
-    except OSError as e:
-        raise StorageError(f"Could not read the watchlist file ({type(e).__name__}).") from None
-
-
-def _parse(raw: bytes) -> dict:
-    try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise StateUnreadable("The saved watchlists file is not valid JSON. It has not been changed. "
-                              "Use Recover to set it aside and continue.") from None
-    why = _validate_doc(doc)
-    if why:
-        raise StateUnreadable(f"The saved watchlists file is not usable ({why}). It has not been changed. "
-                              f"Use Recover to set it aside and continue.")
-    return doc
-
-
-def _load(path: str) -> dict:
-    raw = _read_raw(path)
-    return _fresh_doc() if raw is None else _parse(raw)
-
-
-def _serialize(doc: dict) -> bytes:
-    return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-
-
-def _atomic_write(path: str, data: bytes) -> None:
-    directory = os.path.dirname(os.path.abspath(path))
-    try:
-        os.makedirs(directory, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory)
-    except OSError as e:
-        raise StorageError(f"Could not save watchlists ({type(e).__name__}).") from None
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        for delay in (*_REPLACE_RETRY_DELAYS, None):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
-    except BaseException as e:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        if isinstance(e, OSError):
-            raise StorageError(f"Could not save watchlists ({type(e).__name__}). Nothing was changed.") from None
-        raise
-
-
-def _save(path: str, doc: dict, previous: Optional[bytes]) -> None:
-    why = _validate_doc(doc)
-    if why:                                    # a bug, never user input: refuse rather than persist a bad document
-        raise StorageError("Refusing to save an invalid watchlist document.")
-    if previous is not None:
-        try:
-            _atomic_write(path + ".bak", previous)
-        except StorageError:
-            pass                               # the backup is best effort; the main write below is what matters
-    _atomic_write(path, _serialize(doc))
+def _load(path: Optional[str] = None) -> dict:
+    return _STORE.load()
 
 
 def _mutate(fn: Callable[[dict], object]):
-    """Run fn(doc) on a private copy under the locks; persist only if fn returns without raising."""
-    with _locked() as path:
-        raw = _read_raw(path)
-        doc = _fresh_doc() if raw is None else _parse(raw)
-        work = copy.deepcopy(doc)
-        result = fn(work)
-        work["revision"] = doc["revision"] + 1
-        _save(path, work, raw)
-        return result, work
+    return _STORE.mutate(fn)
 
 
 def _find(doc: dict, wid) -> dict:
@@ -349,7 +190,8 @@ def limits() -> dict:
 def _listing(doc: dict) -> dict:
     return {"watchlists": [_public(w, doc) for w in doc["watchlists"]], "default_id": doc["default_id"],
             "revision": doc["revision"], "limits": limits(),
-            "storage": "Saved on this server in a local file (single-user). Not synced between servers."}
+            "storage": "Saved on this server in a local file (single-user). Not synced between servers.",
+            "durability": json_store.durability()}
 
 
 # --------------------------------------------------------------------------------------------- operations
@@ -465,30 +307,5 @@ def symbols_of(wid: str) -> list:
 def recover() -> dict:
     """Only when the stored file is unreadable: move it aside (never deleted), then restore the last good backup if it
     is valid, otherwise start a fresh default watchlist. Refused (409) when the current file is fine."""
-    with _locked() as path:
-        raw = _read_raw(path)
-        if raw is None:
-            raise Conflict("There is no saved watchlist file to recover; nothing was changed.", "nothing_to_recover")
-        try:
-            _parse(raw)
-            raise Conflict("The saved watchlists are readable; nothing to recover.", "nothing_to_recover")
-        except StateUnreadable:
-            pass
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        aside = f"{path}.corrupt-{stamp}"
-        try:
-            os.replace(path, aside)
-        except OSError as e:
-            raise StorageError(f"Could not move the unreadable file aside ({type(e).__name__}); nothing was changed.") from None
-        restored, doc = "fresh", None
-        bak = _read_raw(path + ".bak")
-        if bak is not None:
-            try:
-                doc, restored = _parse(bak), "backup"
-            except StateUnreadable:
-                doc = None
-        if doc is None:
-            doc = _fresh_doc()
-        _atomic_write(path, _serialize(doc))
-        return {**_listing(doc), "recovered_from": restored,
-                "preserved_as": os.path.basename(aside)}   # file name only: no directory is disclosed
+    doc, restored, aside = _STORE.recover()
+    return {**_listing(doc), "recovered_from": restored, "preserved_as": aside}

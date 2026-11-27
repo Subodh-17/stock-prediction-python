@@ -1034,3 +1034,21 @@ kbd {
 .fld[hidden], .row[hidden], form[hidden], .note[hidden], .scr-progrow[hidden], .btn[hidden] { display: none; }
 @media (max-width: 1160px) { .scr-grp.wide .scr-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 860px) { .scr-grp.wide { grid-column: auto; } .scr-fields, .scr-grp.wide .scr-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ─── Sprint 4: alerts, screener presets, export, backup ──────────────── */
+.al-form .al-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; align-items: start; }
+.al-grid .inp, .al-grid .sel { width: 100%; min-width: 0; }
+.al-toolbar { align-items: center; margin-bottom: 6px; }
+.al-run { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; min-width: 0; }
+.al-cond { display: flex; flex-direction: column; gap: 2px; white-space: normal; min-width: 180px; }
+.st-table td:has(> .al-acts) { white-space: normal; }
+.al-acts { flex-wrap: wrap; min-width: 0; }
+.al-histbar { justify-content: flex-end; align-items: center; margin-bottom: 6px; }
+.scr-presets { align-items: flex-end; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.scr-presets .sel { min-width: 180px; max-width: 100%; }
+.scr-presets .inp { width: 180px; max-width: 100%; }
+.scr-export { justify-content: flex-end; align-items: center; margin-bottom: 4px; }
+.pc-chk[for] { cursor: pointer; }
+span.row[hidden], .al-acts[hidden] { display: none; }
+@media (max-width: 860px) { .scr-presets .sel, .scr-presets .inp { width: 100%; min-width: 0; } .scr-presets .fld { flex: 1 1 100%; } }
+.c12.minw0 > .pan + .pan, .c12.minw0 > .note + .pan { margin-top: 14px; }
