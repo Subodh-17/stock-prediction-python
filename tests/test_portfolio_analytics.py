@@ -140,6 +140,8 @@ def test_drawdown_peak_trough_recovery_and_duration():
     assert never["recovery_date"] is None and never["recovered"] is False
     crash = pa.drawdown_stats(np.array([-0.9, -0.5]), ["a", "b", "c"])
     assert crash["max_drawdown_pct"] == pytest.approx(-95.0, abs=1e-9)
+    flat_up = pa.drawdown_stats(np.full(5, 0.01), ["d0", "d1", "d2", "d3", "d4", "d5"])
+    assert flat_up["max_drawdown_pct"] == 0.0 and flat_up["recovery_date"] is None and flat_up["recovered"] is True
 
 
 def test_beta_correlation_and_tracking_error():
@@ -440,3 +442,23 @@ def test_holdings_beyond_the_limit_are_reported_and_downloads_are_bounded(env, m
     assert len(out["holdings"]) == 3 and out["not_analysed"] == ["MSFT", "AAPL"]
     assert out["totals"]["available"] is False and "analysis limit" in out["totals"]["reason"]
     assert len(env["calls"]) <= 4 and out["data"]["downloads"] <= 4
+
+
+def test_closed_reconciled_tickers_do_not_evict_active_holdings(env, monkeypatch):
+    monkeypatch.setattr(pa, "MAX_HOLDINGS", 3)
+    days = pd.bdate_range(end="2025-03-03", periods=100)
+    held = ["MSFT", "NVDA", "TSLA"]
+    for s in held + ["AAPL"]:
+        env["frames"][s] = frame(np.linspace(100, 120, len(days)), dates=days)
+    write_trades(config.TRADE_LOG_PATH, [
+        (days[10].date().isoformat() + "T10:00:00", "MSFT", "BUY", 5, 100.0),
+        (days[11].date().isoformat() + "T10:00:00", "AAPL", "BUY", 5, 100.0),
+        (days[12].date().isoformat() + "T10:00:00", "AAPL", "SELL", 5, 105.0),
+        (days[13].date().isoformat() + "T10:00:00", "NVDA", "BUY", 5, 100.0),
+        (days[14].date().isoformat() + "T10:00:00", "TSLA", "BUY", 5, 100.0),
+    ])
+    env["setup"]({s: 5 for s in held}, 5025.0, {s: (120.0, 119.0, "USD") for s in held}, avg={s: 100.0 for s in held})
+    out = run(env, benchmark="none")
+    assert out["risk"]["available"] is True and len(out["risk"]["holdings"]) == 3
+    assert out["performance"]["available"] is False and "AAPL" in out["performance"]["reason"]
+    assert out["data"]["downloads"] <= 3

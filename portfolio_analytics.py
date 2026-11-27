@@ -258,14 +258,14 @@ def drawdown_stats(returns: np.ndarray, dates: List[str]) -> dict:
     dd = w / peak - 1
     trough = int(np.argmin(dd))
     peak_i = int(np.argmax(w[:trough + 1])) if trough > 0 else 0
-    rec = next((j for j in range(trough + 1, len(w)) if w[j] >= w[peak_i]), None)
+    rec = next((j for j in range(trough + 1, len(w)) if w[j] >= w[peak_i]), None) if dd[trough] < -1e-12 else None
     longest = run = 0
     for x in dd:
         run = run + 1 if x < -1e-12 else 0
         longest = max(longest, run)
     return {"max_drawdown_pct": _r(dd[trough] * 100, 3), "peak_date": dates[peak_i], "trough_date": dates[trough],
             "recovery_date": dates[rec] if rec is not None else None,
-            "recovered": bool(rec is not None or dd[trough] == 0),
+            "recovered": bool(rec is not None or dd[trough] >= -1e-12),
             "longest_drawdown_days": longest, "current_drawdown_pct": _r(dd[-1] * 100, 3),
             "series": [{"t": d, "drawdown_pct": _r(x * 100, 4)} for d, x in zip(dates, dd)]}
 
@@ -555,7 +555,11 @@ def build(params: dict, *, svc=None, now: Optional[datetime] = None) -> dict:
     # currency; actual performance needs a reconciled trade log. Otherwise nothing is downloaded.
     syms = [r["symbol"] for r in rows] if (rows and tot["available"]) else []
     if rec["status"] == "reconciled":
-        syms = sorted(set(syms) | {f["ticker"] for f in rec["fills"]})[:MAX_HOLDINGS]
+        seen = set(syms)
+        for t in sorted({f["ticker"] for f in rec["fills"]}):
+            if t not in seen and len(syms) < MAX_HOLDINGS:
+                seen.add(t)
+                syms.append(t)
     fetch = syms + ([bench] if bench_label and syms else [])
     hist, problems, io = load_histories(fetch, svc, now) if fetch else ({}, {}, {"downloads": 0, "cache_hits": 0})
     risk = hypothetical_risk(rows, tot, hist, problems, params["rf"])
