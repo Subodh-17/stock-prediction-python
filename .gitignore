@@ -83,3 +83,7 @@ outputs/*
 .alerts.json
 .alerts.json.*
 .watchlists.json.*
+
+# Sprint 6: research notes, theses and snapshots (instance state, like watchlists)
+.research.json
+.research.json.*

@@ -196,7 +196,15 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | POST | `/alerts/<id>/rearm`, `/alerts/evaluate`, `/alerts/recover` | Re-arm a triggered once-alert; evaluate (`202` + job); recover |
 | DELETE | `/alerts/history` | Clear the trigger history |
 | GET | `/workstation/storage`, `/workstation/backup` | Storage durability and file states; download a backup |
-| POST | `/workstation/restore` | `{backup, replace: true}` -- restore watchlists, presets and alerts from a backup |
+| POST | `/workstation/restore` | `{backup, replace: true}` -- restore watchlists, presets, alerts and (Sprint 6) research from a backup; this route accepts bodies up to 2.2 MB |
+| GET | `/research/capabilities` | Research limits, technical rules, storage durability |
+| GET | `/research/fundamentals?symbol=&refresh=1`, `/research/technical?symbol=` | Read-only provider data (metric contract with period, basis, kind, formula, status) and rule-based technical context; rate limited when uncached |
+| GET | `/research/summary?symbols=`, `/research/compare?symbols=` | Watchlist research status (store and cache only, no downloads); comparison of 2-4 symbols with mismatch flags, no ranking |
+| GET, POST | `/research/notes`, `/research/theses` | List/search; create (`201`) |
+| GET, PUT, DELETE | `/research/notes/<id>`, `/research/theses/<id>` | Read; edit `{…, revision}` (`409` if stale, `400` if missing); delete `?revision=` |
+| GET | `/research/history?symbol=`, `/research/export.md?symbol=` | Research activity, thesis revisions and snapshots; Markdown download |
+| POST, GET, DELETE | `/research/snapshots`, `/research/snapshots/<id>` | Server-built snapshot of current provider data; read; delete |
+| POST | `/research/recover` | Recover an unreadable research file. Full reference: [SPRINT6_RESEARCH_INTELLIGENCE.md](SPRINT6_RESEARCH_INTELLIGENCE.md#7-api-apiv2) |
 | GET | `/news?symbol=` | Headlines from `NEWS_FEEDS`, or `status: not_configured` |
 | POST | `/forecast` | `{symbol, period, epochs, walk_forward}` -> `202` + job (background) |
 | POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`) |

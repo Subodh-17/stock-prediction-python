@@ -412,3 +412,23 @@ ALERTS_MIN_EVAL_INTERVAL_SECONDS = _env_float("ALERTS_MIN_EVAL_INTERVAL_SECONDS"
 # Sprint 5: portfolio analytics (read-only). Annual risk-free rate (%) used in Sharpe ratios unless a request passes rf.
 # Default 0, the same convention as BACKTEST_RISK_FREE_RATE_ANNUAL_PCT: Sharpe is then excess return over zero.
 PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT = _env_float("PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT", 0.0)
+
+# Sprint 6: research workspace (fundamentals, notes, theses). Read-only with respect to trading: nothing here can place,
+# change or cancel an order, or touch the paper portfolio.
+# Fundamentals come from the existing Yahoo provider (yfinance; no key). One result per instrument is cached for
+# FUNDAMENTALS_TTL_SECONDS (statements change quarterly); failures are not retried for FUNDAMENTALS_FAILURE_TTL_SECONDS;
+# at most FUNDAMENTALS_CONCURRENCY provider calls run at a time across all requests.
+FUNDAMENTALS_TTL_SECONDS = _env_float("FUNDAMENTALS_TTL_SECONDS", 12 * 3600)
+FUNDAMENTALS_FAILURE_TTL_SECONDS = _env_float("FUNDAMENTALS_FAILURE_TTL_SECONDS", 120)
+FUNDAMENTALS_CONCURRENCY = max(1, min(6, int(_env_float("FUNDAMENTALS_CONCURRENCY", 3))))
+# Research notes / theses / snapshots: one JSON document (json_store), in WORKSTATION_DATA_DIR like the other stores.
+RESEARCH_PATH = _data_file("RESEARCH_PATH", ".research.json")
+RESEARCH_LEGACY_PATH = _legacy_file("RESEARCH_PATH", ".research.json")
+RESEARCH_MAX_BYTES = int(_env_float("RESEARCH_MAX_BYTES", 1_000_000))          # whole document, serialised
+RESEARCH_MAX_NOTES = int(_env_float("RESEARCH_MAX_NOTES", 1000))
+RESEARCH_MAX_NOTES_PER_SYMBOL = int(_env_float("RESEARCH_MAX_NOTES_PER_SYMBOL", 200))
+RESEARCH_MAX_THESES = int(_env_float("RESEARCH_MAX_THESES", 200))
+RESEARCH_MAX_THESES_PER_SYMBOL = int(_env_float("RESEARCH_MAX_THESES_PER_SYMBOL", 20))
+RESEARCH_MAX_REVISIONS = int(_env_float("RESEARCH_MAX_REVISIONS", 50))          # kept per thesis (oldest pruned, counted)
+RESEARCH_MAX_SNAPSHOTS_PER_SYMBOL = int(_env_float("RESEARCH_MAX_SNAPSHOTS_PER_SYMBOL", 10))
+RESEARCH_COMPARE_MAX_SYMBOLS = int(_env_float("RESEARCH_COMPARE_MAX_SYMBOLS", 4))

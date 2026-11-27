@@ -166,7 +166,7 @@ def test_backup_round_trip_and_restore_safety(tmp_path):
     x = al.create("AAPL", {"type": "price_above", "threshold": 100})
     b = wb.export()
     text = json.dumps(b)
-    assert b["format"] == wb.FORMAT and set(b["stores"]) == {"watchlists", "screener_presets", "alerts"}
+    assert b["format"] == wb.FORMAT and set(b["stores"]) == {"watchlists", "screener_presets", "alerts", "research"}   # Sprint 6
     for bad in (str(tmp_path), ROOT, "paper", "cash", "holdings", "api_key"):
         assert bad not in text, bad
     wl.delete(a["id"]); ps.delete(p["id"]); al.delete(x["id"])
@@ -180,7 +180,7 @@ def test_backup_round_trip_and_restore_safety(tmp_path):
     assert wl.list_all()["watchlists"][0]["name"] == "Default" and len(wl.list_all()["watchlists"]) == 1   # untouched
     rev_before = wl.list_all()["revision"]
     out = wb.restore(json.loads(text), replace=True)
-    assert out["restored"] == {"watchlists": 2, "screener_presets": 1, "alerts": 1}
+    assert out["restored"] == {"watchlists": 2, "screener_presets": 1, "alerts": 1, "research": 0}   # Sprint 6: research store
     assert wl.get(a["id"])["symbols"] == ["AAPL"] and ps.get(p["id"])["name"] == "Oversold" and al.get(x["id"])["symbol"] == "AAPL"
     assert wl.list_all()["revision"] > rev_before                                   # revisions never go backwards
     assert os.path.exists(config.WATCHLIST_PATH + ".bak")
@@ -198,10 +198,10 @@ def test_backup_api(client):
     assert client.post("/api/v2/workstation/restore", json={"backup": b}).status_code == 400
     r = client.post("/api/v2/workstation/restore", json={"backup": b, "replace": True})
     assert r.status_code == 200 and wl.get(wl.DEFAULT_ID)["symbols"] == ["MSFT"]
-    big = {"backup": {"pad": "x" * 210_000}, "replace": True}
+    big = {"backup": {"pad": "x" * 2_300_000}, "replace": True}      # Sprint 6: restore cap raised to 2.2 MB (research)
     assert client.post("/api/v2/workstation/restore", json=big).status_code in (400, 413)
     st = client.get("/api/v2/workstation/storage").get_json()
-    assert set(st["stores"]) == {"watchlists", "screener_presets", "alerts"} and "durability" in st
+    assert set(st["stores"]) == {"watchlists", "screener_presets", "alerts", "research"} and "durability" in st
     assert str(config.WATCHLIST_PATH) not in json.dumps(st)
     import app as webapp
     assert webapp.app.test_client().post("/api/v2/workstation/restore", json={"backup": b, "replace": True}).status_code == 403

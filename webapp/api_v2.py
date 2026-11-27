@@ -582,7 +582,7 @@ def alerts_rearm(aid):
 
 
 # ---------------------------------------------------------------- workstation storage & backup (Sprint 4)
-_BACKUP_MAX_BYTES = 200 * 1024
+_BACKUP_MAX_BYTES = 2_200_000      # Sprint 6: a backup can include the research document (config.RESEARCH_MAX_BYTES)
 
 
 @bp.get("/workstation/storage")
@@ -612,8 +612,256 @@ def json_store_day() -> str:
 @state_changing
 @_wl_route(write=True, bucket="backup_restore")
 def workstation_restore():
+    request.max_content_length = _BACKUP_MAX_BYTES      # this route only; the app-wide request cap applies elsewhere
     body = _json_body({"backup", "replace"}, max_bytes=_BACKUP_MAX_BYTES)
     return jsonify(workstation_backup.restore(body.get("backup"), body.get("replace")))
+
+
+# ---------------------------------------------------------------- research workspace (Sprint 6; never trades)
+# Notes, theses and snapshots are the user's own records (research_store, local JSON document). Fundamentals and
+# technical context are read-only provider data. Nothing here constructs a broker, places an order or touches the
+# paper portfolio.
+_RESEARCH_WRITE = {"write": True, "bucket": "research_write"}
+_NOTE_MAX_BODY = 64 * 1024
+_THESIS_MAX_BODY = 240 * 1024
+
+
+def _research_data(fn):
+    """Provider-backed research reads: provider failures mapped to JSON (rate limits are applied inside the routes,
+    only when a request can reach the provider)."""
+    @wraps(fn)
+    def wrapper(*a, **kw):
+        if len(request.query_string or b"") > 300:
+            return _err("invalid_input", "Query string too long.", 400)
+        try:
+            return fn(*a, **kw)
+        except market_data.InvalidSymbol as e:
+            return _err("invalid_input", str(e), 400)
+        except watchlists.WatchlistError as e:
+            return _err(e.code, str(e), e.status)
+        except market_data.RateLimited as e:
+            return _err("rate_limited", chart_data.safe_error_message(e), 429)
+        except market_data.ProviderError as e:
+            return _err("data_unavailable", chart_data.safe_error_message(e), 502)
+    return wrapper
+
+
+def _research_symbol() -> str:
+    import research_store
+    return research_store.symbol_arg(request.args.get("symbol", ""))
+
+
+def _int_arg(name: str, default: int, lo: int, hi: int) -> int:
+    raw = request.args.get(name)
+    if raw is None or raw == "":
+        return default
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 5 or not lo <= int(raw) <= hi:
+        raise _Bad(f"{name} must be a whole number from {lo} to {hi}.")
+    return int(raw)
+
+
+@bp.get("/research/capabilities")
+@_wl_route()
+def research_capabilities():
+    import json_store
+    import research_store
+    import research_workspace
+    return jsonify({"limits": research_store.limits(), "technical_rules": research_workspace.RULES,
+                    "compare_max_symbols": config.RESEARCH_COMPARE_MAX_SYMBOLS,
+                    "fundamentals_cache_seconds": config.FUNDAMENTALS_TTL_SECONDS,
+                    "storage": {"durability": json_store.durability(), "store": research_store._STORE.status()},
+                    "disclaimer": "Research tools for your own analysis. Nothing here is a recommendation, a forecast "
+                                  "or an order; the system never judges a thesis right or wrong."})
+
+
+@bp.get("/research/fundamentals")
+@_research_data
+def research_fundamentals():
+    import fundamentals
+    sym = _research_symbol()
+    force = request.args.get("refresh") == "1"
+    hit = None if force else fundamentals.cached(sym)
+    if hit is not None:
+        return jsonify(hit)
+    limited = check_rate("research_data")
+    if limited:
+        return limited
+    return jsonify(fundamentals.get(sym, force=force))
+
+
+@bp.get("/research/technical")
+@_research_data
+def research_technical():
+    import research_workspace
+    sym = _research_symbol()
+    if not market_data.get_service().candles_cached(sym, screener.TIMEFRAME.yahoo_interval, screener.LOOKBACK):
+        limited = check_rate("research_data")
+        if limited:
+            return limited
+    return jsonify(research_workspace.technical(sym))
+
+
+@bp.get("/research/summary")
+@_wl_route()
+def research_summary():
+    import research_workspace
+    raw = request.args.get("symbols", "")
+    if len(raw) > 1500:
+        raise _Bad("symbols is too long.")
+    return jsonify(research_workspace.summary([s for s in raw.split(",") if s.strip()]))
+
+
+@bp.get("/research/compare")
+@_research_data
+def research_compare():
+    import research_workspace
+    syms = research_workspace.parse_compare_symbols(request.args.get("symbols", ""))
+    limited = check_rate("research_compare", max(1, config.WEBAPP_EXPENSIVE_RPM // 2))
+    if limited:
+        return limited
+    return jsonify(research_workspace.compare(syms))
+
+
+@bp.get("/research/notes")
+@_wl_route()
+def research_notes_list():
+    import research_store
+    return jsonify(research_store.list_notes(request.args.get("symbol") or None, request.args.get("q"),
+                                             _int_arg("limit", 200, 1, 500)))
+
+
+@bp.post("/research/notes")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_notes_create():
+    import research_store
+    b = _json_body({"symbol", "title", "body", "tags"}, max_bytes=_NOTE_MAX_BODY)
+    return jsonify(research_store.create_note(b.get("symbol"), b.get("title"), b.get("body"), b.get("tags"))), 201
+
+
+@bp.get("/research/notes/<nid>")
+@_wl_route()
+def research_notes_get(nid):
+    import research_store
+    return jsonify(research_store.get_note(nid, versions=request.args.get("versions") == "1"))
+
+
+@bp.put("/research/notes/<nid>")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_notes_update(nid):
+    import research_store
+    b = _json_body({"title", "body", "tags", "revision"}, max_bytes=_NOTE_MAX_BODY)
+    rev = _revision_param(b.pop("revision", None))
+    return jsonify(research_store.update_note(nid, b, rev))
+
+
+@bp.delete("/research/notes/<nid>")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_notes_delete(nid):
+    import research_store
+    return jsonify(research_store.delete_note(nid, _revision_param(request.args.get("revision"))))
+
+
+@bp.get("/research/theses")
+@_wl_route()
+def research_theses_list():
+    import research_store
+    return jsonify(research_store.list_theses(request.args.get("symbol") or None))
+
+
+@bp.post("/research/theses")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_theses_create():
+    import research_store
+    b = _json_body({"symbol"} | set(research_store.THESIS_FIELDS), max_bytes=_THESIS_MAX_BODY)
+    sym = b.pop("symbol", None)
+    return jsonify(research_store.create_thesis(sym, b)), 201
+
+
+@bp.get("/research/theses/<tid>")
+@_wl_route()
+def research_theses_get(tid):
+    import research_store
+    return jsonify(research_store.get_thesis(tid))
+
+
+@bp.put("/research/theses/<tid>")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_theses_update(tid):
+    import research_store
+    b = _json_body(set(research_store.THESIS_FIELDS) | {"revision"}, max_bytes=_THESIS_MAX_BODY)
+    rev = _revision_param(b.pop("revision", None))
+    return jsonify(research_store.update_thesis(tid, b, rev))
+
+
+@bp.delete("/research/theses/<tid>")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_theses_delete(tid):
+    import research_store
+    return jsonify(research_store.delete_thesis(tid, _revision_param(request.args.get("revision"))))
+
+
+@bp.get("/research/history")
+@_wl_route()
+def research_history():
+    import research_store
+    return jsonify(research_store.history(request.args.get("symbol", ""), _int_arg("limit", 300, 1, 1000)))
+
+
+@bp.post("/research/snapshots")
+@state_changing
+@_research_data
+@_wl_route(**_RESEARCH_WRITE)
+def research_snapshot_create():
+    import research_workspace
+    b = _json_body({"symbol", "label"})
+    limited = check_rate("research_data")
+    if limited:
+        return limited
+    return jsonify(research_workspace.save_snapshot(b.get("symbol"), b.get("label"))), 201
+
+
+@bp.get("/research/snapshots/<sid>")
+@_wl_route()
+def research_snapshot_get(sid):
+    import research_store
+    return jsonify(research_store.get_snapshot(sid))
+
+
+@bp.delete("/research/snapshots/<sid>")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_snapshot_delete(sid):
+    import research_store
+    return jsonify(research_store.delete_snapshot(sid))
+
+
+@bp.get("/research/export.md")
+@_wl_route()
+def research_export():
+    import re as _re
+    from flask import Response
+    import research_store
+    raw = request.args.get("symbol") or None
+    sym = research_store.symbol_arg(raw) if raw else None
+    text = research_store.export_markdown(sym)
+    name = "research-" + (_re.sub(r"[^A-Za-z0-9_-]", "_", sym) if sym else "all") + f"-{json_store_day()}.md"
+    return Response(text.encode("utf-8"), mimetype="text/markdown",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"})
+
+
+@bp.post("/research/recover")
+@state_changing
+@_wl_route(**_RESEARCH_WRITE)
+def research_recover():
+    import research_store
+    _json_body(set())
+    return jsonify(research_store.recover())
 
 
 @bp.get("/news")
