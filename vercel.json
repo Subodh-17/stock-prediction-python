@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://stock-prediction-python-api.onrender.com/api/:path*"
+      "destination": "https://stock-prediction-python-api-ga16.onrender.com/api/:path*"
     },
     {
       "source": "/static/:path*",
