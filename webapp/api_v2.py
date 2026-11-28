@@ -184,11 +184,18 @@ def _unexpected(e):
 @bp.get("/meta")
 def meta():
     live_ok = bool(config.ENABLE_LIVE_TRADING)
+    fc_ok = config.is_forecasting_enabled()
+    ai_cfg = sum(1 for p in providers.get_registry().statuses() if p.get("state") != "missing_key")
+    news_cfg = len(news_feed.configured_feeds())
     return jsonify({"api_version": API_VERSION, "csrf_token": csrf_token(),
                     "trading": {"default_mode": "paper", "live_trading_enabled_in_env": live_ok,
                                 "live_orders_via_this_api": False},
                     "limits": {"freshness_live_max_age_seconds": config.LIVE_MAX_AGE_SECONDS,
                                "quote_ttl_seconds": config.QUOTE_TTL_SECONDS},
+                    "forecasting": {"enabled": fc_ok, "local_only_in_production": True,
+                                    "reason": None if fc_ok else config.FORECASTING_DISABLED_MESSAGE},
+                    "features": {"ai_configured_count": ai_cfg, "news_feeds_configured": news_cfg,
+                                 "broker_feeds_allowed": config.is_broker_market_data_allowed()},
                     "server_time_utc": market_data.datetime.now(market_data.timezone.utc).isoformat()})
 
 
@@ -880,6 +887,8 @@ def _job_json(job):
 @state_changing
 @rate_limited
 def forecast_submit():
+    if not config.is_forecasting_enabled():
+        return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
     body = request.get_json(silent=True) or {}
     raw = (body.get("symbol") or "").strip()
     market_data.resolve_instrument(raw)
@@ -920,6 +929,8 @@ def forecast_result():
 @state_changing
 @rate_limited
 def backtest():
+    if not config.is_forecasting_enabled():
+        return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
     body = request.get_json(silent=True) or {}
     try:
         return jsonify(forecast_service.run_backtest_job(body.get("key", ""), body))
@@ -937,6 +948,8 @@ def _calibrated_execution_mode(target_type: str) -> str:
 @state_changing
 @rate_limited
 def forecast_calibrated():
+    if not config.is_forecasting_enabled():
+        return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
     body = request.get_json(silent=True) or {}
     raw = (body.get("symbol") or "").strip()
     if not raw:
@@ -999,6 +1012,8 @@ def forecast_calibrated():
 @state_changing
 @rate_limited
 def backtest_calibrated():
+    if not config.is_forecasting_enabled():
+        return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
     body = request.get_json(silent=True) or {}
     raw = (body.get("symbol") or "").strip()
     if not raw:
@@ -1438,15 +1453,20 @@ def risk_size():
 @bp.get("/settings")
 def settings():
     c = config
+    broker_allowed = c.is_broker_market_data_allowed()
     return jsonify({
         "editable_in": ".env (restart required). Secrets are never shown or editable here.",
         "data": {"sources": ["yahoo (yfinance)", "upstox (NSE/BSE quotes, needs daily token)", "groww (history fallback)"],
-                 "upstox_configured": bool(c.UPSTOX_CLIENT_ID), "groww_configured": bool(c.GROWW_ACCESS_TOKEN or c.GROWW_API_KEY),
+                 "upstox_configured": bool(broker_allowed and c.UPSTOX_CLIENT_ID), "groww_configured": bool(broker_allowed and (c.GROWW_ACCESS_TOKEN or c.GROWW_API_KEY)),
+                 "broker_feeds_allowed_on_host": broker_allowed,
+                 "broker_feed_note": None if broker_allowed else "Upstox and Groww broker feeds are disabled on public production hosts (local-only).",
                  "quote_ttl_seconds": c.QUOTE_TTL_SECONDS, "history_ttl_seconds": c.HISTORY_TTL_SECONDS,
                  "live_max_age_seconds": c.LIVE_MAX_AGE_SECONDS},
         "models": {"lookback": c.LOOKBACK_WINDOW, "lstm_target": c.LSTM_PREDICTION_TARGET, "lstm_units": c.LSTM_UNITS,
                    "lstm_epochs": c.LSTM_EPOCHS, "train_test_split": c.TRAIN_TEST_SPLIT, "seed": c.RANDOM_SEED,
-                   "ensemble_weights": c.ENSEMBLE_WEIGHTS, "llm_weight_note": c.LLM_WEIGHT_NOTE},
+                   "ensemble_weights": c.ENSEMBLE_WEIGHTS, "llm_weight_note": c.LLM_WEIGHT_NOTE,
+                   "forecasting_enabled_on_host": c.is_forecasting_enabled(),
+                   "forecasting_note": "Experimental Model Lab metrics only; models have not outperformed naive baselines." if c.is_forecasting_enabled() else c.FORECASTING_DISABLED_MESSAGE},
         "risk": {"max_position_pct": c.MAX_POSITION_PCT * 100, "max_order_value": c.MAX_ORDER_VALUE,
                  "max_trades_per_day": c.MAX_TRADES_PER_DAY, "paper_starting_cash": c.PAPER_STARTING_CASH},
         "trading": {"mode": "paper", "live_trading_enabled_in_env": bool(c.ENABLE_LIVE_TRADING),
@@ -1465,6 +1485,7 @@ def auth_status():
         "auth_enabled": webapp_app._is_auth_enabled(),
         "authenticated": webapp_app._is_authenticated(),
         "user": session.get("user") if session.get("authenticated") else None,
+        "csrf_token": csrf_token(),
     })
 
 

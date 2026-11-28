@@ -74,18 +74,137 @@ function applyTheme(t) {
 
 // Real API connectivity for the header status strip (replaces a hard-coded "SYSTEM OPERATIONAL" label).
 const API_STATE = { state: 'checking', at: null };
+const API_TIMEOUT_MS = Number(window.__API_TIMEOUT_MS__) || 20000;
+const API_SLOW_TIMEOUT_MS = Number(window.__API_SLOW_TIMEOUT_MS__) || 45000;
+function apiTimeoutFor(path, opts) {
+  if (opts && Number(opts.timeoutMs) > 0) return Number(opts.timeoutMs);
+  if (path.startsWith('/research/compare') || path.startsWith('/screener/scan') || path.startsWith('/portfolio/analytics') || path.startsWith('/forecast') || path.startsWith('/backtest')) return API_SLOW_TIMEOUT_MS;
+  return API_TIMEOUT_MS;
+}
 function setApiState(state) { API_STATE.state = state; API_STATE.at = new Date(); renderSysStrip(); }
-async function api(path, body, method) {   // method defaults to GET (no body) or POST; PUT/DELETE carry the CSRF header too
+let _authModalOpen = false;
+function showAuthModal(reason) {
+  if (_authModalOpen || document.getElementById('auth-modal')) return;
+  _authModalOpen = true;
+  const userIn = h('input', { class: 'inp', id: 'auth-u', value: 'admin', autocomplete: 'username', required: true });
+  const passIn = h('input', { class: 'inp', id: 'auth-p', type: 'password', autocomplete: 'current-password', required: true });
+  const subBtn = h('button', { class: 'btn pri', type: 'submit', text: 'Sign In' });
+  const msg = msgLine();
+  if (reason) msg.err(reason);
+  const close = () => { _authModalOpen = false; const el = document.getElementById('auth-modal'); if (el) el.remove(); };
+  const form = h('form', { class: 'rw-form', onsubmit: async e => {
+    e.preventDefault(); subBtn.disabled = true; msg.replaceChildren();
+    try {
+      const st = await api('/auth/status');
+      if (st && st.csrf_token) setCsrfToken(st.csrf_token);
+      const r = await api('/auth/login', { username: userIn.value.trim(), password: passIn.value });
+      if (r && r.csrf_token) setCsrfToken(r.csrf_token);
+      S.auth = { auth_enabled: true, authenticated: true, user: r.user || userIn.value.trim() };
+      close(); renderRailAuth();
+      try { await loadMeta(); } catch { /* tracked in META_STATE */ }
+      loadTape(); if (S.symbol) loadQuote(); restoreSavedForecast(); render();
+    } catch (er) { msg.err(er && er.message ? er.message : 'Sign-in failed.'); }
+    finally { subBtn.disabled = false; }
+  } },
+    h('h2', { id: 'auth-title', text: 'Workstation Sign In', style: 'margin:0 0 6px' }),
+    h('p', { class: 'dim', style: 'margin:0 0 12px', text: 'Authentication is required to access or modify protected workstation data.' }),
+    h('div', { class: 'fld' }, h('label', { for: 'auth-u', text: 'Username' }), userIn),
+    h('div', { class: 'fld' }, h('label', { for: 'auth-p', text: 'Password' }), passIn),
+    h('div', { class: 'row', style: 'margin-top:10px' }, subBtn), msg);
+  const modal = h('div', { class: 'auth-modal', id: 'auth-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'auth-title' },
+    h('div', { class: 'auth-card' }, form));
+  document.body.append(modal);
+  passIn.focus();
+}
+function renderRailAuth() {
+  const ft = document.querySelector('.rail-footer'); if (!ft) return;
+  let box = document.getElementById('rft-auth-box');
+  if (!S.auth || !S.auth.auth_enabled) { if (box) box.remove(); return; }
+  if (!box) { box = h('div', { id: 'rft-auth-box', class: 'rft-auth' }); ft.append(box); }
+  if (S.auth.authenticated) {
+    box.replaceChildren(h('span', { text: `Signed in: ${S.auth.user || 'admin'}` }),
+      h('button', { type: 'button', class: 'btn sm', text: 'Sign Out', onclick: async e => {
+        e.target.disabled = true;
+        clearTimeout(S.timers.q); S.nextRefresh = 0; abortQuoteFetch();
+        ++_forecastRestoreSeq; _forecastRestoredKey = null;
+        try { await api('/auth/logout', {}); } catch { /* clear local state anyway */ }
+        S.auth = { auth_enabled: true, authenticated: false, user: null };
+        S.meta = null; META_STATE.status = 'loading'; META_STATE.error = null;
+        S.forecast = null; S.fkey = null; S.forecastExpired = null;
+        renderRailAuth(); renderSysStrip(); renderFeatureNav(); showAuthModal('Signed out.');
+      } }));
+  } else {
+    box.replaceChildren(h('span', { class: 'dn', text: 'Signed out' }),
+      h('button', { type: 'button', class: 'btn sm', text: 'Sign In', onclick: () => showAuthModal() }));
+  }
+}
+const META_STATE = { status: 'loading', error: null };
+const isSignedOut = () => _authModalOpen || !S.auth || (S.auth.auth_enabled && !S.auth.authenticated);
+function aiFeatureState() {
+  if (S.meta && S.meta.features) return S.meta.features.ai_configured_count > 0 ? 'enabled' : 'disabled';
+  return 'unknown';
+}
+function forecastFeatureState() {
+  if (S.meta && S.meta.forecasting) return S.meta.forecasting.enabled === false ? 'disabled' : 'enabled';
+  return 'unknown';
+}
+const isAiDisabled = () => aiFeatureState() !== 'enabled';
+const isForecastDisabled = () => forecastFeatureState() !== 'enabled';
+function renderFeatureNav() {
+  const aiAllowed = aiFeatureState() === 'enabled';
+  const aiLink = document.querySelector('.rail nav a[href="#/ai"]');
+  if (aiLink) aiLink.hidden = (!aiAllowed && cur() !== 'ai');
+  document.querySelectorAll('#kbd-help tr').forEach(tr => {
+    const ks = [...tr.querySelectorAll('kbd')].map(el => el.textContent.trim().toLowerCase());
+    if (ks.length === 2 && ks[0] === 'g' && ks[1] === 'a') tr.hidden = !aiAllowed;
+  });
+}
+async function loadMeta() {
+  if (isSignedOut()) return null;
+  if (!S.meta) { META_STATE.status = 'loading'; META_STATE.error = null; }
+  try {
+    const meta = await api('/meta');
+    if (meta && meta.csrf_token) setCsrfToken(meta.csrf_token);
+    S.meta = meta; META_STATE.status = 'ready'; META_STATE.error = null;
+    renderSysStrip(); renderFeatureNav();
+    return meta;
+  } catch (e) {
+    if (!S.meta) { META_STATE.status = 'error'; META_STATE.error = e; }
+    renderSysStrip(); renderFeatureNav();
+    throw e;
+  }
+}
+const retryMetaAndRender = async () => { try { await loadMeta(); } catch { /* error tracked in META_STATE */ } render(); };
+async function api(path, body, method, opts) {   // method defaults to GET (no body) or POST; PUT/DELETE carry the CSRF header too
   const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
   const m = method || (body === undefined ? 'GET' : 'POST');
+  const timeoutMs = apiTimeoutFor(path, opts);
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  let callerAborted = false;
+  if (ctrl && opts && opts.signal) {
+    if (opts.signal.aborted) { callerAborted = true; ctrl.abort(); }
+    else opts.signal.addEventListener('abort', () => { callerAborted = true; ctrl.abort(); }, { once: true });
+  }
   const opt = m === 'GET' ? { credentials: 'include' } : { method: m, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() }, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'include' };
-  let r; try { r = await fetch(apiBase + '/api/v2' + path, opt); } catch (e) { setApiState('down'); throw new Error('Network error: the server is unreachable.'); }
+  if (ctrl) opt.signal = ctrl.signal;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let r;
+  try { r = await fetch(apiBase + '/api/v2' + path, opt); }
+  catch (err) {
+    if (callerAborted) { const e = new Error('Request cancelled.'); e.isCancelled = true; e.isRetryable = false; throw e; }
+    setApiState('down');
+    const isAborted = err && err.name === 'AbortError';
+    const e = new Error(isAborted ? `The server did not respond within ${Math.round(timeoutMs / 1000)}s.` : 'Network error: the server is unreachable.');
+    e.isTimeout = !!isAborted; e.isNetwork = !isAborted; e.isRetryable = (m === 'GET');
+    throw e;
+  }
+  finally { if (tid) clearTimeout(tid); }
   setApiState(r.status >= 500 ? 'degraded' : 'ok');
   let j = null; try { j = await r.json(); } catch { /* non-JSON */ }
   if (j && j.csrf_token) setCsrfToken(j.csrf_token);
   if (!r.ok) {
-    if (r.status === 401 && !path.startsWith('/auth/')) { window.location.href = '/login?next=' + encodeURIComponent(window.location.pathname + window.location.hash); }
-    const e = new Error((j && j.message) || `Request failed (${r.status})`); e.status = r.status; e.code = j && j.error; throw e;
+    if (r.status === 401 && !path.startsWith('/auth/')) { showAuthModal(); }
+    const e = new Error((j && j.message) || `Request failed (${r.status})`); e.status = r.status; e.code = j && j.error; e.isRetryable = (m === 'GET' && r.status >= 500); throw e;
   }
   return j;
 }
@@ -483,24 +602,50 @@ function table(cols, rows, o = {}) {
   return h('div', { class: 'tw', tabindex: '0', role: 'region', 'aria-label': o.label || 'Data table (scrollable)' }, h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col', class: c.num ? 'num' : '', text: c.h })))),
     h('tbody', {}, rows.map(r => h('tr', {}, cols.map(c => { const v = c.f(r); return h('td', { class: (c.num ? 'num ' : '') + (c.cls ? c.cls(r) : '') }, v); }))))));
 }
-const errBox = e => note('err', h('b', { text: 'Could not load. ' }), e.message);
+const errBox = (e, retryFn) => {
+  const act = (retryFn && e && e.isRetryable) ? h('button', { class: 'btn sm', type: 'button', style: 'margin-left:8px', text: 'Retry', onclick: () => retryFn() }) : null;
+  return note('err', h('b', { text: e && e.isTimeout ? 'Request timed out. ' : 'Could not load. ' }), (e && e.message) || 'Unknown error.', act);
+};
 function go(route) { location.hash = '#/' + route; }
 function needSymbol() {
   return empty('Choose an instrument', 'Type a symbol in the bar above. Use NSE:RELIANCE or BSE:RELIANCE for Indian listings, VOD.L for London, or a bare symbol like AAPL for US.');
 }
 
 /* ---------------------------------------------------------------- quote strip */
-async function loadQuote(force) {
-  if (!S.symbol) return;
-  try {
-    S.quote = await api(`/quote?symbol=${encodeURIComponent(S.symbol)}${force ? '&force=1' : ''}`);
-    S.retrieved = Date.now();
-    S.lastRenderTs = new Date().toISOString();
-  } catch (e) {
-    S.quote = { symbol: S.symbol, freshness: 'unavailable', error: e.message };
-    S.lastRenderTs = new Date().toISOString();
-  }
-  renderStrip(); schedule();
+let _quoteSeq = 0, _quoteCtrl = null, _quoteInFlightSym = null, _quoteInFlightForce = false, _quoteInFlightPromise = null;
+function abortQuoteFetch() {
+  _quoteSeq++;
+  if (_quoteCtrl) { try { _quoteCtrl.abort(); } catch { /* ignore */ } _quoteCtrl = null; }
+  _quoteInFlightSym = null; _quoteInFlightForce = false; _quoteInFlightPromise = null;
+}
+function loadQuote(force) {
+  const sym = S.symbol;
+  if (!sym || isSignedOut()) return Promise.resolve();
+  if (!force && _quoteInFlightPromise && _quoteInFlightSym === sym) return _quoteInFlightPromise;
+  if (force && _quoteInFlightPromise && _quoteInFlightSym === sym && _quoteInFlightForce) return _quoteInFlightPromise;
+  const mySeq = ++_quoteSeq;
+  if (_quoteCtrl) { try { _quoteCtrl.abort(); } catch { /* ignore */ } }
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  _quoteCtrl = ctrl; _quoteInFlightSym = sym; _quoteInFlightForce = !!force;
+  const run = (async () => {
+    try {
+      const q = await api(`/quote?symbol=${encodeURIComponent(sym)}${force ? '&force=1' : ''}`, undefined, 'GET', ctrl ? { signal: ctrl.signal } : undefined);
+      if (mySeq !== _quoteSeq || S.symbol !== sym) return;
+      S.quote = q;
+      S.retrieved = Date.now();
+      S.lastRenderTs = new Date().toISOString();
+    } catch (e) {
+      if (mySeq !== _quoteSeq || S.symbol !== sym || (e && e.isCancelled)) return;
+      S.quote = { symbol: sym, freshness: 'unavailable', error: e.message };
+      S.lastRenderTs = new Date().toISOString();
+    } finally {
+      if (_quoteCtrl === ctrl) { _quoteCtrl = null; _quoteInFlightSym = null; _quoteInFlightForce = false; _quoteInFlightPromise = null; }
+    }
+    if (mySeq !== _quoteSeq || S.symbol !== sym) return;
+    renderStrip(); schedule();
+  })();
+  _quoteInFlightPromise = run;
+  return run;
 }
 function updateTopPills() {
   document.querySelectorAll('#top-pills .pill').forEach(b => {
@@ -528,23 +673,25 @@ function renderStrip() {
 }
 function schedule() {
   clearTimeout(S.timers.q); const sec = Number(prefs.refresh);
-  if (!sec) { S.nextRefresh = 0; return; }
+  if (!sec || isSignedOut()) { S.nextRefresh = 0; return; }
   S.nextRefresh = Date.now() + sec * 1000;
-  S.timers.q = setTimeout(() => { if (!document.hidden) { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(false); } else schedule(); }, sec * 1000);
+  S.timers.q = setTimeout(() => { if (isSignedOut()) { S.nextRefresh = 0; return; } if (!document.hidden) { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(false); } else schedule(); }, sec * 1000);
 }
 setInterval(() => { const el = $('#age'); if (!el) return;
   const t = S.retrieved ? Math.round((Date.now() - S.retrieved) / 1000) : null;
   el.textContent = t == null ? '' : `updated ${age(t)} ago` + (S.nextRefresh ? ` · next in ${Math.max(0, Math.round((S.nextRefresh - Date.now()) / 1000))}s` : ' · auto-refresh off'); }, 1000);
 function setSymbol(sym) {
-  S.symbol = sym.trim().toUpperCase(); store.set('ws.symbol', S.symbol); S.hist = null; S.quote = null; S.forecast = null; S.fkey = null; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } S.forecastExpired = null;
-  $('#sym').value = S.symbol; updateTopPills(); updateRailFooter(null); loadQuote(); render();
+  S.symbol = sym.trim().toUpperCase(); store.set('ws.symbol', S.symbol); abortQuoteFetch();
+  ++_forecastRestoreSeq; _forecastRestoredKey = null;
+  S.hist = null; S.quote = null; S.retrieved = 0; S.forecast = null; S.fkey = null; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } S.forecastExpired = null;
+  $('#sym').value = S.symbol; renderStrip(); loadQuote(); render();
 }
 
 /* ---------------------------------------------------------------- views */
 const VIEWS = {};
 
 VIEWS.overview = async root => {
-  root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Your quantitative watchlist with real-time freshness telemetry and next-day model benchmarks. Prices are only labelled as Live when the provider is entitled to real-time data and its source timestamp is current.' }));
+  root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Your personal quantitative watchlist with freshness telemetry and historical price context. Prices are labelled as Live only when an entitled real-time feed is active locally.' }));
   const q = S.quote;
   const heroCard = overviewHero();
 
@@ -621,16 +768,24 @@ VIEWS.overview = async root => {
       toggleGroup = h('div', { class: 'btn-group' }, bCandles, bModels);
     }
 
-    centerTile = panel(`${S.symbol} — Price Action & Forecast`, [chartBox, chartStats], 'Historical bars with next-day model forecast diamond if computed.', toggleGroup, 'c8');
-    chartBox.append(loading('Loading price action…'));
-    api(`/history?symbol=${encodeURIComponent(S.symbol)}&period=${prefs.period}`).then(hs => {
-      if (cur() !== 'overview') return;
-      S.hist = hs;
-      loadedHs = hs;
-      renderCenter();
-    }).catch(e => {
-      chartBox.replaceChildren(errBox(e));
-    });
+    let ovSeq = 0;
+    const ovSym = S.symbol;
+    centerTile = panel(`${S.symbol} — Price Action & Context`, [chartBox, chartStats], 'Historical daily bars (and optional local Model Lab forecast marker if computed).', toggleGroup, 'c8');
+    function loadOverviewChart() {
+      const my = ++ovSeq;
+      chartBox.setAttribute('aria-busy', 'true');
+      chartBox.replaceChildren(loading('Loading price action…'));
+      api(`/history?symbol=${encodeURIComponent(ovSym)}&period=${prefs.period}`).then(hs => {
+        if (my !== ovSeq || cur() !== 'overview' || S.symbol !== ovSym || !chartBox.isConnected) return;
+        S.hist = hs;
+        loadedHs = hs;
+        renderCenter();
+      }).catch(e => {
+        if (my !== ovSeq || cur() !== 'overview' || S.symbol !== ovSym || !chartBox.isConnected) return;
+        chartBox.replaceChildren(errBox(e, loadOverviewChart));
+      }).finally(() => { if (my === ovSeq) chartBox.setAttribute('aria-busy', 'false'); });
+    }
+    loadOverviewChart();
   } else {
     centerTile = panel('Quick Instrument Launcher', [
       empty('No Active Instrument', 'Click an instrument below or enter one in the top bar to initialize real-time charts and quantitative evaluation.'),
@@ -691,27 +846,37 @@ VIEWS.overview = async root => {
       'c8'
     );
   } else {
+    const fcState = forecastFeatureState();
+    const isUnknown = fcState === 'unknown', isDis = fcState === 'disabled';
     evalTile = panel(
       'Quantitative Model Benchmark',
       [
         empty(
-          'No Benchmark Evaluated Yet',
-          S.symbol
-            ? `Run an out-of-sample forecast for ${S.symbol} to compare Linear Regression and LSTM neural networks against naive persistence and historical drift baselines.`
-            : 'Select an instrument from the top bar to inspect live quotes, historical price action, and quantitative model benchmarks.',
+          isDis ? 'Model Fitting Disabled on Cloud Host' : (isUnknown ? 'Forecast Capabilities Unverified' : 'No Benchmark Evaluated Yet'),
+          isDis
+            ? 'Forecasting and model fitting run in the local Model Lab only. Across Phase 0 benchmark tests on 12 instruments, these models did not beat naive persistence baselines.'
+            : (isUnknown
+              ? (META_STATE.status === 'error'
+                ? 'Could not load server capabilities (/api/v2/meta). Forecasting actions stay disabled until server capabilities are confirmed.'
+                : 'Checking server capabilities…')
+              : (S.symbol
+                ? `Optional Model Lab diagnostic for ${S.symbol}: compares LSTM and Linear Regression against naive persistence baselines. Models are not validated to outperform naive persistence.`
+                : 'Select an instrument from the top bar to inspect quotes, historical price action, and experimental Model Lab diagnostics.')),
           h('div', { class: 'row', style: 'justify-content:center;gap:8px;margin-top:8px' },
-            S.symbol ? h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Run Benchmark in Forecast Lab' }) : null,
-            h('a', { class: 'btn sm', href: '#/evaluation', text: 'View Evaluation Architecture' })
+            (S.symbol && fcState === 'enabled') ? h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Open Forecast Lab' }) : null,
+            (isUnknown && META_STATE.status === 'error') ? h('button', { class: 'btn pri sm', type: 'button', text: 'Retry capabilities check', onclick: retryMetaAndRender }) : null,
+            h('a', { class: 'btn sm', href: '#/evaluation', text: 'View Evaluation Methodology' })
           )
         )
       ],
-      'Compares LR, LSTM, and Ensembles against naive persistence (t+1 = t) and drift baselines on identical test days.',
+      'Experimental comparison against naive persistence (t+1 = t) and drift baselines on held-out days.',
       null,
       'c8'
     );
   }
 
   let fcTile;
+  const _fcState = forecastFeatureState();
   if (fcCurrent) {
     const fc = fcCurrent, [k, g] = dir(fc.pct_change);
     const iv = fc.interval;
@@ -728,9 +893,19 @@ VIEWS.overview = async root => {
         h('div', { class: 'dim', style: 'margin-top:2px;font-size:10px' }, `Ensemble weights: LR ${(fc.weights_used.linear_regression * 100).toFixed(0)}%, LSTM ${(fc.weights_used.lstm * 100).toFixed(0)}%, AI 0%`),
         h('div', { style: 'margin-top:8px' }, h('a', { class: 'btn sm', href: '#/forecast', text: 'Open Forecast Lab →' }))
       )
-    ], 'Linear Regression + LSTM ensemble. Model agreement is not probability.', null, 'c4');
+    ], 'Experimental Model Lab output only — not validated to beat naive persistence or predict returns.', null, 'c4');
   } else {
-    fcTile = panel('Model Forecast Snapshot', empty('No active forecast', S.symbol ? `Run a next-day forecast for ${S.symbol} in the Forecast Lab.` : 'Select an instrument and run a forecast.', h('a', { class: 'btn pri sm', href: '#/forecast', text: 'Open Forecast Lab' })), null, null, 'c4');
+    fcTile = panel('Model Forecast Snapshot',
+      empty(_fcState === 'disabled' ? 'Local Model Lab Only' : (_fcState === 'unknown' ? 'Capabilities Unknown' : 'No active forecast'),
+        _fcState === 'disabled'
+          ? 'Forecast computation is disabled on cloud production hosts. Run locally to evaluate Model Lab experiments.'
+          : (_fcState === 'unknown'
+            ? (META_STATE.status === 'error' ? 'Server capabilities (/api/v2/meta) could not be loaded. Retry before opening Model Lab.' : 'Checking server capabilities…')
+            : (S.symbol ? `Inspect an experimental diagnostic in Forecast Lab for ${S.symbol}.` : 'Select an instrument to inspect experimental Model Lab tools.')),
+        _fcState === 'enabled'
+          ? h('a', { class: 'btn pri sm', href: '#/forecast', text: 'Open Forecast Lab' })
+          : ((_fcState === 'unknown' && META_STATE.status === 'error') ? h('button', { class: 'btn sm', type: 'button', text: 'Retry', onclick: retryMetaAndRender }) : null)),
+      null, null, 'c4');
   }
 
   const telemTile = panel('Feed Telemetry & Freshness Audit', q ? h('dl', { class: 'kv' },
@@ -760,7 +935,7 @@ function workstationHealthKv() {
     h('dt', { text: 'Order routing' }), h('dd', { text: ts.orders }),
     h('dt', { text: 'Live trading (server)' }), h('dd', { text: ts.live, title: ts.liveTitle }),
     h('dt', { text: 'API connection' }), h('dd', { text: apiLabel + (API_STATE.at ? ` · last response ${API_STATE.at.toLocaleTimeString()}` : '') }),
-    h('dt', { text: 'Forecast Models' }), h('dd', { text: 'Linear Regression + LSTM Checkpoints' }),
+    h('dt', { text: 'Forecast Models' }), h('dd', { text: forecastFeatureState() === 'disabled' ? 'Disabled on cloud host (local Model Lab only)' : (forecastFeatureState() === 'unknown' ? 'Unknown (capabilities unavailable)' : 'Experimental LSTM + LR (Model Lab)') }),
     h('dt', { text: 'Baseline Anchors' }), h('dd', { text: 'Persistence (Naive) & Historical Drift' }));
 }
 // Overview hero: the selected instrument's quote. It is replaced in place when the quote arrives
@@ -840,7 +1015,7 @@ async function loadWatchQuotes(reloadList) {
       { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q._sym, text: 'Remove', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, q._sym); } catch { /* redraw shows the real state */ } loadWatchQuotes(); } }) }], rows, { label: `Default watchlist (${w.name})` }),
       w.symbols.length > shown.length ? h('p', { class: 'dim', style: 'margin-top:6px' }, `Showing the first ${shown.length} of ${w.symbols.length} symbols. `, h('a', { href: '#/watchlists', text: 'Open Watchlists' }), ' for all of them.') : '',
       legacyNote(w.id, loadWatchQuotes));
-  } catch (e) { box.replaceChildren(errBox(e)); }
+  } catch (e) { box.replaceChildren(errBox(e, () => loadWatchQuotes(false))); }
 }
 
 // Chart configuration is validated against /api/v2/chart/capabilities every time it is loaded, so a stale or hand-edited
@@ -888,7 +1063,7 @@ VIEWS.research = async root => {
   const benchBody = h('div', {}), benchPanel = panel('Benchmark comparison', benchBody, 'Percentage change from the first bar both series share. Bars present in only one series are left out, never filled in.', null, 'c12');
   root.append(h('div', { class: 'bento' }, h('div', { class: 'c12' }, loading('Loading chart settings…'))));
   let caps;
-  try { caps = S.chartCaps = S.chartCaps || await api('/chart/capabilities'); } catch (e) { root.lastChild.replaceWith(errBox(e)); return; }
+  try { caps = S.chartCaps = S.chartCaps || await api('/chart/capabilities'); } catch (e) { root.lastChild.replaceWith(errBox(e, () => render())); return; }
   if (cur() !== 'research' || S.symbol !== sym) return;
   const cfg = loadChartCfg(caps), save = () => store.set('ws.chart2', cfg);
   S.tfNoData = S.tfNoData && S.tfNoData.sym === sym ? S.tfNoData : { sym, set: new Set() };
@@ -975,7 +1150,7 @@ VIEWS.research = async root => {
       else redraw(sameShape);
       renderFoot(); renderStats(); renderInfo();
     } catch (e) { if (my !== seq || !chartBox.isConnected) return; hs = null;
-      pc.setState(h('div', {}, errBox(e), note('', 'If this is a rate limit or outage, wait and press Refresh. The app never substitutes sample data.'))); renderFoot(); renderStats(); renderInfo(); }
+      pc.setState(h('div', {}, errBox(e, () => load(false)), note('', 'If this is a rate limit or outage, wait and press Refresh. The app never substitutes sample data.'))); renderFoot(); renderStats(); renderInfo(); }
     finally { if (my === seq) pc.setBusy(false); }
   }
   function renderFoot() {
@@ -1028,17 +1203,30 @@ VIEWS.research = async root => {
         r.warnings.map(w => note('warn', w)));
       lineChart(box, { labels: r.points.map(p => tFull(p.t)), height: 220, zero: 0, yFmt: v => nf(v, 1) + '%', aria: `Percentage change of ${symLabel(r.instrument)} and ${label} from ${tFull(r.base_time)}`,
         series: [{ name: symLabel(r.instrument), color: css('--acc'), data: r.points.map(p => p.instrument_pct), width: 2 }, { name: label, color: css('--c1'), data: r.points.map(p => p.benchmark_pct), dash: [5, 3] }] });
-    } catch (e) { if (my === loadBench.seq && benchBody.isConnected) benchBody.replaceChildren(errBox(e), note('', 'The benchmark failed on its own; the price chart above is unaffected.')); }
+    } catch (e) { if (my === loadBench.seq && benchBody.isConnected) benchBody.replaceChildren(errBox(e, loadBench), note('', 'The benchmark failed on its own; the price chart above is unaffected.')); }
   }
   loadBench.seq = 0;
 
+  const newsPanel = panel('News', news, null, null, 'c4');
+  newsPanel.hidden = true;
   root.lastChild.replaceWith(bento(panel(`${symLabel(S.quote) || sym} — interactive chart`, [toolbar, indPanel, chartBox, foot], null,
     h('a', { class: 'btn sm', href: '#/workspace', title: 'Fundamentals, notes and theses for this symbol', text: '⌸ Research Workspace' }), 'c12'), benchPanel,
-    panel('Price & volume', stats, null, null, 'c4'), panel('Data quality & coverage', info, null, null, 'c4'), panel('News', news, null, null, 'c4')));
+    panel('Price & volume', stats, null, null, 'c6'), panel('Data quality & coverage', info, null, null, 'c6'), newsPanel));
   S.onQuote = () => { if (stats.isConnected) renderStats(); };
   syncToolbar(); renderStats(); load(false); loadBench();
-  news.append(loading('Checking configured news feeds…'));
-  api(`/news?symbol=${encodeURIComponent(sym)}`).then(n => { news.replaceChildren(...newsList(n)); }).catch(e => news.replaceChildren(errBox(e)));
+  const hasFeeds = !(S.meta && S.meta.features && S.meta.features.news_feeds_configured === 0);
+  if (hasFeeds) {
+    newsPanel.hidden = false;
+    const loadNews = () => {
+      news.replaceChildren(loading('Checking configured news feeds…'));
+      api(`/news?symbol=${encodeURIComponent(sym)}`).then(n => {
+        if (!news.isConnected || S.symbol !== sym) return;
+        if (n.status === 'not_configured') { newsPanel.hidden = true; return; }
+        news.replaceChildren(...newsList(n));
+      }).catch(e => { if (news.isConnected && S.symbol === sym) news.replaceChildren(errBox(e, loadNews)); });
+    };
+    loadNews();
+  }
 };
 function newsList(n) {
   if (n.status === 'not_configured') return [empty('No news source configured', n.message)];
@@ -1083,7 +1271,7 @@ function recoverBox(e, after, path, what) {   // path/what: the store's recover 
     h('div', { class: 'dim', style: 'margin-top:6px', text: 'Nothing has been changed. Recover moves the unreadable file aside (it is not deleted) and restores the last good backup if there is one, otherwise starts fresh.' }),
     h('div', { class: 'row', style: 'margin-top:8px' }, btn), out);
 }
-const wlErr = (e, after) => e && e.code === 'state_unreadable' ? recoverBox(e, after) : errBox(e);
+const wlErr = (e, after) => e && e.code === 'state_unreadable' ? recoverBox(e, after) : errBox(e, after);
 async function quotesFor(syms) {   // /quotes takes 12 symbols per call; chunks run one after another (bounded load)
   const out = {};
   for (let i = 0; i < syms.length; i += 12) {
@@ -1374,7 +1562,7 @@ VIEWS.screener = async root => {
   root.append(h('h1', { text: 'Market Screener' }), h('p', { class: 'sub', text: 'Technical filters over a small, fixed universe of instruments — not the whole market. Every value comes from completed daily bars (historical data, not live prices); each row states the bar it was evaluated on.' }));
   const top = h('div', { class: 'c12 minw0' }, loading('Loading screener settings…')); root.append(bento(top));
   let caps; try { [caps] = await Promise.all([S.scrCaps ? Promise.resolve(S.scrCaps) : api('/screener/capabilities'), wlLoad().catch(() => null)]); S.scrCaps = caps; }
-  catch (e) { top.replaceChildren(errBox(e)); return; }
+  catch (e) { top.replaceChildren(errBox(e, () => render())); return; }
   if (cur() !== 'screener') return;
   const st = loadScrCfg(), pend = store.get('ws.scr.pending', null);
   if (pend && pend.universe === 'watchlist') { st.universe = 'watchlist'; st.watchlist_id = String(pend.watchlist_id || ''); store.set('ws.scr.pending', null); }
@@ -1564,7 +1752,12 @@ const fmtVals = v => !v || !Object.keys(v).length ? '—' : Object.entries(v).fi
 const tzShort = tz => !tz ? '' : tz.split('/').pop().replace(/_/g, ' ');
 async function downloadFrom(path, fallbackName) {   // same-origin GET -> in-memory blob -> save dialog (no server-side file)
   const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
-  let r; try { r = await fetch(apiBase + '/api/v2' + path, { credentials: 'include' }); } catch { throw new Error('Network error: the server is unreachable.'); }
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), API_SLOW_TIMEOUT_MS) : null;
+  let r;
+  try { r = await fetch(apiBase + '/api/v2' + path, Object.assign({ credentials: 'include' }, ctrl ? { signal: ctrl.signal } : {})); }
+  catch (err) { throw new Error(err && err.name === 'AbortError' ? 'Download timed out. Please try again.' : 'Network error: the server is unreachable.'); }
+  finally { if (tid) clearTimeout(tid); }
   if (!r.ok) { let j = null; try { j = await r.json(); } catch { /* not JSON */ } const e = new Error((j && j.message) || `Download failed (${r.status})`); e.status = r.status; throw e; }
   const blob = await r.blob(), m = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
   const a = h('a', { href: URL.createObjectURL(blob), download: (m && m[1]) || fallbackName, hidden: true });
@@ -1590,7 +1783,7 @@ VIEWS.alerts = async root => {
   root.append(bento(top));
   let data;
   const reload = async () => { data = await api('/alerts?history=100'); return data; };
-  try { await reload(); } catch (e) { top.replaceChildren(e && e.code === 'state_unreadable' ? recoverBox(e, () => render(), '/alerts/recover', 'alerts') : errBox(e)); return; }
+  try { await reload(); } catch (e) { top.replaceChildren(e && e.code === 'state_unreadable' ? recoverBox(e, () => render(), '/alerts/recover', 'alerts') : errBox(e, () => render())); return; }
   if (cur() !== 'alerts') return;
   const C = data.catalog.conditions, L = data.limits;
   const msg = msgLine(), runMsg = msgLine(), formBox = h('div', {}), listBox = h('div', {}), histBox = h('div', {}), runBox = h('div', { class: 'al-run' });
@@ -1752,16 +1945,24 @@ VIEWS.alerts = async root => {
 };
 
 VIEWS.forecast = async root => {
-  root.append(h('h1', { text: 'Forecast Lab' }), h('p', { class: 'sub', text: 'Next-trading-day close from Linear Regression and an LSTM, compared against naive baselines on the same out-of-sample days. Training runs in the background; quote refreshes never retrain.' }));
+  const fcState = forecastFeatureState(), fcBlocked = fcState !== 'enabled';
+  root.append(h('h1', { text: 'Forecast Lab' }), h('p', { class: 'sub', text: 'Experimental next-trading-day model comparisons against naive baselines on held-out days. Empirical benchmark testing has not demonstrated superiority over naive persistence baselines.' }));
+  if (fcState === 'disabled') {
+    root.append(note('warn', h('b', { text: 'Disabled on cloud production host. ' }), S.meta.forecasting.reason));
+  } else if (fcState === 'unknown') {
+    root.append(META_STATE.status === 'error'
+      ? errBox(META_STATE.error || new Error('Could not verify server capabilities (/api/v2/meta).'), retryMetaAndRender)
+      : note('warn', h('b', { text: 'Capabilities unverified. ' }), 'Waiting for /api/v2/meta before enabling forecast submission.'));
+  }
   if (!S.symbol) { root.append(needSymbol()); return; }
   const out = h('div', {}), status = h('div', {});
-  const form = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); run(); } },
+  const form = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); if (!fcBlocked) run(); } },
     h('div', { class: 'fld' }, h('label', { for: 'fp', text: 'History for training' }), h('select', { class: 'sel', id: 'fp' }, ['1y', '2y', '5y'].map(p => h('option', { value: p, selected: p === prefs.fperiod, text: p })))),
     h('div', { class: 'fld' }, h('label', { for: 'fe', text: 'LSTM epochs (if training)' }), h('input', { class: 'inp', id: 'fe', type: 'number', min: 1, max: 200, value: prefs.epochs, style: 'width:90px' })),
     h('label', { class: 'row', style: 'align-items:center;gap:4px' }, h('input', { type: 'checkbox', id: 'fw' }), 'Also run walk-forward (slower)'),
-    h('button', { class: 'btn pri', id: 'run', type: 'submit', text: 'Run Prediction' }), h('button', { class: 'btn', id: 'cancel', type: 'button', text: 'Cancel', disabled: true }));
-  const classic = $('#classic-form'); const classicBox = classic ? h('details', {}, h('summary', { text: 'Classic full report (server-rendered; includes CSV/PDF export and the gated trade flow)' }), classic.content.cloneNode(true)) : '';
-  root.append(bento(panel(`Run for ${S.symbol}`, [form, status], 'Enter a different instrument in the top bar. Results are cached by last completed bar.', null, 'c12')), out, classicBox);
+    h('button', { class: 'btn pri', id: 'run', type: 'submit', disabled: fcBlocked, text: fcState === 'disabled' ? 'Local Model Lab Only' : (fcState === 'unknown' ? 'Capabilities Unavailable' : 'Run Experimental Model') }), h('button', { class: 'btn', id: 'cancel', type: 'button', text: 'Cancel', disabled: true }));
+  const classic = $('#classic-form'); const classicBox = (fcState === 'enabled' && classic) ? h('details', {}, h('summary', { text: 'Classic full report (server-rendered; includes CSV/PDF export and the gated trade flow)' }), classic.content.cloneNode(true)) : '';
+  root.append(bento(panel(`Run for ${S.symbol}`, [form, status], 'Experimental diagnostic only — not validated predictive guidance.', null, 'c12')), out, classicBox);
   const tk = $('input[name=ticker]', root); if (tk) tk.value = S.symbol;
   if (S.forecast) renderForecast(out, S.forecast);
   else if (S.forecastExpired && S.forecastExpired.symbol === S.symbol)   // say so instead of silently dropping it
@@ -1785,8 +1986,16 @@ VIEWS.forecast = async root => {
   }
 };
 async function poll(id, box) {
-  const t0 = Date.now();
-  for (;;) { const j = await api(`/jobs/${id}`); box.replaceChildren(h('div', {}, h('span', { class: 'spin' }), `${j.status}: ${j.stage} · ${Math.round((Date.now() - t0) / 1000)}s`)); if (['done', 'failed', 'cancelled'].includes(j.status)) return j; await new Promise(r => setTimeout(r, 1500)); }
+  const t0 = Date.now(), maxWaitMs = 15 * 60 * 1000;
+  for (;;) {
+    if (!box.isConnected) return { status: 'cancelled' };
+    if (Date.now() - t0 > maxWaitMs) throw new Error('Timed out waiting for background job.');
+    const j = await api(`/jobs/${id}`);
+    if (!box.isConnected) return { status: 'cancelled' };
+    box.replaceChildren(h('div', {}, h('span', { class: 'spin' }), `${j.status}: ${j.stage} · ${Math.round((Date.now() - t0) / 1000)}s`));
+    if (['done', 'failed', 'cancelled', 'timeout'].includes(j.status)) return j;
+    await new Promise(r => setTimeout(r, 1500));
+  }
 }
 function renderForecast(root, f) {
   root.replaceChildren(); const cur0 = f.target.currency || '', [k, g] = dir(f.pct_change);
@@ -1908,7 +2117,20 @@ function renderForecast(root, f) {
 
 VIEWS.evaluation = async root => {
   root.append(h('h1', { text: 'Model Evaluation' }), h('p', { class: 'sub', text: 'Every model is scored on the same held-out days with the same target. Training-set performance is never shown here.' }));
-  const f = S.forecast; if (!f) { root.append(empty('No forecast yet', 'Run a forecast first; evaluation is computed with it.', h('a', { class: 'btn pri', href: '#/forecast', text: 'Open Forecast Lab' }))); return; }
+  const f = S.forecast; if (!f) {
+    const fcState = forecastFeatureState();
+    if (fcState === 'disabled') {
+      root.append(empty('Forecasting disabled on cloud host', (S.meta && S.meta.forecasting && S.meta.forecasting.reason) || 'Model fitting and out-of-sample evaluation are disabled on this cloud deployment (local Model Lab only).'));
+      return;
+    }
+    if (fcState === 'unknown') {
+      root.append(META_STATE.status === 'error'
+        ? errBox(META_STATE.error || new Error('Could not verify server capabilities (/api/v2/meta).'), retryMetaAndRender)
+        : empty('Server capabilities unavailable', 'Waiting for /api/v2/meta before enabling Model Evaluation actions.'));
+      return;
+    }
+    root.append(empty('No forecast yet', 'Run a forecast first; evaluation is computed with it.', h('a', { class: 'btn pri', href: '#/forecast', text: 'Open Forecast Lab' }))); return;
+  }
   const ev = f.evaluation, na = (r, k) => r[k] == null ? h('span', { class: 'dim', title: (r.unavailable || {})[k] || 'unavailable', text: 'n/a' }) : null;
   const cols = [{ h: 'Model', f: r => r.model.replace(/_/g, ' ') }, { h: 'n', num: 1, f: r => r.n_obs }, { h: 'MAE', num: 1, f: r => na(r, 'mae') || nf(r.mae, 3) }, { h: 'RMSE', num: 1, f: r => na(r, 'rmse') || nf(r.rmse, 3) },
     { h: 'Return RMSE', num: 1, f: r => r.return_rmse == null ? 'n/a' : nf(r.return_rmse * 100, 3) + '%' }, { h: 'MAPE', num: 1, f: r => na(r, 'mape') || nf(r.mape, 2) + '%' },
@@ -1962,8 +2184,21 @@ VIEWS.evaluation = async root => {
 };
 
 VIEWS.backtest = async root => {
-  root.append(h('h1', { text: 'Strategy Backtesting' }), h('p', { class: 'sub', text: 'Replays the BUY/SELL/HOLD threshold rule on the models’ held-out days using real adjusted prices. A simulation, not a prediction of future results.' }));
-  if (!S.fkey) { root.append(empty('No forecast yet', 'A backtest uses the out-of-sample predictions from a forecast run.', h('a', { class: 'btn pri', href: '#/forecast', text: 'Open Forecast Lab' }))); return; }
+  root.append(h('h1', { text: 'Strategy Backtesting' }), h('p', { class: 'sub', text: 'Replays experimental BUY/SELL/HOLD rules on held-out days using historical adjusted prices. Models have not outperformed naive baselines; a simulation, never a forecast of future returns.' }));
+  if (!S.fkey) {
+    const fcState = forecastFeatureState();
+    if (fcState === 'disabled') {
+      root.append(empty('Forecasting disabled on cloud host', (S.meta && S.meta.forecasting && S.meta.forecasting.reason) || 'Strategy backtesting uses out-of-sample predictions from a local Model Lab run and is disabled on this cloud deployment.'));
+      return;
+    }
+    if (fcState === 'unknown') {
+      root.append(META_STATE.status === 'error'
+        ? errBox(META_STATE.error || new Error('Could not verify server capabilities (/api/v2/meta).'), retryMetaAndRender)
+        : empty('Server capabilities unavailable', 'Waiting for /api/v2/meta before enabling Strategy Backtesting actions.'));
+      return;
+    }
+    root.append(empty('No forecast yet', 'A backtest uses the out-of-sample predictions from a forecast run.', h('a', { class: 'btn pri', href: '#/forecast', text: 'Open Forecast Lab' }))); return;
+  }
   const ev = S.forecast.evaluation, d0 = ev.period.start, d1 = ev.period.end, out = h('div', {});
   const F = (id, label, val, extra) => h('div', { class: 'fld' }, h('label', { for: id, text: label }), h('input', Object.assign({ class: 'inp', id, value: val, style: 'width:110px' }, extra || {})));
   const form = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); out.replaceChildren(loading('Running…'));
@@ -2058,23 +2293,39 @@ function renderBacktest(r) {
 VIEWS.ai = async root => {
   root.append(
     h('h1', { text: 'AI Research' }),
-    h('p', { class: 'sub', text: 'AI explains numbers the app computed. It does not forecast, does not vote on the price, and cannot trade. A provider is “verified” only after a real request succeeds.' })
+    h('p', { class: 'sub', text: 'Optional qualitative commentary over computed figures when an AI provider key is configured on the server. It never forecasts prices, never votes on estimates, and cannot trade.' })
   );
   const st = h('div', {}), out = h('div', {});
-  const engineBanner = note('ok',
-    h('b', { text: 'Deterministic Engine Status: Fully Operational (Offline). ' }),
-    'Quant Workstation’s Linear Regression, LSTM neural networks, conformal prediction intervals, and walk-forward evaluations run entirely locally and deterministically. No external AI API keys are required for forecasting or backtesting. Optional AI providers (Gemini, Claude, OpenAI) provide qualitative research commentary only.'
-  );
+  const commPanel = panel('Commentary on the current forecast', [h('div', { class: 'row' },
+    h('button', { class: 'btn pri', id: 'gen', text: 'Generate commentary', disabled: !S.fkey, onclick: () => gen(false) }), h('button', { class: 'btn', text: 'Regenerate (bypass cache)', disabled: !S.fkey, onclick: () => gen(true) }), S.fkey ? '' : h('span', { class: 'mu', text: 'Run a forecast first.' })), out], null, null, 'c12');
+  commPanel.hidden = true;
   root.append(bento(
-    h('div', { class: 'c12' }, engineBanner),
-    panel('Providers', st, 'Keys are read from .env on the server and never sent to this page.', null, 'c12'),
-    panel('Commentary on the current forecast', [h('div', { class: 'row' },
-      h('button', { class: 'btn pri', id: 'gen', text: 'Generate commentary', disabled: !S.fkey, onclick: () => gen(false) }), h('button', { class: 'btn', text: 'Regenerate (bypass cache)', disabled: !S.fkey, onclick: () => gen(true) }), S.fkey ? '' : h('span', { class: 'mu', text: 'Run a forecast first.' })), out], null, null, 'c12')
+    panel('AI commentary availability', st, 'API keys are read from .env on the server and never sent to this browser.', null, 'c12'),
+    commPanel
   ));
-  async function status() { try { const { providers } = await api('/ai/status'); st.replaceChildren(table([{ h: 'Provider', f: p => p.label }, { h: 'Model', f: p => p.model || h('span', { class: 'dim', text: `not set (${p.model_env})` }) },
-    { h: 'Status', f: p => h('span', { class: 'tag ' + (p.state === 'verified' ? 'ok' : p.state === 'missing_key' || p.state === 'untested' ? '' : 'no'), title: p.verified_ts ? `Verified ${p.verified_ts} via ${p.transport} transport` : '', text: p.state === 'mock_verified' ? 'verified by TEST DOUBLE (not real)' : p.state.replace(/_/g, ' ') }) },
-    { h: 'Detail', f: p => h('div', {}, p.last_error ? h('div', { class: 'dn', text: p.last_error }) : '', p.action ? h('div', { class: 'mu', text: p.action }) : '', p.free_tier_note ? h('div', { class: 'dim', text: p.free_tier_note }) : '', p.data_use_note ? h('div', { class: 'dim', text: p.data_use_note }) : '', p.last_success_ts ? h('div', { class: 'dim', text: `Last success ${tsLocal(p.last_success_ts)} (${p.last_latency_ms} ms)` }) : '') },
-    { h: '', f: p => h('button', { class: 'btn sm', text: 'Test connection', disabled: p.state === 'missing_key', title: p.state === 'missing_key' ? `Set ${p.key_env} in .env` : '', onclick: async ev => { ev.target.disabled = true; ev.target.textContent = 'Testing…'; try { const r = await api('/ai/test', { provider: p.id }); st.prepend(note(r.ok ? 'ok' : 'err', `${p.label}: ${r.ok ? 'verified (' + r.latency_ms + ' ms)' : r.kind + ' — ' + r.message}`, r.available_models && r.available_models.length ? h('details', {}, h('summary', { text: `Models this key can use (${r.available_models.length})` }), h('div', { class: 'num', style: 'text-align:left;white-space:normal', text: r.available_models.join(', ') })) : '')); } catch (e) { st.prepend(errBox(e)); } status(); } }) }], providers)); if (!providers.some(p => p.state !== 'missing_key')) st.prepend(note('', 'No external AI provider key is configured in .env. All deterministic forecasting, evaluation, and backtesting features remain 100% operational. To enable optional Gemini market commentary, set GOOGLE_API_KEY in .env and click "Test connection".')); } catch (e) { st.replaceChildren(errBox(e)); } }
+  if (aiFeatureState() === 'unknown') {
+    commPanel.hidden = true;
+    st.replaceChildren(META_STATE.status === 'error'
+      ? errBox(META_STATE.error || new Error('Could not verify AI availability (/api/v2/meta).'), retryMetaAndRender)
+      : empty('AI availability unverified', 'Checking server capabilities (/api/v2/meta) before showing AI commentary options.'));
+    return;
+  }
+  async function status() {
+    try {
+      const { providers } = await api('/ai/status');
+      const configured = providers.filter(p => p.state !== 'missing_key');
+      if (!configured.length) {
+        commPanel.hidden = true;
+        st.replaceChildren(empty('AI research commentary is not configured', 'No external LLM API keys are configured on this server. Optional qualitative commentary can be enabled locally by adding a provider key in .env and restarting.'));
+        return;
+      }
+      commPanel.hidden = false;
+      st.replaceChildren(table([{ h: 'Provider', f: p => p.label }, { h: 'Model', f: p => p.model || h('span', { class: 'dim', text: `not set (${p.model_env})` }) },
+        { h: 'Status', f: p => h('span', { class: 'tag ' + (p.state === 'verified' ? 'ok' : p.state === 'missing_key' || p.state === 'untested' ? '' : 'no'), title: p.verified_ts ? `Verified ${p.verified_ts} via ${p.transport} transport` : '', text: p.state === 'mock_verified' ? 'verified by TEST DOUBLE (not real)' : p.state.replace(/_/g, ' ') }) },
+        { h: 'Detail', f: p => h('div', {}, p.last_error ? h('div', { class: 'dn', text: p.last_error }) : '', p.action ? h('div', { class: 'mu', text: p.action }) : '', p.free_tier_note ? h('div', { class: 'dim', text: p.free_tier_note }) : '', p.data_use_note ? h('div', { class: 'dim', text: p.data_use_note }) : '', p.last_success_ts ? h('div', { class: 'dim', text: `Last success ${tsLocal(p.last_success_ts)} (${p.last_latency_ms} ms)` }) : '') },
+        { h: '', f: p => h('button', { class: 'btn sm', text: 'Test connection', onclick: async ev => { ev.target.disabled = true; ev.target.textContent = 'Testing…'; try { const r = await api('/ai/test', { provider: p.id }); st.prepend(note(r.ok ? 'ok' : 'err', `${p.label}: ${r.ok ? 'verified (' + r.latency_ms + ' ms)' : r.kind + ' — ' + r.message}`, r.available_models && r.available_models.length ? h('details', {}, h('summary', { text: `Models this key can use (${r.available_models.length})` }), h('div', { class: 'num', style: 'text-align:left;white-space:normal', text: r.available_models.join(', ') })) : '')); } catch (e) { st.prepend(errBox(e)); } status(); } }) }], configured));
+    } catch (e) { st.replaceChildren(errBox(e, status)); }
+  }
   status();
   async function gen(force) {
     out.replaceChildren(loading('Asking configured providers (bounded by a global time budget)…'));
@@ -2118,7 +2369,7 @@ async function drawPortfolio(body) {
         h('div', { class: 'fld' }, h('label', { for: 'cash', text: 'Starting cash (simulation parameter)' }), h('input', { class: 'inp', id: 'cash', name: 'cash', type: 'number', min: 1, value: p.starting_cash_config })), h('button', { class: 'btn', type: 'submit', text: 'Reset paper portfolio' })), 'Resetting clears simulated holdings only.', null, 'c5'),
       h('div', { class: 'c12' }, note('', h('b', { text: 'Real accounts: ' }), p.live_account.message, ' ', h('a', { href: '#/intelligence', text: 'Analyse this paper portfolio →' })))
     ));
-  } catch (e) { body.replaceChildren(errBox(e)); }
+  } catch (e) { body.replaceChildren(errBox(e, () => drawPortfolio(body))); }
 }
 
 /* ---------------------------------------------------------------- portfolio intelligence (Sprint 5) */
@@ -2195,7 +2446,7 @@ VIEWS.intelligence = async root => {
     } catch (e) {
       if (my !== seq) return;
       data = null;
-      for (const p of Object.values(panels)) p.replaceChildren(errBox(e));
+      for (const p of Object.values(panels)) p.replaceChildren(errBox(e, load));
     } finally { if (my === seq) { reloadBtn.disabled = false; shell.setAttribute('aria-busy', 'false'); } }
   }
   benchSel.addEventListener('change', () => { cfg.benchmark = benchSel.value; save(); load(); });
@@ -2392,7 +2643,7 @@ VIEWS.workspace = async root => {
   const fund = force => force ? (delete cache.fund, once('fund', () => api(`/research/fundamentals?symbol=${enc(sym)}&refresh=1`))) : once('fund', () => api(`/research/fundamentals?symbol=${enc(sym)}`));
   const tech = () => once('tech', () => api(`/research/technical?symbol=${enc(sym)}`));
   let caps = null;
-  try { caps = S.rwCaps = S.rwCaps || await api('/research/capabilities'); } catch (e) { shell.append(errBox(e)); }
+  try { caps = S.rwCaps = S.rwCaps || await api('/research/capabilities'); } catch (e) { shell.append(errBox(e, () => render())); }
   function select(id, user) {
     cfg.tab = id; if (user) save();
     for (const [k] of RW_TABS) { const on = k === id; btns[k].setAttribute('aria-selected', String(on)); btns[k].tabIndex = on ? 0 : -1; btns[k].classList.toggle('act', on); panels[k].hidden = !on; }
@@ -2401,7 +2652,7 @@ VIEWS.workspace = async root => {
   const redraw = id => { drawn.delete(id); if (cfg.tab === id) select(id); };
   const busy = (p, t) => { p.setAttribute('aria-busy', 'true'); p.replaceChildren(loading(t)); };
   const done = p => p.setAttribute('aria-busy', 'false');
-  const storeErr = (e, after) => e && e.code === 'state_unreadable' ? recoverBox(e, after, '/research/recover', 'research notes') : errBox(e);
+  const storeErr = (e, after) => e && e.code === 'state_unreadable' ? recoverBox(e, after, '/research/recover', 'research notes') : errBox(e, after);
   const needSym = p => { p.replaceChildren(needSymbol()); done(p); return !sym; };
   const storageWarn = () => caps && caps.storage ? storageNote(caps.storage.durability) : '';
 
@@ -2422,9 +2673,9 @@ VIEWS.workspace = async root => {
       const research = st ? h('dl', { class: 'kv' }, h('dt', { text: 'Research status' }), h('dd', { text: { active_thesis: 'Active thesis', notes_only: 'Notes, no thesis', inactive_thesis: 'Only closed or invalidated theses', none: 'No research yet' }[st.status] }),
         h('dt', { text: 'Active thesis' }), h('dd', {}, st.active ? [tagOf(STANCE, st.active.stance), ' ', tagOf(TSTATUS, st.active.status), ' ', st.active.title] : '—'),
         h('dt', { text: 'Notes / theses' }), h('dd', { text: `${st.notes} / ${st.theses}` }), h('dt', { text: 'Last research' }), h('dd', { text: st.last_activity ? tsLocal(st.last_activity) : '—' })) : (s.status === 'rejected' ? storeErr(s.reason, () => redraw('summary')) : '');
-      const techBody = tv && tv.status === 'ok' ? h('ul', { class: 'rw-desc' }, tv.descriptions.map(d => h('li', {}, h('span', { text: d.text })))) : (t.status === 'rejected' ? errBox(t.reason) : note('warn', tv ? tv.reason || 'No daily bars.' : 'Technical context unavailable.'));
+      const techBody = tv && tv.status === 'ok' ? h('ul', { class: 'rw-desc' }, tv.descriptions.map(d => h('li', {}, h('span', { text: d.text })))) : (t.status === 'rejected' ? errBox(t.reason, () => redraw('summary')) : note('warn', tv ? tv.reason || 'No daily bars.' : 'Technical context unavailable.'));
       p.replaceChildren(
-        panel(fv && fv.name ? `${fv.name} (${sym})` : sym, [fv ? [tiles, fv.warnings && fv.warnings.length ? note('warn', fv.warnings[0]) : ''] : (f.status === 'rejected' ? errBox(f.reason) : '')], fv ? `Fundamentals: ${fv.provider}, retrieved ${tsLocal(fv.retrieved_ts)}${fv.from_cache ? ` (cached ${age(fv.cache_age_seconds)})` : ''}. Open the Fundamentals tab for every figure with its period, basis and source.` : null, provTag()),
+        panel(fv && fv.name ? `${fv.name} (${sym})` : sym, [fv ? [tiles, fv.warnings && fv.warnings.length ? note('warn', fv.warnings[0]) : ''] : (f.status === 'rejected' ? errBox(f.reason, () => redraw('summary')) : '')], fv ? `Fundamentals: ${fv.provider}, retrieved ${tsLocal(fv.retrieved_ts)}${fv.from_cache ? ` (cached ${age(fv.cache_age_seconds)})` : ''}. Open the Fundamentals tab for every figure with its period, basis and source.` : null, provTag()),
         h('div', { class: 'grid rw-two' }, panel('Your research', [research, h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn sm', type: 'button', text: '+ Note', onclick: () => select('notes', true) }), h('button', { class: 'btn sm', type: 'button', text: '+ Thesis', onclick: () => select('thesis', true) }))], null, userTag()),
           panel(`Technical context${tv && tv.evaluated_bar ? ` · daily bar ${tv.evaluated_bar}` : ''}`, [techBody, tv && tv.disclaimer ? h('div', { class: 'dim rw-small', text: tv.disclaimer }) : ''], null, provTag())),
         caps ? h('div', { class: 'dim rw-small', text: caps.disclaimer }) : '');
@@ -2434,7 +2685,7 @@ VIEWS.workspace = async root => {
     async fundamentals(p, force) {
       if (!sym) return needSym(p);
       busy(p, 'Loading fundamentals from the provider…');
-      let f; try { f = await fund(force); } catch (e) { if (alive()) { p.replaceChildren(errBox(e), note('', 'Nothing is substituted when the provider fails. Try again in a minute.')); done(p); } return; }
+      let f; try { f = await fund(force); } catch (e) { if (alive()) { p.replaceChildren(errBox(e, () => DRAW.fundamentals(p, force)), note('', 'Nothing is substituted when the provider fails. Try again in a minute.')); done(p); } return; }
       if (!alive()) return;
       const refresh = h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh from provider', title: 'Ask the provider again (rate limited; normally cached for 12 hours)', onclick: () => { drawn.add('fundamentals'); DRAW.fundamentals(p, true); } });
       if (f.status === 'no_data') { p.replaceChildren(empty('No company data', f.message + ' Check the symbol (Indian listings need NSE: or .NS).'), h('div', {}, refresh)); done(p); return; }
@@ -2456,7 +2707,7 @@ VIEWS.workspace = async root => {
     async technical(p) {
       if (!sym) return needSym(p);
       busy(p, 'Loading completed daily bars…');
-      let t; try { t = await tech(); } catch (e) { if (alive()) { p.replaceChildren(errBox(e)); done(p); } return; }
+      let t; try { t = await tech(); } catch (e) { if (alive()) { p.replaceChildren(errBox(e, () => DRAW.technical(p))); done(p); } return; }
       if (!alive()) return;
       if (t.status !== 'ok') { p.replaceChildren(empty('No technical context', (t.reason || 'No completed daily bars.') + ' Nothing is substituted.')); done(p); return; }
       const m = t.metrics, s = t.series, chart = h('div', {});
@@ -2546,7 +2797,7 @@ VIEWS.workspace = async root => {
       if (r.theses.length) show(r.theses[0].id);
       async function show(id) {
         detail.replaceChildren(loading('Loading thesis…'));
-        let t; try { t = await api(`/research/theses/${enc(id)}`); } catch (e) { detail.replaceChildren(errBox(e)); return; }
+        let t; try { t = await api(`/research/theses/${enc(id)}`); } catch (e) { detail.replaceChildren(errBox(e, () => show(id))); return; }
         const m = msgLine();
         const setStatus = st => async () => { try { await api(`/research/theses/${enc(t.id)}`, { status: st, revision: t.revision }, 'PUT'); redraw('thesis'); drawn.delete('history'); drawn.delete('summary'); } catch (x) { m.err(x.message); } };
         const items = (f, label) => t[f] && t[f].length ? h('div', { class: 'rw-tsec' }, h('h3', { text: label }), h('ul', {}, t[f].map(it => typeof it === 'string' ? h('li', { text: it }) :
@@ -2618,7 +2869,7 @@ VIEWS.workspace = async root => {
           snapBox.replaceChildren(h('div', { class: 'rw-snap' }, h('b', { text: `Saved ${tsLocal(s.created_at)}` }), h('div', { class: 'dim rw-small', text: `${d.note} Provider data retrieved ${tsLocal(s.provider_retrieved_ts)}${d.technical_bar ? `; technical values on the daily bar of ${d.technical_bar}` : ''}.` }),
             d.fundamentals ? h('div', { class: 'rw-ms' }, d.fundamentals.map(rwMetricRow)) : note('warn', `Fundamentals were not available: ${d.fundamentals_status}`),
             d.technical ? h('dl', { class: 'kv' }, Object.entries(d.technical).filter(([k]) => k !== 'returns').map(([k, v]) => [h('dt', { text: k.replace(/_/g, ' ') }), h('dd', { text: v == null ? '—' : typeof v === 'number' ? nf(v, 2) : String(v) })])) : note('warn', `Technical values were not available: ${d.technical_status}`))); }
-        catch (e) { snapBox.replaceChildren(errBox(e)); }
+        catch (e) { snapBox.replaceChildren(errBox(e, () => viewSnap(id))); }
       }
     },
 
@@ -2627,9 +2878,12 @@ VIEWS.workspace = async root => {
       const inp = h('input', { class: 'inp rw-wide', id: 'rw-cmp', value: cfg.cmp || (sym ? sym + ', ' : ''), maxlength: '200', placeholder: 'e.g. AAPL, MSFT, NSE:TCS', autocomplete: 'off', spellcheck: 'false' });
       const out = h('div', { class: 'minw0', 'aria-live': 'polite' }), m = msgLine();
       const fromWl = h('button', { class: 'btn sm', type: 'button', text: `Use my default watchlist (first ${max})`, onclick: async () => { try { const d = await wlLoad(), w = wlDefault(); if (!w || !w.symbols.length) { m.err('Your default watchlist is empty.'); return; } inp.value = w.symbols.slice(0, max).join(', '); } catch (x) { m.err(x.message); } } });
-      const form = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const b = e.target.querySelector('button[type=submit]'); cfg.cmp = inp.value; save(); m.clear(); b.disabled = true;
+      const runCompare = async () => {
+        const b = form.querySelector('button[type=submit]'); cfg.cmp = inp.value; save(); m.clear(); b.disabled = true;
         out.setAttribute('aria-busy', 'true'); out.replaceChildren(loading('Collecting evidence (fundamentals may need a few provider requests per symbol)…'));
-        try { const r = await api(`/research/compare?symbols=${enc(inp.value.split(',').map(s => s.trim()).filter(Boolean).join(','))}`); drawCompare(out, r); } catch (x) { out.replaceChildren(errBox(x)); } finally { b.disabled = false; out.setAttribute('aria-busy', 'false'); } } },
+        try { const r = await api(`/research/compare?symbols=${enc(inp.value.split(',').map(s => s.trim()).filter(Boolean).join(','))}`); drawCompare(out, r); } catch (x) { out.replaceChildren(errBox(x, runCompare)); } finally { b.disabled = false; out.setAttribute('aria-busy', 'false'); }
+      };
+      const form = h('form', { class: 'row', onsubmit: e => { e.preventDefault(); runCompare(); } },
         h('div', { class: 'fld', style: 'flex:1 1 260px' }, h('label', { for: 'rw-cmp', text: `Symbols to compare (2-${max}, comma-separated)` }), inp), h('button', { class: 'btn pri', type: 'submit', text: 'Compare' }), fromWl, m);
       p.replaceChildren(panel('Compare research evidence', [form, h('div', { class: 'dim rw-small', text: 'Columns stay in the order you enter them. Nothing is ranked or scored; rows that should not be compared directly (different currencies, reporting periods or bases) are flagged.' })], null, provTag()), out);
       done(p);
@@ -2666,12 +2920,14 @@ VIEWS.risk = async root => {
       h('div', { class: 'c12 grid g3' }, metric('Equity (paper)', nf(r.equity_estimate)), metric('Cash weight', r.cash_weight_pct == null ? '—' : nf(r.cash_weight_pct, 1) + '%'), metric('Largest position', nf(r.largest_position_pct, 1) + '%')),
       panel('Exposure by position', r.positions.length ? table([{ h: 'Symbol', f: p => p.symbol }, { h: 'Weight', f: p => h('div', { style: 'min-width:120px' }, h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, p.weight_pct || 0)}%` })), nf(p.weight_pct, 1) + '%') }, { h: 'Vol (ann.)', num: 1, f: p => p.vol_annualized_pct == null ? 'n/a' : nf(p.vol_annualized_pct, 1) + '%' }, { h: 'Max DD 1y', num: 1, f: p => p.max_drawdown_1y_pct == null ? 'n/a' : nf(p.max_drawdown_1y_pct, 1) + '%' }], r.positions) : empty('No exposure', 'The paper portfolio is all cash.'), r.note, null, 'c7'),
       panel('Active limits', h('dl', { class: 'kv' }, Object.entries(r.limits).flatMap(([k, v]) => [h('dt', { text: k.replace(/_/g, ' ') }), h('dd', { text: v == null ? 'disabled' : String(v) })]), h('dt', { text: 'trades today' }), h('dd', { text: r.trades_today })), 'Configured in .env; enforced server-side on every order.', null, 'c5'),
-      panel('Position-size calculator', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target; try { const z = await api(`/risk/size?symbol=${encodeURIComponent(f.sym.value)}&risk_pct=${f.rp.value}&stop_pct=${f.sp.value}`);
-        res.replaceChildren(note('ok', `Suggested quantity ${z.suggested_quantity} at ${nf(z.price)} (quote ${z.quote_freshness}). By risk: ${z.quantity_by_risk}; cap from limits/cash: ${z.quantity_cap_by_limits}.`), h('div', { class: 'dim', text: z.formula })); } catch (er) { res.replaceChildren(errBox(er)); } } },
+      panel('Position-size calculator', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target;
+        const calcSize = async () => { try { const z = await api(`/risk/size?symbol=${encodeURIComponent(f.sym.value)}&risk_pct=${f.rp.value}&stop_pct=${f.sp.value}`);
+          res.replaceChildren(note('ok', `Suggested quantity ${z.suggested_quantity} at ${nf(z.price)} (quote ${z.quote_freshness}). By risk: ${z.quantity_by_risk}; cap from limits/cash: ${z.quantity_cap_by_limits}.`), h('div', { class: 'dim', text: z.formula })); } catch (er) { res.replaceChildren(errBox(er, calcSize)); } };
+        calcSize(); } },
         h('div', { class: 'fld' }, h('label', { for: 'rs', text: 'Symbol' }), h('input', { class: 'inp', id: 'rs', name: 'sym', value: S.symbol, required: true })), h('div', { class: 'fld' }, h('label', { for: 'rp', text: 'Risk per trade, % of equity' }), h('input', { class: 'inp', id: 'rp', name: 'rp', value: 1, style: 'width:90px' })),
         h('div', { class: 'fld' }, h('label', { for: 'sp', text: 'Stop distance, %' }), h('input', { class: 'inp', id: 'sp', name: 'sp', value: 5, style: 'width:90px' })), h('button', { class: 'btn', type: 'submit', text: 'Calculate' })), res], null, null, 'c12')
     ));
-  } catch (e) { body.replaceChildren(errBox(e)); }
+  } catch (e) { body.replaceChildren(errBox(e, () => render())); }
 };
 
 VIEWS.health = async root => {
@@ -2691,12 +2947,12 @@ VIEWS.health = async root => {
       panel('Background jobs', d.jobs.length ? table([{ h: 'Job', f: j => j.id }, { h: 'Status', f: j => j.status }, { h: 'Stage', f: j => j.stage }, { h: 'Timings (ms)', f: j => Object.entries(j.timings || {}).map(([a, b]) => `${a}:${b}`).join(' ') }, { h: 'Error', f: j => j.error || '' }], d.jobs) : empty('No jobs yet', 'Run a forecast to see training timings.'), null, null, 'c6'),
       panel('Saved LSTM checkpoints', d.checkpoints.length ? table([{ h: 'Name', f: c => c.name }, { h: 'Ticker', f: c => c.ticker }, { h: 'Target', f: c => c.lstm_prediction_target }, { h: 'Lookback', num: 1, f: c => c.lookback }, { h: 'Saved', f: c => tsLocal(c.saved_at) }], d.checkpoints) : empty('No checkpoints', 'Created automatically after the first forecast per instrument.'), null, null, 'c6')
     ));
-  } catch (e) { body.replaceChildren(errBox(e)); }
+  } catch (e) { body.replaceChildren(errBox(e, () => render())); }
 };
 
 async function drawWorkstationData(box) {
   box.replaceChildren(loading('Checking storage…'));
-  let st; try { st = await api('/workstation/storage'); } catch (e) { box.replaceChildren(errBox(e)); return; }
+  let st; try { st = await api('/workstation/storage'); } catch (e) { box.replaceChildren(errBox(e, () => drawWorkstationData(box))); return; }
   const d = st.durability, msg = msgLine();
   const NAMES = { watchlists: 'Watchlists', screener_presets: 'Screener presets', alerts: 'Alerts', research: 'Research notes & theses' };
   const rows = Object.entries(st.stores).map(([k, v]) => ({ k, ...v }));
@@ -2737,8 +2993,8 @@ VIEWS.settings = async root => {
   try {
     const s = await api('/settings'), kv = o => h('dl', { class: 'kv' }, Object.entries(o).flatMap(([k, v]) => [h('dt', { text: k.replace(/_/g, ' ') }), h('dd', { text: v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v) })]));
     body.append(bento(panel('Data sources', kv(s.data), null, null, 'c6'), panel('Models', kv(s.models), null, null, 'c6'), panel('Risk & trading', kv({ ...s.risk, ...s.trading }), 'Paper is the default. Live trading needs ENABLE_LIVE_TRADING=true AND a 32+ character WEBAPP_LIVE_TRADING_TOKEN, and is available only through the gated classic flow.', null, 'c6'),
-      panel('AI provider readiness', table([{ h: 'Provider', f: p => p.id }, { h: 'Key variable', f: p => p.key_env }, { h: 'Key set', f: p => p.key_configured ? 'yes' : 'no' }, { h: 'Model variable', f: p => p.model_env }, { h: 'Model', f: p => p.model || 'not set' }], s.ai.providers), 'Key set ≠ working. Use Test connection in AI Research.', null, 'c6'), h('div', { class: 'c12' }, note('', `${s.editable_in} News feeds: ${s.news.feeds_configured} configured (${s.news.env}).`))));
-  } catch (e) { body.append(errBox(e)); }
+      panel('AI provider readiness', (s.ai.providers || []).some(p => p.key_configured) ? table([{ h: 'Provider', f: p => p.id }, { h: 'Key variable', f: p => p.key_env }, { h: 'Key set', f: p => p.key_configured ? 'yes' : 'no' }, { h: 'Model variable', f: p => p.model_env }, { h: 'Model', f: p => p.model || 'not set' }], s.ai.providers.filter(p => p.key_configured)) : note('', 'No external AI provider keys are configured in .env.'), 'Keys remain on the server.', null, 'c6'), h('div', { class: 'c12' }, note('', `${s.editable_in} News feeds: ${s.news.feeds_configured} configured (${s.news.env}).`))));
+  } catch (e) { body.append(errBox(e, () => render())); }
 };
 
 /* ---------------------------------------------------------------- ticker tape (scrolling quote strip) */
@@ -2824,6 +3080,7 @@ const cur = () => (location.hash.replace(/^#\//, '') || 'overview').split('?')[0
 // Section names come from the navigation itself, so titles and shortcuts never drift from the visible labels.
 const navLabel = name => { const a = document.querySelector(`.rail nav a[href="#/${name}"]`); return a ? a.textContent.replace(/\s+/g, ' ').trim().replace(/^\S+\s/, '') : name; };
 function render() {
+  renderFeatureNav();
   const name = VIEWS[cur()] ? cur() : 'overview';
   let active = null;
   document.querySelectorAll('.rail nav a').forEach(a => { if (a.getAttribute('href') === '#/' + name) { a.setAttribute('aria-current', 'page'); active = a; } else a.removeAttribute('aria-current'); });
@@ -2832,7 +3089,7 @@ function render() {
   const nav = document.querySelector('.rail nav');
   if (active && nav && nav.scrollWidth > nav.clientWidth + 1) nav.scrollLeft = Math.max(0, active.offsetLeft - nav.offsetLeft - 12);
   view.replaceChildren(); document.title = `${navLabel(name)}${S.symbol ? ' · ' + S.symbol : ''} · Quant Workstation`;
-  VIEWS[name](view).catch(e => view.append(errBox(e)));
+  VIEWS[name](view).catch(e => view.append(errBox(e, () => render())));
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); view.focus({ preventScroll: true }); });
 
@@ -2843,6 +3100,7 @@ const NAV_KEYS = { o: 'overview', r: 'research', t: 'workspace', w: 'watchlists'
 let gPressedAt = 0, kbdReturnFocus = null;
 function openShortcuts() {
   const d = $('#kbd-help'); if (!d || d.open) return;
+  renderFeatureNav();
   kbdReturnFocus = document.activeElement && document.activeElement !== document.body ? document.activeElement : $('#kbd-btn');
   if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
   const c = $('#kbd-close'); if (c) c.focus();
@@ -2855,7 +3113,11 @@ document.addEventListener('keydown', e => {
   if (e.key === '/') { e.preventDefault(); const s = $('#sym'); s.focus(); s.select(); gPressedAt = 0; return; }
   if (e.key === '?') { e.preventDefault(); openShortcuts(); gPressedAt = 0; return; }
   const k = e.key.toLowerCase();
-  if (gPressedAt && Date.now() - gPressedAt < 1500 && NAV_KEYS[k]) { e.preventDefault(); gPressedAt = 0; go(NAV_KEYS[k]); return; }
+  if (gPressedAt && Date.now() - gPressedAt < 1500 && NAV_KEYS[k]) {
+    e.preventDefault(); gPressedAt = 0;
+    if (NAV_KEYS[k] === 'ai' && isAiDisabled()) return;
+    go(NAV_KEYS[k]); return;
+  }
   gPressedAt = k === 'g' && !e.shiftKey ? Date.now() : 0;
 });
 { const kb = $('#kbd-btn'); if (kb) kb.addEventListener('click', openShortcuts);
@@ -2865,7 +3127,7 @@ document.querySelectorAll('#top-pills .pill').forEach(b => {
   b.addEventListener('click', () => setSymbol(b.dataset.sym));
 });
 $('#refresh').value = prefs.refresh; $('#refresh').addEventListener('change', e => { prefs.refresh = +e.target.value; store.set('ws.prefs', prefs); schedule(); });
-$('#refresh-now').addEventListener('click', () => { loadQuote(true); if (cur() === 'overview') loadWatchQuotes(false); });
+$('#refresh-now').addEventListener('click', () => { if (isSignedOut()) { showAuthModal(); return; } loadQuote(true); if (cur() === 'overview') loadWatchQuotes(false); });
 const themeSel = $('#theme-sel');
 if (themeSel) {
   themeSel.value = getTheme();
@@ -2878,26 +3140,59 @@ applyTheme(getTheme());
 window.addEventListener('ws-theme-changed', () => {
   render();
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
-$('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape(); if (S.symbol) loadQuote(); render();
-// Load ticker tape on startup (non-blocking)
-(async () => {
-  try {
-    const meta = await api('/meta');
-    if (meta && meta.csrf_token) setCsrfToken(meta.csrf_token);
-    S.meta = meta; renderSysStrip();
-  } catch(e) {}
-  loadTape();
-})();
-// Refresh tape every 2 minutes
-setInterval(() => { loadTape(); }, 120000);
-(async () => {   // restore this tab's last forecast after a reload. A 404 means the server no longer holds it (restart or
-  // cache rotation): tell the user (S.forecastExpired) rather than silently dropping it. Other errors keep the key to retry.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !isSignedOut() && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
+$('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape();
+let _forecastRestoreSeq = 0, _forecastRestoredKey = null;
+async function restoreSavedForecast() {   // restore this tab's last forecast after reload or sign-in while signed in.
+  if (isSignedOut() || !S.symbol) return;
   let saved = null;
-  try { saved = JSON.parse(sessionStorage.getItem('ws.fkey') || 'null');
-    if (saved && saved.symbol === S.symbol && saved.key) { S.forecast = await api(`/forecast/result?key=${encodeURIComponent(saved.key)}`); S.fkey = saved.key; render(); } }
-  catch (e) {
-    if (e && e.status === 404) { S.forecastExpired = { symbol: saved && saved.symbol }; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } if (cur() === 'forecast') render(); }
+  try { saved = JSON.parse(sessionStorage.getItem('ws.fkey') || 'null'); } catch { return; }
+  if (!saved || !(saved.symbol === S.symbol && saved.key)) return;
+  if (_forecastRestoredKey === saved.key && S.forecast) return;
+  const reqSym = S.symbol, reqKey = saved.key, mySeq = ++_forecastRestoreSeq;
+  try {
+    const fc = await api(`/forecast/result?key=${encodeURIComponent(reqKey)}`);
+    if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
+    S.forecast = fc; S.fkey = reqKey; _forecastRestoredKey = reqKey; render();
+  } catch (e) {
+    if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
+    if (e && e.status === 404) {
+      S.forecastExpired = { symbol: reqSym };
+      try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ }
+      if (cur() === 'forecast') render();
+    }
   }
-})();
+}
+async function bootstrap() {
+  try {
+    const auth = await api('/auth/status');
+    S.auth = auth;
+    if (auth && auth.csrf_token) setCsrfToken(auth.csrf_token);
+    renderRailAuth();
+    if (auth && auth.auth_enabled && !auth.authenticated) {
+      showAuthModal();
+      return;
+    }
+  } catch (e) {
+    S.auth = null;
+    clearTimeout(S.timers.q); S.nextRefresh = 0; abortQuoteFetch();
+    view.replaceChildren(
+      h('h1', { text: 'Authentication Status Unavailable' }),
+      note('err', h('b', { text: e && e.isTimeout ? 'Authentication check timed out. ' : 'Could not verify authentication status. ' }),
+        (e && e.message) || 'The server could not confirm session status.',
+        h('button', { class: 'btn sm', type: 'button', style: 'margin-left:8px', text: 'Retry', onclick: () => bootstrap() })),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'btn pri sm', type: 'button', text: 'Sign In', onclick: () => showAuthModal() }))
+    );
+    return;
+  }
+  if (S.symbol) loadQuote();
+  try { await loadMeta(); } catch { /* tracked cleanly in META_STATE (fail-closed) */ }
+  render();
+  loadTape();
+  restoreSavedForecast();
+}
+bootstrap();
+// Refresh tape every 2 minutes while authenticated / auth-disabled
+setInterval(() => { if (!isSignedOut()) loadTape(); }, 120000);
 })();

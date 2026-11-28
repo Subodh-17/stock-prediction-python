@@ -7,16 +7,22 @@
   const csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
   let delay = 1500, stopped = false;
   const stop = msg => { stopped = true; out.textContent = msg; };
+  async function fetchT(url, opt, ms) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const tid = ctrl ? setTimeout(() => ctrl.abort(), ms || 15000) : null;
+    try { return await fetch(url, Object.assign({}, opt || {}, ctrl ? { signal: ctrl.signal } : {})); }
+    finally { if (tid) clearTimeout(tid); }
+  }
   document.getElementById('job-cancel').addEventListener('click', async e => {
     e.preventDefault();
-    try { const r = await fetch(`/api/v2/jobs/${id}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: '{}' }); const j = await r.json();
+    try { const r = await fetchT(`/api/v2/jobs/${id}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: '{}' }, 15000); const j = await r.json();
       out.textContent = j.cancel_requested ? 'Cancel requested; a model fit already in progress finishes first.' : 'Nothing to cancel.'; } catch { out.textContent = 'Could not reach the server to cancel.'; }
   });
   async function tick() {
     if (stopped) return;
     if (Date.now() - t0 > limitMs) return stop('Gave up waiting: this job exceeded the time limit. Try again, or use the Forecast Lab.');
     try {
-      const r = await fetch(`/api/v2/jobs/${id}`); if (!r.ok) return stop(`Status unavailable (${r.status}). The job may have expired.`);
+      const r = await fetchT(`/api/v2/jobs/${id}`, {}, 15000); if (!r.ok) return stop(`Status unavailable (${r.status}). The job may have expired.`);
       const j = await r.json();
       if (j.status === 'done' || j.status === 'failed' || j.status === 'cancelled') { stop('Finished. Loading…'); location.href = `/predict/claim/${id}`; return; }
       if (j.status === 'timeout') return stop('The job is taking longer than the allowed time and was reported as timed out.');

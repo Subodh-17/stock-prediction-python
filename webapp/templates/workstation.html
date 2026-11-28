@@ -65,7 +65,7 @@
       </dl>
       {% if session.get('user') %}
       <div style="margin-top: 8px; font-size: 0.75rem; color: var(--text-dim, #8b949e); border-top: 1px solid var(--border-color, #232733); padding-top: 6px;">
-        User: <b style="color: var(--text-bright, #f0f3f6);">{{ session.get('user') }}</b> &middot; <a href="{{ url_for('logout') }}" style="color: #ff7875; text-decoration: none;">Logout</a>
+        User: <b style="color: var(--text-bright, #f0f3f6);">{{ session.get('user') }}</b> &middot; <form method="post" action="{{ url_for('logout') }}" style="display: inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" style="background: none; border: none; padding: 0; color: #ff7875; cursor: pointer; font: inherit; text-decoration: underline;">Logout</button></form>
       </div>
       {% endif %}
     </div>

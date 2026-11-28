@@ -578,6 +578,8 @@ class UpstoxQuoteProvider(QuoteProvider):
     QUOTE_URL = "https://api.upstox.com/v2/market-quote/quotes"
 
     def configured(self) -> bool:
+        if not config.is_broker_market_data_allowed():
+            return False
         return bool(config.UPSTOX_CLIENT_ID and self._token())
 
     def _token(self):
@@ -592,6 +594,11 @@ class UpstoxQuoteProvider(QuoteProvider):
         return self.configured()
 
     def fetch_raw(self, inst: Instrument) -> dict:
+        if not config.is_broker_market_data_allowed():
+            raise ProviderError(
+                "Upstox market data is disabled on public production hosts (personal broker credentials are local-only).",
+                retryable=False, kind="auth",
+            )
         import requests
         from data_sources import upstox_source
         token = self._token()

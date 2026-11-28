@@ -1129,3 +1129,7 @@ textarea.inp.rw-wide { resize: vertical; line-height: 1.45; }
 .rw-wlcell { display: flex; flex-direction: column; gap: 2px; min-width: 150px; white-space: normal; }
 .rw-wl { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 @media (max-width: 860px) { .rw-mv { white-space: normal; text-align: right; } .rw-cmp thead th { min-width: 110px; } }
+[hidden], .rail nav a[hidden] { display: none !important; }
+.auth-modal { position: fixed; inset: 0; background: rgba(3, 12, 23, 0.84); display: flex; align-items: center; justify-content: center; z-index: 900; padding: 16px; }
+.auth-card { width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-lg); padding: 20px; box-shadow: var(--shadow); }
+.rft-auth { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }

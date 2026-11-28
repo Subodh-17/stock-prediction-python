@@ -44,7 +44,6 @@ import config
 import data_loader
 from metrics_utils import directional_accuracy
 from models.linear_regression_model import LinearRegressionPredictor
-from models.lstm_model import LSTMPredictor
 
 
 @dataclass
@@ -243,6 +242,7 @@ def walk_forward_validate_lstm(df, n_splits: int = 3, min_train_size: int = None
 
         fold_base_prices = base_prices_full[train_end:test_end] if base_prices_full is not None else None
 
+        from models.lstm_model import LSTMPredictor
         model = LSTMPredictor(lookback=lookback)
         model.train(X_train, y_train, epochs=epochs, verbose=0)
         ev = model.evaluate(X_test, y_test, scaler=scaler, base_prices=fold_base_prices)
