@@ -401,6 +401,8 @@ def warm_up() -> dict:
     inside the first user's forecast. Uses a tiny throw-away model on random numbers; nothing from it is ever stored or shown.
     Measured effect: see docs/V19_FINAL_AUDIT.md. Failure is harmless (the first forecast simply pays the cost)."""
     t0 = time.perf_counter()
+    if not config.is_forecasting_enabled():
+        return {"ok": False, "skipped": "forecasting_disabled_in_production", "ms": 0.0}
     try:
         import numpy as np
         import checkpoints, data_loader, evaluation, pipeline  # noqa: F401  (imports ARE the warm-up: pulls in TensorFlow)

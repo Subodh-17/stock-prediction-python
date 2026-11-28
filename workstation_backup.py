@@ -10,11 +10,18 @@ The backup contains ONLY the workstation documents (watchlists, screener presets
 Sprint 6, research notes, theses and snapshots). No quotes or market data, no paper portfolio, no broker, AI or secret
 settings, no file paths.
 
-Restore validates every document in the file first (the same validators the stores use when reading) and changes
-nothing if any is invalid. It then replaces each store that the file contains, one at a time; each replaced file's
-previous version is kept as `<file>.bak`. It requires an explicit `replace: true`.
+Restore validates the complete backup and all existing target stores first, acquires every store's lock in sorted order,
+prepares and serializes all replacement documents in memory before any write, commits each store atomically while saving
+its `.bak` snapshot, and rolls back previously committed stores (and `.bak` files) if any store write fails.
+Limitations: because stores are separate local files (no kernel multi-file atomic rename), rollback protects against
+in-process exceptions and I/O errors while an abrupt OS/power crash mid-commit cannot be guaranteed atomic at the
+filesystem level.
 """
 from __future__ import annotations
+
+import copy
+from contextlib import ExitStack
+import os
 
 import config
 import json_store
@@ -40,6 +47,44 @@ def storage_status() -> dict:
     return {"durability": json_store.durability(), "stores": {name: st.status() for name, st in STORES.items()}}
 
 
+def _count_restored(name: str, doc: dict) -> int:
+    return {"watchlists": len(doc.get("watchlists", [])),
+            "screener_presets": len(doc.get("presets", [])),
+            "alerts": len(doc.get("alerts", [])),
+            "research": len(doc.get("notes", [])) + len(doc.get("theses", []))}[name]
+
+
+def _rollback_committed(committed: list) -> bool:
+    ok = True
+    for item in reversed(committed):
+        path = item["path"]
+        label = item["store"].label
+        if item["raw"] is not None:
+            try:
+                json_store.atomic_write(path, item["raw"], label)
+            except json_store.StorageError:
+                ok = False
+        else:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                ok = False
+        bak_path = path + ".bak"
+        if item["bak_raw"] is not None:
+            try:
+                json_store.atomic_write(bak_path, item["bak_raw"], label)
+            except json_store.StorageError:
+                ok = False
+        elif item["had_bak"] is False:
+            try:
+                if os.path.exists(bak_path):
+                    os.remove(bak_path)
+            except OSError:
+                ok = False
+    return ok
+
+
 def restore(payload, replace) -> dict:
     if replace is not True:
         raise json_store.StoreError("Restoring replaces your current watchlists, presets, alerts and research. Send "
@@ -59,10 +104,48 @@ def restore(payload, replace) -> dict:
         name, why = sorted(bad.items())[0]
         raise json_store.StoreError(f"Nothing was restored: the {name.replace('_', ' ')} in this backup are not usable "
                                     f"({why}).", "invalid_backup")
-    restored = {}
-    for name, doc in stores.items():
-        new = STORES[name].replace(doc)
-        restored[name] = {"watchlists": len(new.get("watchlists", [])), "screener_presets": len(new.get("presets", [])),
-                          "alerts": len(new.get("alerts", [])),
-                          "research": len(new.get("notes", [])) + len(new.get("theses", []))}[name]
-    return {"restored": restored, "note": "Each replaced file's previous version was kept as a .bak copy on the server."}
+
+    ordered_names = sorted(stores)
+    for name in ordered_names:
+        STORES[name]._maybe_migrate()
+
+    with ExitStack() as stack:
+        paths = {name: stack.enter_context(STORES[name].locked()) for name in ordered_names}
+
+        # Stage 1: validate every existing target store and prepare + serialize all replacements before any disk write.
+        prepared = []
+        for name in ordered_names:
+            st = STORES[name]
+            path = paths[name]
+            raw = st.read_raw(path)
+            bak_raw = st.read_raw(path + ".bak")
+            existing = st.fresh() if raw is None else st.parse(raw)
+            work = copy.deepcopy(stores[name])
+            work["revision"] = max(existing["revision"], work.get("revision", 0)) + 1
+            why = st.validate(work)
+            if why:
+                raise json_store.StoreError(f"Nothing was restored: the {name.replace('_', ' ')} backup could not be "
+                                            f"prepared ({why}).", "invalid_backup")
+            json_store.serialize(work)  # verify size & JSON encodability before committing any store
+            prepared.append({"name": name, "store": st, "path": path, "raw": raw, "bak_raw": bak_raw,
+                             "had_bak": bak_raw is not None, "doc": work})
+
+        # Stage 2: commit each prepared store in order, rolling back prior stores on any failure.
+        committed = []
+        try:
+            for item in prepared:
+                item["store"]._save(item["path"], item["doc"], item["raw"])
+                committed.append(item)
+        except Exception as exc:
+            rb_ok = _rollback_committed(committed)
+            rb_note = ("All prior stores were rolled back." if rb_ok
+                       else "Rollback of prior stores was incomplete; check .bak copies.")
+            if isinstance(exc, json_store.StoreError):
+                raise json_store.StorageError(f"{exc} {rb_note}", status=exc.status) from None
+            raise json_store.StorageError(f"Restore failed ({type(exc).__name__}); nothing was changed. {rb_note}") from None
+
+    restored = {item["name"]: _count_restored(item["name"], item["doc"]) for item in prepared}
+    return {"restored": restored,
+            "note": "Each replaced file's previous version was kept as a .bak copy on the server. "
+                    "Rollback protects in-process errors across stores, though separate local files are not "
+                    "kernel-atomic against power loss."}

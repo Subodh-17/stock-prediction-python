@@ -12,11 +12,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+import config  # noqa: E402
+
 MIN_SECRET_LENGTH = 32
 
 
-def _is_production(environ) -> bool:
-    return environ.get("FLASK_ENV") == "production" or bool(environ.get("RENDER"))
+def _is_production(environ=None) -> bool:
+    return config.is_production(environ)
 
 
 def check_production_secret(environ=None) -> None:

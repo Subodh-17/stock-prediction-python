@@ -14,7 +14,6 @@ import data_loader
 import reproducibility
 import perf
 from models.linear_regression_model import LinearRegressionPredictor
-from models.lstm_model import LSTMPredictor
 from ai_integrations.panel import query_llm_panel
 import ensemble
 import validation as validation_mod
@@ -205,6 +204,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
 
     if lstm_model is None:
         log(f"      Training LSTM model ({epochs} epochs)...")
+        from models.lstm_model import LSTMPredictor
         lstm_model = LSTMPredictor()
         with perf.timed("pipeline.lstm_train"):
             lstm_model.train(lstm_X_train, lstm_y_train, epochs=epochs, verbose=0)

@@ -138,8 +138,11 @@ DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 # Configurable via .env, consistent with every other setting in this file
 # (previously these were hardcoded here despite the README describing them
 # as configurable -- fixed for consistency).
-_LR_WEIGHT = float(os.getenv("LR_WEIGHT", 0.5))
-_LSTM_WEIGHT = float(os.getenv("LSTM_WEIGHT", 0.5))
+# Phase 1G: Linear Regression degraded out-of-sample RMSE on 11/12 instruments vs
+# naive persistence in Phase 0 empirical evaluation; default its blend weight to 0.0
+# (still computed diagnostically in Model Evaluation / Model Lab).
+_LR_WEIGHT = float(os.getenv("LR_WEIGHT", 0.0))
+_LSTM_WEIGHT = float(os.getenv("LSTM_WEIGHT", 1.0))
 # V17: 0 by default. No evidence an LLM panel adds out-of-sample value to a numeric price
 # forecast; it is used for research commentary instead. Set >0 only if you have evaluated it.
 _LLM_PANEL_WEIGHT = float(os.getenv("LLM_PANEL_WEIGHT", 0.0))
@@ -360,7 +363,50 @@ JOB_TIMEOUT_SECONDS = _env_float("JOB_TIMEOUT_SECONDS", 900)
 DROP_OPEN_SESSION_BAR = os.getenv("DROP_OPEN_SESSION_BAR", "true").lower() != "false"
 
 # V19: warm TensorFlow/LSTM tracing in a background thread when the web server starts (the first forecast otherwise pays it).
-WARMUP_ON_START = os.getenv("WARMUP_ON_START", "true").lower() != "false"
+# Runtime environment helpers (evaluated dynamically so tests and WSGI checks stay consistent)
+def is_production(env=None) -> bool:
+    e = os.environ if env is None else env
+    flask_prod = (e.get("FLASK_ENV") or "").strip().lower() == "production"
+    render_raw = (e.get("RENDER") or "").strip().lower()
+    render_on = bool(render_raw) and render_raw not in ("false", "0", "no")
+    return flask_prod or render_on
+
+
+def is_auth_enabled_in_env(env=None) -> bool:
+    e = os.environ if env is None else env
+    explicit = (e.get("WEBAPP_AUTH_ENABLED") or "").strip().lower()
+    if explicit in ("true", "1", "yes"):
+        return True
+    if explicit in ("false", "0", "no"):
+        return False
+    return bool(WEBAPP_AUTH_ENABLED) or is_production(e)
+
+
+def is_forecasting_enabled(env=None) -> bool:
+    e = os.environ if env is None else env
+    explicit = (e.get("FORECASTING_ENABLED") or "").strip().lower()
+    if explicit in ("true", "1", "yes"):
+        return True
+    if explicit in ("false", "0", "no"):
+        return False
+    return not is_production(e)
+
+
+def is_broker_market_data_allowed(env=None) -> bool:
+    e = os.environ if env is None else env
+    if not is_production(e):
+        return True
+    return (e.get("ALLOW_PUBLIC_BROKER_DATA") or "").strip().lower() in ("true", "1", "yes")
+
+
+FORECASTING_DISABLED_MESSAGE = (
+    "Model fitting and forecasting are disabled in cloud production (local Model Lab only) "
+    "to avoid excessive memory usage and because unvalidated next-day models have not outperformed naive baselines."
+)
+
+
+# V19: warm TensorFlow/LSTM tracing in a background thread when the web server starts (disabled in production).
+WARMUP_ON_START = os.getenv("WARMUP_ON_START", "false" if is_production() else "true").lower() != "false"
 
 # Sprint 3: watchlists and screener.
 # Watchlists are stored server-side in one local JSON file (single-user workstation; see watchlists.py). Like the paper

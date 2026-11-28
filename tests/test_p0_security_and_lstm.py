@@ -280,8 +280,20 @@ def test_logout_clears_session():
         # Verify active
         assert client.get("/").status_code == 200
 
-        # Logout
-        resp = client.get("/logout", follow_redirects=False)
+        # GET /logout must NOT log out (prevents cross-site GET logout CSRF)
+        get_resp = client.get("/logout", follow_redirects=False)
+        assert get_resp.status_code == 405
+        assert client.get("/").status_code == 200
+
+        # POST /logout without CSRF must be refused and keep session active
+        bad_post = client.post("/logout", follow_redirects=False)
+        assert bad_post.status_code == 403
+        assert client.get("/").status_code == 200
+
+        # POST /logout with valid CSRF clears session
+        with client.session_transaction() as sess:
+            post_tok = sess["csrf_token"]
+        resp = client.post("/logout", data={"csrf_token": post_tok}, follow_redirects=False)
         assert resp.status_code in (302, 200)
 
         # Subsequent access to protected route must be rejected

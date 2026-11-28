@@ -92,7 +92,7 @@ app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("WEBAPP_MAX_CONTENT_LENGTH_BYTE
 
 try:
     from werkzeug.middleware.proxy_fix import ProxyFix
-    if os.getenv("FLASK_ENV") == "production" or os.getenv("RENDER"):
+    if config.is_production():
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 except Exception:
     pass
@@ -202,7 +202,7 @@ def _verify_admin_password(candidate_password: str) -> bool:
 
 
 def _is_auth_enabled() -> bool:
-    return bool(getattr(config, "WEBAPP_AUTH_ENABLED", False) or os.getenv("WEBAPP_AUTH_ENABLED", "false").lower() in ("true", "1", "yes"))
+    return config.is_auth_enabled_in_env()
 
 
 def _is_authenticated() -> bool:
@@ -324,6 +324,10 @@ def _enforce_csrf():
 
     # Programmatic API client using a valid API key has no ambient browser session to exploit
     if _has_valid_api_key():
+        return None
+
+    # Let _enforce_auth() return 401/redirect first for unauthenticated callers on protected endpoints
+    if _is_auth_enabled() and request.path not in _AUTH_EXEMPT_ROUTES and not request.path.startswith("/static/") and not _is_authenticated():
         return None
 
     # Legacy stateless compute API called without any session cookie / ambient state
@@ -726,7 +730,7 @@ def login():
     return render_template("login.html", error=error_msg, default_user=username, next_url=next_url), 401
 
 
-@app.route("/logout", methods=["GET", "POST"])
+@app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
     if request.is_json or request.path.startswith("/api/"):
@@ -847,6 +851,8 @@ _TICKER_OK = re.compile(r"^\^?[A-Z0-9][A-Z0-9.\-:&=]{0,23}$")
 
 @app.route("/predict", methods=["POST"])
 def predict():
+    if not config.is_forecasting_enabled():
+        return render_template("error.html", message=config.FORECASTING_DISABLED_MESSAGE), 503
     ticker = request.form.get("ticker", "").strip().upper()
     try:
         epochs = int(request.form.get("epochs", config.LSTM_EPOCHS))
@@ -863,6 +869,8 @@ def predict():
         "skip_llm": request.form.get("skip_llm") == "on", "walk_forward": request.form.get("walk_forward") == "on",
         "dynamic_weights": request.form.get("dynamic_weights") == "on", "run_backtest": request.form.get("run_backtest") == "on",
     }
+    if str(params["source"]).lower() in ("upstox", "groww") and not config.is_broker_market_data_allowed():
+        return render_template("error.html", message=f"Data source '{params['source']}' is disabled on public production hosts (local-only)."), 403
     # Identical in-flight requests share ONE job. The wait is bounded: if the work is not finished almost at once
     # (real LSTM training is not), the client gets 202 + a job id immediately and polls a real status endpoint.
     job = forecast_service.submit_task("legacy_predict", "legacy_predict|" + json.dumps(params, sort_keys=True),
@@ -1258,6 +1266,8 @@ def _api_dispatch(kind, key_parts, compute, data):
 
 @app.route("/api/predict", methods=["POST"])
 def api_predict():
+    if not config.is_forecasting_enabled():
+        return jsonify({"error": "forecasting_disabled_in_production", "message": config.FORECASTING_DISABLED_MESSAGE}), 503
     data = _api_request_data()
     ticker, err = _validate_ticker(data.get("ticker"))
     if err:
@@ -1271,6 +1281,8 @@ def api_predict():
     source, err = _validate_source(data.get("source"))
     if err:
         return err
+    if source in ("upstox", "groww") and not config.is_broker_market_data_allowed():
+        return jsonify({"error": "provider_disabled_in_production", "message": f"Data source '{source}' is disabled on public production hosts (local-only)."}), 403
     truthy = lambda k: str(data.get(k, "")).lower() in ("1", "true", "on", "yes")
     args = (ticker, period, epochs, source, truthy("skip_llm"), truthy("walk_forward"), truthy("dynamic_weights"), truthy("for_backtest"))
     return _api_dispatch("api_predict", args, lambda j: _compute_api_predict(*args, j), data)
@@ -1301,6 +1313,8 @@ def api_job_result(job_id):
 @app.route("/api/signal", methods=["POST"])
 def api_signal():
     """Lighter than /api/predict: skips the LLM panel and walk-forward by default, for a fast BUY/SELL/HOLD call."""
+    if not config.is_forecasting_enabled():
+        return jsonify({"error": "forecasting_disabled_in_production", "message": config.FORECASTING_DISABLED_MESSAGE}), 503
     data = _api_request_data()
     ticker, err = _validate_ticker(data.get("ticker"))
     if err:
@@ -1316,6 +1330,8 @@ def api_signal():
 
 @app.route("/api/backtest", methods=["POST"])
 def api_backtest():
+    if not config.is_forecasting_enabled():
+        return jsonify({"error": "forecasting_disabled_in_production", "message": config.FORECASTING_DISABLED_MESSAGE}), 503
     data = _api_request_data()
     ticker, err = _validate_ticker(data.get("ticker"))
     if err:
@@ -1341,7 +1357,7 @@ def api_backtest():
 
 if __name__ == "__main__":
     logging_utils.configure()
-    if config.WARMUP_ON_START:                       # background: never delays the server from accepting requests
+    if config.WARMUP_ON_START and config.is_forecasting_enabled():  # background: never delays server startup; off in production
         threading.Thread(target=forecast_service.warm_up, name="warmup", daemon=True).start()
     debug_mode = os.getenv("WEBAPP_DEBUG", "false").lower() == "true"
     # HARD REFUSAL, not a warning: Werkzeug's debugger is arbitrary code

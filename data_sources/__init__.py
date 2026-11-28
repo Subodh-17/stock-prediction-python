@@ -86,8 +86,12 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
         df, _ = _fetch_yfinance_with_suffix_fallback(ticker, period, interval, verbose)
         return df
     if source == "upstox":
+        if not config.is_broker_market_data_allowed():
+            raise DataSourceError("Upstox broker market data is disabled on public production hosts (local-only).")
         return upstox_source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
     if source == "groww":
+        if not config.is_broker_market_data_allowed():
+            raise DataSourceError("Groww broker market data is disabled on public production hosts (local-only).")
         return groww_source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
     if source != "auto":
         raise ValueError(f"Unknown source '{source}'. Use 'auto', 'yfinance', 'upstox', or 'groww'.")
@@ -115,7 +119,7 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
             "Double-check the symbol and suffix are correct for yfinance."
         )
 
-    if config.UPSTOX_CLIENT_ID:
+    if config.is_broker_market_data_allowed() and config.UPSTOX_CLIENT_ID:
         try:
             if verbose:
                 print("[data_sources] Trying Upstox...")
@@ -125,7 +129,7 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
             if verbose:
                 print(f"[data_sources] Upstox failed: {e}")
 
-    if config.GROWW_ACCESS_TOKEN or config.GROWW_API_KEY:
+    if config.is_broker_market_data_allowed() and (config.GROWW_ACCESS_TOKEN or config.GROWW_API_KEY):
         try:
             if verbose:
                 print("[data_sources] Trying Groww...")
