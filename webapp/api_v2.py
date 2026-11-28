@@ -37,6 +37,7 @@ import news_feed
 import research
 import provider_verification
 import perf
+import runtime_telemetry
 import logging_utils
 from ai_integrations import providers
 
@@ -199,12 +200,29 @@ def meta():
                     "server_time_utc": market_data.datetime.now(market_data.timezone.utc).isoformat()})
 
 
+def _safe_runtime_snapshot() -> dict:
+    try:
+        return runtime_telemetry.get_runtime_snapshot()
+    except Exception:
+        return {
+            "kind": "process_point_in_time_snapshot",
+            "read_only": True,
+            "scope": "responding_process_only",
+            "memory_rss_mb": None,
+            "memory_available": False,
+            "memory_source": "unavailable",
+            "process_uptime_seconds": None,
+            "limitations": runtime_telemetry._LIMITATIONS,
+        }
+
+
 @bp.get("/health")
 def health():
     import checkpoints
     ai = providers.get_registry().statuses()
     jobs = forecast_service.recent_jobs(10)
     return jsonify({"market_data": market_data.get_service().health(), "ai": ai, "performance": perf.snapshot(),
+                    "runtime": _safe_runtime_snapshot(),
                     "jobs": [{k: v for k, v in j.items() if not k.startswith("_")} for j in jobs],
                     "checkpoints": checkpoints.list_checkpoints(),
                     "forecast_cache_entries": len(forecast_service._RESULTS),
