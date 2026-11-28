@@ -152,6 +152,7 @@ def test_running_job_past_the_limit_is_reported_as_timeout_not_forever_running(c
     st = c.get(f"/api/v2/jobs/{jid}").get_json()
     gate.set()
     assert st["status"] == "timeout" and st["timed_out"] is True
+    assert fs.wait_for(fs.get_job(jid), 10)                              # let the fake finish while it is still patched
 
 
 def test_polling_script_is_bounded_and_waits_for_the_real_status():
@@ -250,3 +251,6 @@ def test_programmatic_clients_keep_the_synchronous_contract_within_a_bounded_wai
     assert c.post("/api/predict", json={"ticker": "AAPL"}, headers=hdr).status_code == 200
     r = c.post("/api/predict", json={"ticker": "AAPL", "async": True}, headers=hdr)
     assert r.status_code == 202 and r.get_json()["job_id"]
+    # Wait while `compute` is still patched: an unfinished job would otherwise run the real, networked pipeline after
+    # this test (seen once as 3 blocked yfinance downloads in a full offline run).
+    assert wait_done(c, r.get_json()["job_id"])["status"] == "done"

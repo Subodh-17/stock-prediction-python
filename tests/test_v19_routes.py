@@ -83,12 +83,18 @@ def test_a_slow_job_never_blocks_quotes_health_or_other_endpoints(client, monkey
     gate = threading.Event()
     monkeypatch.setattr(webapp, "_compute_api_signal", slow({"s": 1}, gate))
     monkeypatch.setattr(webapp, "_compute_legacy_predict", lambda p: (gate.wait(10), webapp._store_result({"created_at": time.time()}))[1])
-    assert c.post("/api/signal", json={"ticker": "AAPL", "async": True}, headers=hdr).status_code == 202
-    assert c.post("/predict", data={"ticker": "AAPL", "async": "1", "csrf_token": hdr["X-CSRF-Token"]}).status_code == 202
+    sig = c.post("/api/signal", json={"ticker": "AAPL", "async": True}, headers=hdr)
+    pred = c.post("/predict", data={"ticker": "AAPL", "async": "1", "csrf_token": hdr["X-CSRF-Token"]})
+    assert sig.status_code == 202 and pred.status_code == 202
     for path in ("/api/v2/quote?symbol=AAPL&force=1", "/api/v2/health", "/api/v2/history?symbol=AAPL&period=1y", "/api/v2/ai/status", "/api/health"):
         t0 = time.time()
         assert c.get(path).status_code == 200 and time.time() - t0 < 3, path
     gate.set()
+    # Both jobs must finish while the fakes are still patched: the predict job is queued behind the signal job on the
+    # single worker and would otherwise run the real, networked compute after this test.
+    pid = re.search(r'data-job-id="(\w+)"', pred.get_data(as_text=True)).group(1)
+    for jid in (sig.get_json()["job_id"], pid):
+        assert fs.wait_for(fs.get_job(jid), 10), jid
 
 
 def test_slow_ai_research_does_not_block_quotes(env, monkeypatch):
