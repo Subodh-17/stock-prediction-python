@@ -26,3 +26,21 @@ def _isolated_live_order_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RESEARCH_PATH", str(tmp_path / "research.json"))          # Sprint 6
     for name in ("WATCHLIST_LEGACY_PATH", "SCREENER_PRESETS_LEGACY_PATH", "ALERTS_LEGACY_PATH", "RESEARCH_LEGACY_PATH"):
         monkeypatch.setattr(config, name, "")
+
+
+@pytest.fixture(autouse=True)
+def _no_job_outlives_its_test(monkeypatch):
+    """Background jobs resolve their compute function when they RUN (e.g. `lambda j: _compute_legacy_predict(p)`), so a
+    job still queued when a test's monkeypatches are undone would call the real, networked compute -- this caused
+    intermittent blocked yfinance downloads in full offline runs. Depending on `monkeypatch` makes this teardown run
+    BEFORE the patches are undone: every job a test created must finish while its fakes are still active.
+    forecast_service is only used if a test already imported it (no import-order side effects)."""
+    fs = sys.modules.get("forecast_service")
+    before = set(fs.JOBS) if fs else set()
+    yield
+    fs = sys.modules.get("forecast_service")
+    if not fs:
+        return
+    left = [j for jid, j in list(fs.JOBS.items()) if jid not in before and not fs.wait_for(j, 10)]
+    assert not left, (f"{len(left)} background job(s) still {sorted({j['status'] for j in left})} 10 s after the test: "
+                      f"a test must wait for (or cancel) the jobs it starts")
