@@ -489,7 +489,11 @@ def _classify_yahoo_error(exc: Optional[BaseException], logs: List[str]) -> Opti
     or ``None`` if no error evidence was observed."""
     parts = [str(exc)] if exc is not None else []
     for m in logs or []:
-        if "continuing without crumb" in m.lower():
+        # yfinance's cookie/crumb degrade warnings ("Cookie fetch from fc.yahoo.com failed (TimeoutError),
+        # continuing without it", "Cookie/crumb fetch failed (...), continuing without crumb", "Crumb fetch
+        # rate-limited (HTTP 429), continuing without crumb") describe an optional side request; the data request
+        # went ahead, so they are never evidence about it -- and they contain 'timeout', 'connection', '429'.
+        if "continuing without" in m.lower():
             continue
         parts.append(m)
     joined = " ".join(parts)
