@@ -784,3 +784,131 @@ def test_chart_recovers_while_summary_cools_down(monkeypatch):
 
 def _parse_iso(s):
     return datetime.fromisoformat(s)
+
+
+# --------------------------------------------------------------------------- Second review (F1): yfinance degrade warnings
+
+@pytest.mark.parametrize("warning", [
+    "Cookie fetch from fc.yahoo.com failed (TimeoutError), continuing without it",
+    "Cookie fetch from fc.yahoo.com failed (ConnectionError), continuing without it",
+    "Cookie/crumb fetch failed (ConnectTimeout), continuing without crumb",
+    "Crumb fetch rate-limited (HTTP 429), continuing without crumb",
+])
+def test_classifier_ignores_yfinance_cookie_degrade_warnings(warning):
+    got = md._classify_yahoo_error(None, [warning, "$NOSUCH.NS: No data found, symbol may be delisted"])
+    assert got[:2] == ("no_data", False), got
+
+
+def test_unreachable_fc_yahoo_does_not_turn_unknown_symbols_into_timeouts(monkeypatch, caplog):
+    """F1 (second review): with fc.yahoo.com unreachable, yfinance logs 'Cookie fetch from fc.yahoo.com failed
+    (TimeoutError), continuing without it' before every request. That warning made three unknown-symbol lookups
+    'timeouts', which opened Yahoo's breaker for every symbol. Faked at the HTTP-session level, so yfinance's real
+    cookie/crumb code runs and emits the real warning."""
+    import json as _json
+    from yfinance import base as yf_base, data as yf_data
+
+    class Resp:
+        def __init__(self, status, body):
+            self.status_code, self.text = status, body if isinstance(body, str) else _json.dumps(body)
+            self.content = self.text.encode()
+            self.ok, self.url, self.headers, self.cookies = status < 400, "", {}, {}
+            self.reason = "Not Found" if status == 404 else "OK"
+        def json(self):
+            return _json.loads(self.text)
+
+    bar = int(time.time()) - 120
+    def chart(sym):
+        if sym.startswith("NOSUCH"):
+            return Resp(404, {"chart": {"result": None, "error": {
+                "code": "Not Found", "description": "No data found, symbol may be delisted"}}})
+        return Resp(200, {"chart": {"result": [{
+            "meta": {"currency": "INR", "symbol": sym, "exchangeTimezoneName": "Asia/Kolkata", "instrumentType": "EQUITY",
+                     "exchangeName": "NSI", "timezone": "IST", "gmtoffset": 19800, "regularMarketTime": bar,
+                     "validRanges": ["1d", "5d"], "dataGranularity": "1m", "range": "1d",
+                     "tradingPeriods": [[{"timezone": "IST", "start": bar - 21600, "end": bar + 3600, "gmtoffset": 19800}]]},
+            "timestamp": [bar], "indicators": {"quote": [{"open": [3500.0], "high": [3510.0], "low": [3490.0],
+                                                         "close": [3505.0], "volume": [100]}]}}], "error": None}})
+
+    requests_seen = []
+    class Session:
+        cookies, headers = {}, {}
+        def _do(self, url=None, **kw):
+            requests_seen.append(url)
+            if "fc.yahoo.com" in url:
+                raise TimeoutError("Operation timed out after 30001 ms")      # fc.yahoo.com unreachable
+            if "v8/finance/chart/" in url:
+                return chart(url.rsplit("/", 1)[-1])
+            return Resp(404, "")                                              # consent pages: no cookie either
+        get = post = _do
+
+    yfd = yf_data.YfData()
+    for attr, val in (("_session", Session()), ("_crumb", None), ("_cookie", None), ("_cookie_strategy", "basic")):
+        monkeypatch.setattr(yfd, attr, val)
+    monkeypatch.setattr(yf_data.YfData, "_load_cookie_curlCffi", lambda self: False)
+    monkeypatch.setattr(yf_data.YfData, "_save_cookie_curlCffi", lambda self: False)
+    monkeypatch.setattr(yf_base.TickerBase, "_get_ticker_tz", lambda self, timeout=10: "Asia/Kolkata")
+    monkeypatch.setattr(md.time, "sleep", lambda s: None)
+
+    prov = md.YahooProvider()
+    prov.record_summary_unauthorized()                 # Render steady state: chart only
+    svc = md.MarketDataService([prov])
+    with caplog.at_level(logging.WARNING, logger="yfinance"):
+        for sym in ("NSE:NOSUCH1", "NSE:NOSUCH2", "NSE:NOSUCH3"):
+            q = svc.get_quote(sym, force=True)
+            assert q.freshness == "unavailable" and q.selection_trail[0]["outcome"] == "no_data", q.selection_trail
+        good = svc.get_quote("NSE:TCS", force=True)
+
+    assert any("fc.yahoo.com failed" in r.getMessage() for r in caplog.records), "warning not emitted: test is vacuous"
+    assert any("fc.yahoo.com" in u for u in requests_seen)
+    assert prov.health.failures == 0 and prov.health.no_data_queries == 3 and prov.health.available is True
+    assert good.price == 3505.0 and good.selection_trail[0]["outcome"] == "ok"
+
+
+# --------------------------------------------------------------------------- Finalization pass (N2, N4)
+
+def test_yahoo_provider_default_transient_cooldown_is_60_seconds(monkeypatch):
+    """N2: verify production default transient cooldown on YahooProvider() is 60 s."""
+    now = [2000.0]
+    monkeypatch.setattr(md.time, "monotonic", lambda: now[0])
+    prov = md.YahooProvider()
+    assert prov.summary_transient_cooldown_seconds == 60.0
+    assert prov.summary_cooldown_seconds == 300.0
+
+    prov.record_summary_transient_failure()
+    now[0] = 2059.0
+    assert prov.is_summary_in_cooldown() is True
+    now[0] = 2061.0
+    assert prov.is_summary_in_cooldown() is False
+
+
+def test_summary_transient_with_silent_empty_chart_does_not_invoke_fast_info():
+    """N4: when summary raises a transient failure and chart probes return empty without logs,
+    fast_info must not be invoked and the summary transient failure must surface."""
+    prov = md.YahooProvider()
+    fast_info_accesses = {"n": 0}
+    history_calls = []
+
+    class SilentChartTicker:
+        @property
+        def info(self):
+            raise TimeoutError("summary timed out")
+
+        def history(self, period=None, interval=None):
+            history_calls.append((period, interval))
+            return pd.DataFrame()
+
+        def get_history_metadata(self):
+            return {}
+
+        @property
+        def fast_info(self):
+            fast_info_accesses["n"] += 1
+            return {"last_price": 999.0}
+
+    with patch("yfinance.Ticker", return_value=SilentChartTicker()):
+        with pytest.raises(md.ProviderError) as exc_info:
+            prov.fetch_raw(md.resolve_instrument("AAPL"))
+
+    assert fast_info_accesses["n"] == 0, "fast_info must not be consulted after a summary transient failure"
+    assert history_calls == [("1d", "1m"), ("5d", "1d")]
+    assert exc_info.value.kind == "timeout" and exc_info.value.retryable is True
