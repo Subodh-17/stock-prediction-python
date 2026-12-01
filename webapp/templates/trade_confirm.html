@@ -14,13 +14,15 @@
 and expires {{ ttl_minutes }} minute(s) after it was issued.</p>
 
 <div class="card">
-    <table>
-        <tr><th>Ticker</th><td>{{ r.ticker }}</td></tr>
-        <tr><th>Signal</th><td class="signal-{{ r.final_signal.action|lower }}">{{ r.final_signal.action }}</td></tr>
-        <tr><th>Current price</th><td>{{ "%.2f"|format(r.final_ensemble.current_price) }}</td></tr>
-        <tr><th>Predicted price</th><td>{{ "%.2f"|format(r.final_ensemble.final_predicted_price) }}</td></tr>
-        <tr><th>Broker</th><td>{{ broker|capitalize }}</td></tr>
-    </table>
+    <div class="tw" tabindex="0" role="region" aria-label="Order confirmation details">
+        <table>
+            <tr><th>Ticker</th><td>{{ r.ticker }}</td></tr>
+            <tr><th>Signal</th><td class="signal-{{ r.final_signal.action|lower }}">{{ r.final_signal.action }}</td></tr>
+            <tr><th>Current price</th><td>{{ "%.2f"|format(r.final_ensemble.current_price) }}</td></tr>
+            <tr><th>Predicted price</th><td>{{ "%.2f"|format(r.final_ensemble.final_predicted_price) }}</td></tr>
+            <tr><th>Broker</th><td>{{ broker|capitalize }}</td></tr>
+        </table>
+    </div>
 
     <form action="{{ url_for('trade_execute') }}" method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

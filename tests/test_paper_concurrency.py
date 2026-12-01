@@ -614,3 +614,71 @@ def test_corrupt_portfolio_blocks_api_order_and_recovers_via_reset(api, paths):
     assert r_rst.status_code == 200
     assert disk_state(portfolio) == {"cash": 7_500.0, "holdings": {}, "avg_price": {}}
     assert post(c, "/api/v2/paper/order", {"symbol": "AAPL", "side": "BUY", "quantity": 1, "confirm": True}).status_code == 200
+
+
+def test_get_portfolio_risk_and_risk_size_do_not_create_missing_portfolio_file(api, paths):
+    """F-BE-05: repeated GET /portfolio, /risk, /risk/size never create .paper_portfolio.json on disk."""
+    client, _ = api
+    portfolio, log = paths
+    assert not portfolio.exists() and not log.exists()
+    c = client()
+    for _ in range(3):
+        rp = c.get("/api/v2/portfolio")
+        rr = c.get("/api/v2/risk")
+        rs = c.get("/api/v2/risk/size?symbol=AAPL&risk_pct=1&stop_pct=5")
+        assert rp.status_code == 200 and rr.status_code == 200 and rs.status_code == 200
+        pj = rp.get_json()
+        rj = rr.get_json()
+        sj = rs.get_json()
+        assert pj["cash"] == pytest.approx(100_000.0) and pj["positions"] == [] and pj["trades_today"] == 0
+        assert rj["cash"] == pytest.approx(100_000.0) and rj["equity_estimate"] == pytest.approx(100_000.0)
+        assert sj["equity"] == pytest.approx(100_000.0) and sj["suggested_quantity"] >= 0
+        assert not portfolio.exists(), "GET snapshot unexpectedly created missing portfolio file on disk"
+        assert not log.exists()
+
+    ra = c.get("/api/v2/portfolio/analytics")
+    assert ra.status_code == 200
+    assert ra.get_json()["available"] is False
+    assert ra.get_json()["reason"] == "No paper portfolio has been created yet."
+    assert not portfolio.exists()
+
+
+def test_get_portfolio_routes_preserve_existing_state_bytes_and_concurrent_safety(api, paths):
+    """F-BE-05: repeated/concurrent GET snapshots never alter committed portfolio bytes on disk."""
+    client, _ = api
+    portfolio, _ = paths
+    r_ord = post(client(), "/api/v2/paper/order", {"symbol": "AAPL", "side": "BUY", "quantity": 2, "confirm": True})
+    assert r_ord.status_code == 200 and r_ord.get_json()["result"]["status"] == "FILLED"
+    before_bytes = portfolio.read_bytes()
+
+    bad = []
+    def worker(_i):
+        c = client()
+        for _ in range(5):
+            for path in ("/api/v2/portfolio", "/api/v2/risk", "/api/v2/risk/size?symbol=AAPL&risk_pct=1&stop_pct=5"):
+                resp = c.get(path)
+                if resp.status_code != 200:
+                    bad.append((path, resp.status_code, resp.get_data(as_text=True)))
+    run_threads(8, worker)
+    assert bad == []
+    assert portfolio.read_bytes() == before_bytes
+
+
+def test_paper_broker_read_only_never_creates_or_overwrites_disk_state(paths):
+    """F-BE-05: PaperBroker.read_only() reads missing/valid/corrupt state cleanly with zero disk writes."""
+    portfolio, _ = paths
+    b_missing = PaperBroker.read_only()
+    assert b_missing.get_available_capital() == pytest.approx(100_000.0)
+    assert b_missing.state["holdings"] == {}
+    assert not portfolio.exists()
+
+    PaperBroker().place_order("AAA", "BUY", 3, price=50.0)
+    before = portfolio.read_bytes()
+    b_valid = PaperBroker.read_only()
+    assert b_valid.get_position("AAA") == 3
+    assert portfolio.read_bytes() == before
+
+    portfolio.write_bytes(b"{corrupt json")
+    with pytest.raises(paper_broker.PaperStateError, match="refusing to overwrite"):
+        PaperBroker.read_only()
+    assert portfolio.read_bytes() == b"{corrupt json"

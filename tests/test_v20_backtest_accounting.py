@@ -66,3 +66,175 @@ def test_exposure_and_turnover_are_in_the_serialised_result_and_the_text_summary
     assert d["exposure_pct"] == pytest.approx(40.0) and "turnover_x" in d
     txt = r.summary_text()
     assert "Exposure" in txt and "of days in the market" in txt and "Turnover" in txt and "capital traded" in txt
+
+
+def _assert_all_builtins(obj, path="root"):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            assert type(k).__module__ == "builtins", f"{path} key {k!r} has non-builtin type {type(k)}"
+            _assert_all_builtins(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _assert_all_builtins(item, f"{path}[{idx}]")
+    else:
+        assert type(obj).__module__ == "builtins", f"{path} has non-builtin type {type(obj)}: {obj!r}"
+
+
+def test_backtest_to_dict_open_position_at_end_is_native_json_serializable():
+    import json
+
+    r = bt.run_backtest(
+        DATES,
+        [100.0, 101.0, 102.0, 103.0, 104.0],
+        [100.0, 103.0, 101.0, 102.0, 104.0],
+        initial_capital=1000.0,
+        transaction_cost_pct=0.1,
+        buy_threshold_pct=0.5,
+        sell_threshold_pct=-0.5,
+    )
+    assert r.num_trades == 1
+    assert type(r.open_position_at_end) is bool and r.open_position_at_end is True
+    d = r.to_dict()
+    assert type(d["open_position_at_end"]) is bool and d["open_position_at_end"] is True
+    _assert_all_builtins(d)
+    decoded = json.loads(json.dumps(d))
+    assert decoded["open_position_at_end"] is True
+    assert len(decoded["trades"]) == 1
+
+
+@pytest.mark.parametrize(
+    "predicted,expected_trades",
+    [
+        ([100.0, 103.0, 101.0, 99.0, 100.0], 2),   # opens on day 1, closes on day 3
+        ([100.0, 100.0, 100.0, 100.0, 100.0], 0),   # flat / no trades
+    ],
+)
+def test_backtest_to_dict_closed_and_flat_positions_are_native_json_serializable(predicted, expected_trades):
+    import json
+
+    r = bt.run_backtest(
+        DATES,
+        [100.0] * 5,
+        predicted,
+        initial_capital=1000.0,
+        transaction_cost_pct=0.1,
+        buy_threshold_pct=0.5,
+        sell_threshold_pct=-0.5,
+    )
+    assert r.num_trades == expected_trades
+    assert type(r.open_position_at_end) is bool and r.open_position_at_end is False
+    d = r.to_dict()
+    assert type(d["open_position_at_end"]) is bool and d["open_position_at_end"] is False
+    _assert_all_builtins(d)
+    decoded = json.loads(json.dumps(d))
+    assert decoded["open_position_at_end"] is False
+
+
+def test_backtest_result_to_dict_normalizes_direct_numpy_scalars():
+    import json
+
+    res = bt.BacktestResult(
+        strategy_name="synthetic",
+        start_date="2026-01-01",
+        end_date="2026-01-05",
+        initial_capital=np.float64(1000.0),
+        final_portfolio_value=np.float64(1050.0),
+        total_return_pct=np.float64(5.0),
+        annualized_return_pct=np.float64(12.0),
+        max_drawdown_pct=np.float64(-1.0),
+        sharpe_ratio=np.float64(1.2),
+        sortino_ratio=np.float64(1.5),
+        calmar_ratio=np.float64(12.0),
+        num_trades=np.int64(1),
+        win_rate_pct=None,
+        profit_factor=None,
+        avg_trade_return_pct=None,
+        total_transaction_costs=np.float64(1.0),
+        buy_hold_return_pct=np.float64(4.0),
+        open_position_at_end=np.bool_(True),
+        trades=[
+            bt.Trade(
+                date="2026-01-02",
+                action="BUY",
+                price=np.float64(100.0),
+                shares=np.float64(9.99),
+                cost=np.float64(1.0),
+            )
+        ],
+        equity_curve=[{"date": "2026-01-02", "portfolio_value": np.float64(1000.0)}],
+        weighting_detail={"n_days_dynamic": np.int64(3), "llm_weight": np.float64(0.0)},
+        skipped_fills=np.int64(0),
+        exposure_pct=np.float64(80.0),
+        turnover_x=np.float64(1.0),
+        signal_diagnostics={"buy_signals": np.int64(1)},
+    )
+    d = res.to_dict()
+    _assert_all_builtins(d)
+    decoded = json.loads(json.dumps(d))
+    assert decoded["open_position_at_end"] is True
+    assert decoded["num_trades"] == 1
+
+
+def test_api_v2_backtest_endpoint_serializes_open_and_closed_positions(monkeypatch):
+    import os
+    import sys
+    import pandas as pd
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(root, "webapp"))
+    sys.path.insert(0, root)
+
+    import config
+    import forecast_service as fs
+    import app as webapp
+    from webapp import api_v2
+
+    monkeypatch.delenv("FLASK_ENV", raising=False)
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.setattr(config, "WEBAPP_AUTH_ENABLED", False)
+    monkeypatch.setattr(config, "WEBAPP_EXPENSIVE_RPM", 1000)
+    api_v2._hits.clear()
+
+    idx = pd.date_range("2026-01-01", periods=8, freq="B")
+    str_idx = [d.strftime("%Y-%m-%d") for d in idx]
+    df = pd.DataFrame(
+        {"Open": [100.0 + i for i in range(8)], "Close": [100.0 + i for i in range(8)]},
+        index=idx,
+    )
+    frame = pd.DataFrame(
+        {
+            "actual": [101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0],
+            "lr_lstm_ensemble": [105.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0],
+            "linear_regression": [101.0 + i for i in range(7)],
+            "lstm": [101.0 + i for i in range(7)],
+        },
+        index=str_idx[1:],
+    )
+    key = "test-fbe02-open-and-closed"
+    fs._RESULTS[key] = {"frame": frame, "df": df, "payload": {}}
+    try:
+        c = webapp.app.test_client()
+        tok = c.get("/api/v2/meta").get_json()["csrf_token"]
+        hdr = {"X-CSRF-Token": tok}
+
+        r_open = c.post(
+            "/api/v2/backtest",
+            json={"key": key, "model": "lr_lstm_ensemble", "buy_threshold_pct": 0.5, "sell_threshold_pct": -0.5},
+            headers=hdr,
+        )
+        assert r_open.status_code == 200, r_open.get_data(as_text=True)
+        body_open = r_open.get_json()
+        assert body_open["open_position_at_end"] is True
+        assert body_open["num_trades"] == 1
+
+        r_flat = c.post(
+            "/api/v2/backtest",
+            json={"key": key, "model": "lr_lstm_ensemble", "buy_threshold_pct": 50.0, "sell_threshold_pct": -50.0},
+            headers=hdr,
+        )
+        assert r_flat.status_code == 200, r_flat.get_data(as_text=True)
+        body_flat = r_flat.get_json()
+        assert body_flat["open_position_at_end"] is False
+        assert body_flat["num_trades"] == 0
+    finally:
+        fs._RESULTS.pop(key, None)

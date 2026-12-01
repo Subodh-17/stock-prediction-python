@@ -15,6 +15,8 @@ To set up:
 """
 
 import os
+import re
+from typing import Optional
 from dotenv import load_dotenv
 
 import _native_preload
@@ -36,7 +38,50 @@ TRAIN_TEST_SPLIT = float(os.getenv("TRAIN_TEST_SPLIT", 0.8))
 # ---------------------------------------------------------------------------
 LSTM_UNITS = int(os.getenv("LSTM_UNITS", 64))
 LSTM_EPOCHS = int(os.getenv("LSTM_EPOCHS", 25))
+MIN_LSTM_EPOCHS = 1
+MAX_LSTM_EPOCHS = 500
 LSTM_BATCH_SIZE = int(os.getenv("LSTM_BATCH_SIZE", 16))
+
+_LSTM_EPOCHS_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+def parse_lstm_epochs(
+    raw,
+    *,
+    default: Optional[int] = None,
+    min_epochs: Optional[int] = None,
+    max_epochs: Optional[int] = None,
+    allow_empty_str: bool = False,
+) -> int:
+    """Strictly parse and bound LSTM `epochs` without bool/float/giant-string bypasses."""
+    min_ep = MIN_LSTM_EPOCHS if min_epochs is None else min_epochs
+    max_ep = MAX_LSTM_EPOCHS if max_epochs is None else max_epochs
+    if raw is None or (allow_empty_str and raw == ""):
+        if default is None:
+            raise ValueError(f"epochs must be between {min_ep} and {max_ep}")
+        if isinstance(default, bool) or not isinstance(default, int):
+            raise ValueError("epochs must be a whole integer")
+        epochs = default
+    elif isinstance(raw, bool) or isinstance(raw, float):
+        raise ValueError("epochs must be a whole integer")
+    elif isinstance(raw, int):
+        epochs = raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s or not _LSTM_EPOCHS_INT_RE.fullmatch(s):
+            raise ValueError("epochs must be a whole integer")
+        digits = s.lstrip("+-")
+        nz = digits.lstrip("0")
+        # Bound magnitude before int() so thousands-digit strings cannot trigger int_max_str_digits ValueError.
+        if len(nz) > 10:
+            raise ValueError(f"epochs must be between {min_ep} and {max_ep}")
+        epochs = int(("-" if s.startswith("-") else "") + (nz or "0"))
+    else:
+        raise ValueError("epochs must be a whole integer")
+
+    if not (min_ep <= epochs <= max_ep):
+        raise ValueError(f"epochs must be between {min_ep} and {max_ep}")
+    return epochs
 
 # What the LSTM predicts: "return" (default) trains it to map a window of
 # past daily % returns to the next day's % return, then reconstructs a price

@@ -6,37 +6,43 @@
 
 <div class="card">
     {% if outcome.outcome_unknown %}
-        <p><span class="badge-sell" style="padding:6px 12px; border-radius:4px;">OUTCOME UNKNOWN</span></p>
+        <p><span class="badge-sell trade-outcome-badge">OUTCOME UNKNOWN</span></p>
         <p><strong>The broker did not give a definite answer, so this order may have been executed.</strong>
            Do not submit it again: check your broker account first. Identical orders stay blocked until the
            result is recorded with <code>python -m trading.order_ledger resolve {{ outcome.idempotency_key }} ACKNOWLEDGED|REJECTED</code>.</p>
     {% elif outcome.executed %}
-        <p><span class="badge-buy" style="padding:6px 12px; border-radius:4px;">EXECUTED</span></p>
+        <p><span class="badge-buy trade-outcome-badge">EXECUTED</span></p>
     {% else %}
-        <p><span class="badge-hold" style="padding:6px 12px; border-radius:4px;">NOT EXECUTED</span></p>
+        <p><span class="badge-hold trade-outcome-badge">NOT EXECUTED</span></p>
     {% endif %}
     <p>{{ outcome.reason }}</p>
 
     {% if outcome.signal %}
-    <table>
-        <tr><th>Signal</th><td class="signal-{{ outcome.signal.action|lower }}">{{ outcome.signal.action }}</td></tr>
-        <tr><th>Predicted change</th><td>{{ "%+.2f"|format(outcome.signal.predicted_pct_change) }}%</td></tr>
-    </table>
+    <div class="tw" tabindex="0" role="region" aria-label="Order signal summary">
+        <table>
+            <tr><th>Signal</th><td class="signal-{{ outcome.signal.action|lower }}">{{ outcome.signal.action }}</td></tr>
+            <tr><th>Predicted change</th><td>{{ "%+.2f"|format(outcome.signal.predicted_pct_change) }}%</td></tr>
+        </table>
+    </div>
     {% endif %}
     {% if outcome.quantity %}
-    <table>
-        <tr><th>Quantity</th><td>{{ outcome.quantity }}</td></tr>
-        <tr><th>Order value</th><td>{{ "%.2f"|format(outcome.order_value) }}</td></tr>
-    </table>
+    <div class="tw" tabindex="0" role="region" aria-label="Order quantity and value">
+        <table>
+            <tr><th>Quantity</th><td>{{ outcome.quantity }}</td></tr>
+            <tr><th>Order value</th><td>{{ "%.2f"|format(outcome.order_value) }}</td></tr>
+        </table>
+    </div>
     {% endif %}
     {% if outcome.order_state %}
-    <table>
-        <tr><th>Order state</th><td>{{ outcome.order_state }}</td></tr>
-        {% if outcome.broker_result and outcome.broker_result.broker_order_id %}
-        <tr><th>Broker order id</th><td>{{ outcome.broker_result.broker_order_id }}</td></tr>
-        {% endif %}
-        <tr><th>Idempotency key</th><td><code>{{ outcome.idempotency_key }}</code></td></tr>
-    </table>
+    <div class="tw" tabindex="0" role="region" aria-label="Order execution state">
+        <table>
+            <tr><th>Order state</th><td>{{ outcome.order_state }}</td></tr>
+            {% if outcome.broker_result and outcome.broker_result.broker_order_id %}
+            <tr><th>Broker order id</th><td>{{ outcome.broker_result.broker_order_id }}</td></tr>
+            {% endif %}
+            <tr><th>Idempotency key</th><td><code>{{ outcome.idempotency_key }}</code></td></tr>
+        </table>
+    </div>
     {% endif %}
     {% if outcome.ledger_warning %}<p class="callout warn">{{ outcome.ledger_warning }}</p>{% endif %}
     {% if outcome.audit_log_error %}<p class="callout warn">{{ outcome.audit_log_error }}</p>{% endif %}
@@ -44,6 +50,7 @@
 
 <div class="actions-row">
     <a href="{{ url_for('results') }}" class="btn btn-secondary">&larr; Back to results</a>
+    <a href="{{ url_for('index') }}#/forecast" class="btn btn-secondary">Forecast Lab</a>
     <a href="{{ url_for('index') }}" class="btn">New Prediction</a>
 </div>
 {% endblock %}

@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-STATIC_FILES = ["ws.js", "ws.css", "style.css", "theme-init.js", "job_poll.js"]
+STATIC_FILES = ["ws.js", "ws.css", "style.css", "tokens.css", "theme-init.js", "job_poll.js"]
 PAGES = [ROOT / "public" / "index.html", ROOT / "webapp" / "templates" / "workstation.html"]
 WS_JS = ROOT / "public" / "static" / "ws.js"
 
@@ -95,3 +95,94 @@ def test_unspecified_exchange_is_not_shown_as_a_symbol_prefix():
 def test_interval_level_still_comes_from_the_evaluation_module():
     import evaluation
     assert 0 < evaluation.INTERVAL_LEVEL < 1
+
+
+def test_stylesheets_have_no_cyclic_custom_properties():
+    # Prevents guaranteed-invalid CSS variables such as `--sans: var(--sans, ...)`
+    for name in ("tokens.css", "style.css", "ws.css"):
+        css = _read(ROOT / "webapp" / "static" / name)
+        cycles = [
+            m.group(1)
+            for m in re.finditer(r"(--[\w-]+)\s*:([^;{}]+)", css)
+            if re.search(rf"var\(\s*{re.escape(m.group(1))}\b", m.group(2))
+        ]
+        assert not cycles, f"{name} defines self-referential custom property: {cycles}"
+    base_html = _read(ROOT / "webapp" / "templates" / "base.html")
+    assert base_html.index("tokens.css") < base_html.index("style.css")
+
+
+def _extract_token_map(css: str, selector_regex: str) -> dict:
+    m = re.search(selector_regex, css, re.S)
+    assert m, f"Missing CSS block: {selector_regex}"
+    return {
+        k: re.sub(r"\s*,\s*", ",", re.sub(r"\s+", " ", v.strip().replace('"', "'")))
+        for k, v in re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", m.group(1))
+    }
+
+
+def test_tokens_css_matches_ws_css():
+    # Stage 2.2B.2 (Review F5 guardrail): shared tokens across Classic and SPA must not drift.
+    tok_css = _read(ROOT / "webapp" / "static" / "tokens.css")
+    ws_css = _read(ROOT / "webapp" / "static" / "ws.css")
+    for sel in (r":root\s*\{([^}]+)\}", r':root\[data-theme="light"\]\s*\{([^}]+)\}'):
+        t_vars = _extract_token_map(tok_css, sel)
+        w_vars = _extract_token_map(ws_css, sel)
+        for k in sorted(set(t_vars) & set(w_vars)):
+            assert t_vars[k] == w_vars[k], f"{sel} drift on {k}: tokens.css={t_vars[k]!r} vs ws.css={w_vars[k]!r}"
+
+
+def test_ws_css_respects_11px_typography_floor():
+    # Stage 2.2B.2 (UX-11) & Stage 2.2C (B3): micro-text in ws.css and style.css must stay >= 11px.
+    ws_css = _read(ROOT / "webapp" / "static" / "ws.css")
+    small = re.findall(r"(?:font-size\s*:|font\s*:\s*\d+\s+)(?:9|10)px\b", ws_css)
+    assert not small, f"Found sub-11px font literals in ws.css: {small}"
+    style_css = _read(ROOT / "webapp" / "static" / "style.css")
+    px_small = [m.group(0) for m in re.finditer(r"font-size\s*:\s*([0-9.]+)px\b", style_css) if float(m.group(1)) < 11.0]
+    rem_small = [m.group(0) for m in re.finditer(r"font-size\s*:\s*([0-9.]+)rem\b", style_css) if float(m.group(1)) * 16.0 < 11.0]
+    assert not px_small and not rem_small, f"Found sub-11px font literals in style.css: {px_small + rem_small}"
+
+
+def test_stage22c_landmarks_inline_confirm_and_bridges():
+    # UX-05: SPA panels/cards must not nest additional <header>/<footer> tags under <header class="top">
+    js = _read(WS_JS)
+    css = _read(ROOT / "webapp" / "static" / "ws.css")
+    assert "h('header'" not in js and "h('footer'" not in js
+    assert ".pan > .pan-hd" in css and ".pan > .pan-ft" in css
+    # UX-14: no blocking browser window.confirm() calls in ws.js
+    assert not re.search(r"(?<![.\w:])confirm\s*\(", js)
+    # UX-04: predict_wait.html bridges back to Forecast Lab
+    wait_html = _read(ROOT / "webapp" / "templates" / "predict_wait.html")
+    assert "#/forecast" in wait_html
+    # UX-07 / UX-15 / Review F2 contracts
+    assert "equityMissingNote" in js
+    assert "DEFAULT_TOP_PILLS" in js
+    assert "rft-session-auth" in js
+    assert "Trade log & audit exports" in js
+
+
+def test_stage22d_form_ergonomics_prochart_and_status_slots():
+    # Stage 2.2D static contracts: Screener sticky CTA/disclosures, Alerts wide grid, Backtest 3 groups, Settings file UI, AI & Health ergonomics.
+    js = _read(WS_JS)
+    css = _read(ROOT / "webapp" / "static" / "ws.css")
+    assert ".scr-cta-bar" in css and ".scr-sum" in css
+    assert ".al-fld-wide" in css and ".bt-grid" in css
+    assert ".ws-restore-box" in css and ".ws-file-input" in css and ".page-head" in css
+    assert "st.prepend(" not in js
+    assert "id: 'ai-test-status'" in js
+    assert "id: 'ws-restore-meta'" in js
+    assert "Moving Averages & Trend" in js
+    assert "Strategy & thresholds" in js and "Costs & execution" in js and "Held-out window" in js
+
+
+def test_stage22e_mobile_drawer_and_touch_contracts():
+    # Stage 2.2E static contracts: accessible mobile nav drawer, backdrop, Controls collapse & 40-44px touch rules.
+    js = _read(WS_JS)
+    css = _read(ROOT / "webapp" / "static" / "ws.css")
+    tpl = _read(ROOT / "webapp" / "templates" / "workstation.html")
+    pub = _read(ROOT / "public" / "index.html")
+    for html in (tpl, pub):
+        assert 'id="nav-toggle"' in html and 'id="rail-nav"' in html
+        assert 'id="nav-close"' in html and 'id="nav-backdrop"' in html
+        assert 'id="top-ctl-btn"' in html and 'id="top-secondary"' in html
+    assert "z-index: auto" in css and ".nav-backdrop" in css and ".top-secondary.open" in css
+    assert "setDrawer" in js and "drawer-open" in js and "mob-cur-sec" in js

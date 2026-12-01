@@ -10,13 +10,14 @@ forecast_service.py -- runs the (slow) forecast pipeline OFF the request thread.
 """
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Callable, Dict, Optional
 
 import numpy as np
@@ -199,11 +200,13 @@ def submit_forecast(raw_symbol: str, period: str = "2y", epochs: Optional[int] =
                     svc: Optional[market_data.MarketDataService] = None, run: Optional[Callable] = None,
                     walk_forward: bool = False) -> dict:
     """Returns a job dict. Cheap checks happen here; the heavy work is queued."""
+    if not isinstance(raw_symbol, str):
+        raise market_data.InvalidSymbol("Symbol must be a string.")
+    if not isinstance(period, str) or not period.strip():
+        raise ValueError("period must be a non-empty string.")
     svc = svc or market_data.get_service()
     inst = market_data.resolve_instrument(raw_symbol)
-    epochs = config.LSTM_EPOCHS if epochs is None else int(epochs)
-    if not 1 <= epochs <= 200:
-        raise ValueError("epochs must be between 1 and 200")
+    epochs = config.parse_lstm_epochs(epochs, default=config.LSTM_EPOCHS, max_epochs=200)
     hist = svc.get_history(raw_symbol, period)           # cached; also tells us the last bar (cache key)
     last_bar = hist["last_bar"]
     key = cache_key(inst, period, epochs, last_bar, walk_forward)
@@ -340,6 +343,8 @@ def _run_pipeline_and_evaluate(job, raw_symbol, inst, period, epochs, svc, walk_
 
 
 def get_result(key: str) -> Optional[dict]:
+    if not isinstance(key, str):
+        return None
     with _lock:
         return _RESULTS.get(key)
 
@@ -348,18 +353,114 @@ def get_result(key: str) -> Optional[dict]:
 # Backtest on the SAME aligned out-of-sample frame the evaluation used
 # ---------------------------------------------------------------------------
 BACKTEST_MODELS = ("linear_regression", "lstm", "lr_lstm_ensemble")
+BACKTEST_EXECUTIONS = ("close", "next_open")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_finite_float(
+    params: dict,
+    name: str,
+    default: float,
+    *,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+    min_exclusive: bool = False,
+    max_exclusive: bool = False,
+) -> float:
+    raw = params[name] if name in params else default
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str, np.number)):
+        raise ValueError(f"{name} must be a finite number.")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a finite number.")
+    if not math.isfinite(val):
+        raise ValueError(f"{name} must be a finite number.")
+    if min_value is not None and (val <= min_value if min_exclusive else val < min_value):
+        op = ">" if min_exclusive else ">="
+        raise ValueError(f"{name} must be {op} {min_value}.")
+    if max_value is not None and (val >= max_value if max_exclusive else val > max_value):
+        op = "<" if max_exclusive else "<="
+        raise ValueError(f"{name} must be {op} {max_value}.")
+    return val
+
+
+def _parse_iso_date(raw: object, name: str) -> Optional[str]:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or not _ISO_DATE_RE.match(raw):
+        raise ValueError(f"{name} must be a YYYY-MM-DD date.")
+    try:
+        date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a valid YYYY-MM-DD date.")
+    return raw
+
+
+def _validate_backtest_params(key: str, params: dict) -> dict:
+    if not isinstance(key, str):
+        raise ValueError("key must be a string.")
+    if not isinstance(params, dict):
+        raise ValueError("params must be a JSON object.")
+    model = params.get("model", "lr_lstm_ensemble")
+    if not isinstance(model, str) or model not in BACKTEST_MODELS:
+        raise ValueError(f"model must be one of {BACKTEST_MODELS}")
+    execution = params.get("execution", "next_open")
+    if not isinstance(execution, str) or execution not in BACKTEST_EXECUTIONS:
+        raise ValueError(f"execution must be one of {BACKTEST_EXECUTIONS}")
+    start = _parse_iso_date(params.get("start"), "start")
+    end = _parse_iso_date(params.get("end"), "end")
+    if start is not None and end is not None and start > end:
+        raise ValueError("start date must not be after end date.")
+    initial_capital = _parse_finite_float(
+        params, "initial_capital", config.BACKTEST_INITIAL_CAPITAL,
+        min_value=0.0, max_value=1e12, min_exclusive=True,
+    )
+    transaction_cost_pct = _parse_finite_float(
+        params, "transaction_cost_pct", config.BACKTEST_TRANSACTION_COST_PCT,
+        min_value=0.0, max_value=100.0, max_exclusive=True,
+    )
+    slippage_bps = _parse_finite_float(
+        params, "slippage_bps", 2.0,
+        min_value=0.0, max_value=10000.0, max_exclusive=True,
+    )
+    buy_threshold_pct = _parse_finite_float(
+        params, "buy_threshold_pct", config.BUY_THRESHOLD_PCT,
+        min_value=-100.0, max_value=1000.0, min_exclusive=True,
+    )
+    sell_threshold_pct = _parse_finite_float(
+        params, "sell_threshold_pct", config.SELL_THRESHOLD_PCT,
+        min_value=-100.0, max_value=1000.0, min_exclusive=True,
+    )
+    if sell_threshold_pct >= buy_threshold_pct:
+        raise ValueError("sell_threshold_pct must be strictly less than buy_threshold_pct.")
+    position_size_pct = _parse_finite_float(
+        params, "position_size_pct", 1.0,
+        min_value=0.0, max_value=100.0, min_exclusive=True,
+    )
+    return {
+        "model": model,
+        "execution": execution,
+        "start": start,
+        "end": end,
+        "initial_capital": initial_capital,
+        "transaction_cost_pct": transaction_cost_pct,
+        "slippage_bps": slippage_bps,
+        "buy_threshold_pct": buy_threshold_pct,
+        "sell_threshold_pct": sell_threshold_pct,
+        "position_size_pct": position_size_pct,
+    }
 
 
 def run_backtest_job(key: str, params: dict) -> dict:
     import backtest as bt
+    cfg = _validate_backtest_params(key, params)
     stash = get_result(key)
     if not stash:
         raise LookupError("No forecast result for this key. Run a forecast first.")
-    model = params.get("model", "lr_lstm_ensemble")
-    if model not in BACKTEST_MODELS:
-        raise ValueError(f"model must be one of {BACKTEST_MODELS}")
+    model = cfg["model"]
     f, df = stash["frame"], stash["df"]
-    start, end = params.get("start"), params.get("end")
+    start, end = cfg["start"], cfg["end"]
     sub = f
     if start:
         sub = sub[sub.index >= start]
@@ -369,6 +470,8 @@ def run_backtest_job(key: str, params: dict) -> dict:
         raise ValueError("Fewer than 5 out-of-sample days in the selected range.")
     # The backtest's day i uses base[i] = close[i-1]: prepend the day before the first test date so day 0 is a true close.
     first_i = df.index.get_loc(__import__("pandas").Timestamp(sub.index[0]))
+    if not isinstance(first_i, (int, np.integer)) or int(first_i) <= 0:
+        raise ValueError("Insufficient prior close history for backtest window.")
     pre_date = str(df.index[first_i - 1])[:10]
     pre_close = float(df["Close"].iloc[first_i - 1])
     dates = [pre_date] + list(sub.index)
@@ -378,13 +481,13 @@ def run_backtest_job(key: str, params: dict) -> dict:
     _t_bt = time.perf_counter()
     res = bt.run_backtest(
         dates, actual, pred, strategy_name=model,
-        initial_capital=float(params.get("initial_capital", config.BACKTEST_INITIAL_CAPITAL)),
-        transaction_cost_pct=float(params.get("transaction_cost_pct", config.BACKTEST_TRANSACTION_COST_PCT)),
-        buy_threshold_pct=float(params.get("buy_threshold_pct", config.BUY_THRESHOLD_PCT)),
-        sell_threshold_pct=float(params.get("sell_threshold_pct", config.SELL_THRESHOLD_PCT)),
-        position_size_pct=float(params.get("position_size_pct", 1.0)),
-        execution=params.get("execution", "next_open"), open_prices=opens,
-        slippage_bps=float(params.get("slippage_bps", 2.0)))
+        initial_capital=cfg["initial_capital"],
+        transaction_cost_pct=cfg["transaction_cost_pct"],
+        buy_threshold_pct=cfg["buy_threshold_pct"],
+        sell_threshold_pct=cfg["sell_threshold_pct"],
+        position_size_pct=cfg["position_size_pct"],
+        execution=cfg["execution"], open_prices=opens,
+        slippage_bps=cfg["slippage_bps"])
     perf.record("backtest.run", (time.perf_counter() - _t_bt) * 1000)
     d = res.to_dict()
     d["window"] = {"start": dates[1], "end": dates[-1], "n_days": len(dates) - 1,

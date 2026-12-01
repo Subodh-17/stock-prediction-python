@@ -915,30 +915,78 @@ class GatedConvictionEnsemble(BaseDirectionalClassifier):
         gated_preds[pass_mask] = raw_preds[pass_mask]
         return gated_preds
 
-    def evaluate_gating(self, X_test: np.ndarray, y_test: np.ndarray) -> Dict[str, Any]:
-        """Evaluates gating filter statistics, pass rate, and conditional accuracy."""
-        y_arr = np.asarray(y_test, dtype=int).ravel()
-        probs = self.predict_proba(X_test)
+    def evaluate_gating(
+        self,
+        X_test: np.ndarray,
+        y_test: np.ndarray,
+        threshold: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Evaluates gating filter statistics, pass rate, and conditional directional accuracy."""
+        if not self.is_fitted:
+            raise RuntimeError("Model must be trained before predicting.")
+
+        X_arr = np.asarray(X_test, dtype=float)
+        y_orig = np.asarray(y_test)
+        if y_orig.ndim == 0:
+            raise ValueError("y_test must be a 1D sequence of directional labels or continuous returns.")
+        y_flat = y_orig.ravel()
+
+        if len(X_arr) == 0 or len(y_flat) == 0:
+            raise ValueError("Cannot evaluate gating on empty X_test or y_test.")
+        if len(X_arr) != len(y_flat):
+            raise ValueError(f"Length mismatch: len(X_test)={len(X_arr)}, len(y_test)={len(y_flat)}.")
+        if np.issubdtype(y_orig.dtype, np.bool_):
+            raise ValueError("y_test cannot be boolean; expected discrete directional labels or continuous returns.")
+
+        try:
+            y_num = y_flat.astype(float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("y_test must contain numeric directional labels or returns.") from exc
+
+        if not np.all(np.isfinite(y_num)):
+            raise ValueError("y_test contains non-finite values (NaN or Inf).")
+
+        if threshold is not None:
+            th_val = float(threshold)
+            if not math.isfinite(th_val):
+                raise ValueError(f"Directional threshold must be finite, got {threshold}.")
+            y_arr = compute_directional_targets(y_num, threshold=th_val)
+        elif np.all(np.isin(y_num, (-1.0, 0.0, 1.0))):
+            # Discrete class labels {-1, 0, 1} already encoded.
+            y_arr = y_num.astype(int)
+        else:
+            # Continuous returns (e.g. from prepare_log_return_regression_data): convert to
+            # {-1, 0, 1} directional classes rather than truncating fractional returns via int().
+            inferred_thresh = getattr(self.base_predictor, "threshold", 0.0)
+            y_arr = compute_directional_targets(
+                y_num,
+                threshold=float(inferred_thresh) if inferred_thresh is not None else 0.0,
+            )
+
+        probs = self.predict_proba(X_arr)
         max_p = np.max(probs, axis=1)
         raw_preds = self.classes_[np.argmax(probs, axis=1)]
 
         pass_mask = max_p >= self.conviction_threshold
         pass_count = int(np.sum(pass_mask))
-        total_count = len(y_arr)
+        total_count = int(len(y_arr))
         pass_rate = float(pass_count / total_count) if total_count > 0 else 0.0
 
-        if pass_count > 0:
-            gated_acc = float(accuracy_score(y_arr[pass_mask], raw_preds[pass_mask]))
-            gated_bal_acc = float(balanced_accuracy_score(y_arr[pass_mask], raw_preds[pass_mask]))
-        else:
-            gated_acc = float("nan")
-            gated_bal_acc = float("nan")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*y_pred contains classes not in y_true.*")
+            warnings.filterwarnings("ignore", message=".*A single label was found in 'y_true' and 'y_pred'.*")
+            if pass_count > 0:
+                gated_acc = float(accuracy_score(y_arr[pass_mask], raw_preds[pass_mask]))
+                gated_bal_acc = float(balanced_accuracy_score(y_arr[pass_mask], raw_preds[pass_mask]))
+            else:
+                gated_acc = float("nan")
+                gated_bal_acc = float("nan")
 
-        ungated_acc = float(accuracy_score(y_arr, raw_preds))
-        ungated_bal_acc = float(balanced_accuracy_score(y_arr, raw_preds))
+            ungated_acc = float(accuracy_score(y_arr, raw_preds))
+            ungated_bal_acc = float(balanced_accuracy_score(y_arr, raw_preds))
 
         return {
-            "conviction_threshold": self.conviction_threshold,
+            "conviction_threshold": float(self.conviction_threshold),
             "total_count": total_count,
             "pass_count": pass_count,
             "pass_rate": pass_rate,
