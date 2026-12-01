@@ -104,6 +104,7 @@
     forecast (tomorrow's close = today's close) and a historical <strong>drift</strong> baseline.
     Forecast horizon: <strong>1 trading day ahead</strong> (next completed session). Sample count: <strong>N = {{ r.evaluation.n_obs }}</strong> observations.
 </p>
+<div class="tw" tabindex="0" role="region" aria-label="Model evaluation vs baselines">
 <table>
     <tr>
         <th>Model / Baseline</th>
@@ -143,6 +144,7 @@
     </tr>
     {% endfor %}
 </table>
+</div>
 <div class="callout {{ 'warn' if not r.evaluation.beats_naive else 'info' }}">
     <strong>Statistical Verdict:</strong> {{ r.evaluation.conclusion }}
     {% if not r.evaluation.beats_naive %}
@@ -182,6 +184,7 @@
     including transaction costs). Uses each model's held-out test-period
     predictions; see the assumptions note in each row.
 </p>
+<div class="tw" tabindex="0" role="region" aria-label="Backtest strategy performance">
 <table>
     <tr><th>Strategy</th><th>Weighting</th><th>Total Return</th><th>Buy &amp; Hold</th><th>Max Drawdown</th><th>Sharpe</th><th>Sortino</th><th>Calmar</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th><th>Avg Trade</th></tr>
     {% for key, bt in r.backtest.items() %}
@@ -209,6 +212,7 @@
     </tr>
     {% endfor %}
 </table>
+</div>
 <p class="hint">
     "Weighting" is how the LR/LSTM/LLM split was determined for the ensemble
     row above. <strong>Fixed</strong> applies the configured static split
@@ -252,13 +256,14 @@
     Treat the "Confidence" column as each model's self-report, which is not
     calibrated against anything.
 </p>
+<div class="tw" tabindex="0" role="region" aria-label="LLM panel detail">
 <table>
     <tr><th>Provider</th><th>Direction</th><th>Confidence</th><th>Est. % change</th><th>Reasoning</th></tr>
     {% for res in r.llm_results %}
     <tr>
         <td>{{ res.provider }}</td>
         {% if res.error %}
-        <td colspan="4" style="color:var(--text-muted);">Skipped/error: {{ res.error }}</td>
+        <td colspan="4" class="dim-cell">Skipped/error: {{ res.error }}</td>
         {% else %}
         <td class="signal-{{ 'buy' if res.direction=='up' else ('sell' if res.direction=='down' else 'hold') }}">{{ res.direction }}</td>
         <td>{{ "%.0f"|format(res.confidence * 100) }}%</td>
@@ -268,6 +273,7 @@
     </tr>
     {% endfor %}
 </table>
+</div>
 {% endif %}
 
 <h2>Act On This</h2>
@@ -288,7 +294,7 @@
     <form action="{{ url_for('trade') }}" method="post" class="actions-row">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="mode" value="live">
-        <select name="broker" class="field" style="width:auto; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:var(--radius); padding:10px;">
+        <select name="broker" class="field-sel" aria-label="Live trading broker">
             <option value="upstox">Upstox</option>
             <option value="groww">Groww</option>
         </select>
@@ -312,6 +318,7 @@
 </div>
 
 <div class="actions-row">
+    <a href="{{ url_for('index') }}#/forecast" class="btn btn-secondary">&larr; Forecast Lab</a>
     <a href="{{ url_for('index') }}" class="btn btn-secondary">&larr; New Prediction</a>
 </div>
 {% endblock %}

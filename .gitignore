@@ -87,3 +87,8 @@ outputs/*
 # Sprint 6: research notes, theses and snapshots (instance state, like watchlists)
 .research.json
 .research.json.*
+
+# Sprint 7 Phase 2: paper portfolio and trade log generated backups (.bak, .bak-<UTC>, .lock, .quarantine-*)
+/.paper_portfolio.json.*
+/trade_log.csv.*
+/outputs/trade_log.csv.*

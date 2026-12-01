@@ -83,7 +83,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
     weights instead of falling back to fixed for every single day.
     """
     period = period or config.PERIOD
-    epochs = epochs or config.LSTM_EPOCHS
+    epochs = config.parse_lstm_epochs(epochs, default=config.LSTM_EPOCHS)
     source = source or config.DATA_SOURCE
     ensemble_weighting_mode = ensemble_weighting_mode or config.ENSEMBLE_WEIGHTING_MODE
     seed = config.RANDOM_SEED if seed is None else seed

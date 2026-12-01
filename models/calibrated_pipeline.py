@@ -44,6 +44,7 @@ from data_loader import (
     TARGET_NEXT_CLOSE_TO_CLOSE,
     VALID_TARGET_TYPES,
     STATIONARY_LR_FEATURE_COLUMNS,
+    compute_directional_targets,
     get_minimum_safe_purge_gap,
     InsufficientDataError,
 )
@@ -66,6 +67,17 @@ _logger = logging_utils.get_logger("calibrated_pipeline")
 DEFAULT_CONVICTION_THRESHOLD = 0.40
 DEFAULT_TARGET_TYPE = TARGET_OPEN_TO_OPEN
 DEFAULT_EXECUTION_MODE = "next_open"
+
+
+def _finite_float_or_none(value: Any) -> Optional[float]:
+    """Converts numeric evaluation metrics to native finite float or None for strict JSON."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def validate_input_dataframe(df: pd.DataFrame, min_rows: int = 25) -> pd.DataFrame:
@@ -277,18 +289,19 @@ class CalibratedEnsemblePipeline:
             base_prices=dataset.base_prices_test,
             threshold=self.threshold,
         )
-        gating_stats = self.gated_.evaluate_gating(dataset.X_test, dataset.y_test)
+        y_test_dir = compute_directional_targets(dataset.y_test, threshold=self.threshold)
+        gating_stats = self.gated_.evaluate_gating(dataset.X_test, y_test_dir)
 
         self.oos_evaluation_ = {
-            "test_sample_count": len(dataset.y_test),
-            "directional_accuracy": eval_metrics.get("accuracy", float("nan")),
-            "balanced_accuracy": eval_metrics.get("balanced_accuracy", float("nan")),
-            "brier_score": eval_metrics.get("brier_score", float("nan")),
-            "log_loss": eval_metrics.get("log_loss", float("nan")),
-            "return_rmse": eval_metrics.get("return_rmse", float("nan")),
-            "return_mae": eval_metrics.get("return_mae", float("nan")),
-            "gating_pass_rate": gating_stats.get("pass_rate", float("nan")),
-            "gated_accuracy": gating_stats.get("gated_accuracy", float("nan")),
+            "test_sample_count": int(len(dataset.y_test)),
+            "directional_accuracy": _finite_float_or_none(eval_metrics.get("accuracy")),
+            "balanced_accuracy": _finite_float_or_none(eval_metrics.get("balanced_accuracy")),
+            "brier_score": _finite_float_or_none(eval_metrics.get("brier_score")),
+            "log_loss": _finite_float_or_none(eval_metrics.get("log_loss")),
+            "return_rmse": _finite_float_or_none(eval_metrics.get("return_rmse")),
+            "return_mae": _finite_float_or_none(eval_metrics.get("return_mae")),
+            "gating_pass_rate": _finite_float_or_none(gating_stats.get("pass_rate")),
+            "gated_accuracy": _finite_float_or_none(gating_stats.get("gated_accuracy")),
         }
 
         self.metadata_ = {
@@ -471,7 +484,11 @@ class CalibratedEnsemblePipeline:
         pipeline.feature_names_ = payload.get("feature_names", list(STATIONARY_LR_FEATURE_COLUMNS))
         pipeline.feature_hash_ = payload.get("feature_hash", compute_feature_schema_hash(pipeline.feature_names_))
         pipeline.metadata_ = payload.get("metadata", {})
-        pipeline.oos_evaluation_ = payload.get("oos_evaluation", {})
+        raw_oos = payload.get("oos_evaluation") or {}
+        pipeline.oos_evaluation_ = {
+            k: (int(v) if k == "test_sample_count" and v is not None else _finite_float_or_none(v))
+            for k, v in raw_oos.items()
+        }
         pipeline.ridge_ = payload.get("ridge")
         pipeline.classifier_ = payload.get("classifier")
         pipeline.blend_ = payload.get("blend")

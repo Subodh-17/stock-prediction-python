@@ -1,0 +1,138 @@
+/* ============================================================================
+   Quant Workstation — Canonical Semantic Design Tokens (v1)
+   Shared color, typography, spacing, radius, elevation, and interaction tokens
+   for Classic templates (via base.html + style.css) and synced with ws.css.
+   ============================================================================ */
+
+:root {
+  /* Surfaces & Elevation */
+  --bg:             #030c17;
+  --surface:        #071525;
+  --panel:          #0a1e35;
+  --raise:          #0f2744;
+  --glass:          rgba(7, 21, 37, 0.90);
+  --glass-bd:       rgba(0, 201, 232, 0.08);
+  --th-bg:          rgba(0, 0, 0, 0.14);
+  --row-hover:      rgba(0, 201, 232, 0.05);
+  --overlay:        rgba(3, 12, 23, 0.60);
+  --modal-backdrop: rgba(3, 12, 23, 0.84);
+  --shadow:         0 4px 32px rgba(0, 0, 0, 0.55);
+  --shadow-sm:      0 2px 12px rgba(0, 0, 0, 0.40);
+
+  /* Borders & Radii */
+  --line:           #1a3a5c;
+  --line2:          #26507c;
+  --ctl:            #5078a0;
+  --border-w:       1px;
+  --r:              4px;
+  --r-lg:           6px;
+
+  /* Typography Color Hierarchy */
+  --tx:             #f0f6fc;
+  --tx-dim:         #b8d4ea;
+  --mut:            #8cb8db;
+  --dim:            #7aa8c9;
+
+  /* Primary Accent & Interactive States */
+  --acc:            #00c9e8;
+  --acc-hover:      #1dd9f5;
+  --acc-tx:         #030c17;
+  --acc-dim:        rgba(0, 201, 232, 0.12);
+  --acc-bd:         rgba(0, 201, 232, 0.28);
+  --acc-glow:       0 0 18px rgba(0, 201, 232, 0.35);
+  --focus-ring:     #00c9e8;
+
+  /* Semantic Status */
+  --gain:           #00e599;
+  --gain-dim:       rgba(0, 229, 153, 0.10);
+  --loss:           #ff637d;
+  --loss-dim:       rgba(255, 99, 125, 0.10);
+  --info:           #38bdf8;
+  --info-dim:       rgba(56, 189, 248, 0.10);
+  --warn:           #f5a623;
+  --amber:          #f5a623;
+  --amber-dim:      rgba(245, 166, 35, 0.12);
+  --btn-pri-tx:     #15120a;
+  --sim-tx:         #1a1405;
+
+  /* Chart Series Palette */
+  --c1: #f5a623;
+  --c2: #c39bff;
+  --c3: #ff8fb1;
+  --c4: #b5e06a;
+  --c5: #e7e07a;
+  --c6: #9fb4ff;
+
+  /* Typography Scale */
+  --sans: "Segoe UI", "SF Pro Text", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --num:  "Cascadia Mono", "SF Mono", ui-monospace, Consolas, "Liberation Mono", monospace;
+  --fs-xs:   11px;
+  --fs-sm:   12px;
+  --fs-base: 13px;
+  --fs-md:   14px;
+  --fs-lg:   18px;
+  --fs-hero: 32px;
+  --lh-base: 1.5;
+  --lh-tight: 1.2;
+
+  /* Spacing & Content Scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --content-max: 1800px;
+  --classic-max: 960px;
+}
+
+:root[data-theme="light"] {
+  --bg:             #f2f6fa;
+  --surface:        #ffffff;
+  --panel:          #ffffff;
+  --raise:          #e4edf5;
+  --glass:          rgba(255, 255, 255, 0.95);
+  --glass-bd:       rgba(0, 93, 130, 0.15);
+  --th-bg:          #e4edf5;
+  --row-hover:      rgba(0, 93, 130, 0.05);
+  --overlay:        rgba(7, 21, 37, 0.45);
+  --modal-backdrop: rgba(7, 21, 37, 0.55);
+  --shadow:         0 4px 24px rgba(7, 21, 37, 0.10);
+  --shadow-sm:      0 2px 8px rgba(7, 21, 37, 0.06);
+
+  --line:           #b0c8dc;
+  --line2:          #8aaec8;
+  --ctl:            #385870;
+
+  --tx:             #071525;
+  --tx-dim:         #1a3a5c;
+  --mut:            #2c5375;
+  --dim:            #385870;
+
+  --acc:            #005d82;
+  --acc-hover:      #004561;
+  --acc-tx:         #ffffff;
+  --acc-dim:        rgba(0, 93, 130, 0.10);
+  --acc-bd:         rgba(0, 93, 130, 0.28);
+  --acc-glow:       0 0 12px rgba(0, 93, 130, 0.20);
+  --focus-ring:     #005d82;
+
+  --gain:           #007038;
+  --gain-dim:       rgba(0, 112, 56, 0.10);
+  --loss:           #c2182b;
+  --loss-dim:       rgba(194, 24, 43, 0.10);
+  --info:           #0d5ea6;
+  --info-dim:       rgba(13, 94, 166, 0.08);
+  --warn:           #8a4800;
+  --amber:          #8a4800;
+  --amber-dim:      rgba(138, 72, 0, 0.10);
+  --btn-pri-tx:     #ffffff;
+  --sim-tx:         #ffffff;
+
+  --c1: #8a4800;
+  --c2: #6a3dbf;
+  --c3: #a3165e;
+  --c4: #3f6b00;
+  --c5: #6e5f00;
+  --c6: #2f4fb5;
+}
