@@ -337,3 +337,114 @@ def test_legacy_api_routes_reject_deeply_nested_and_bad_json_without_queueing(is
     )
     assert r_ok.status_code == 202
     assert len(queued) == 1
+
+
+# ---------------------------------------------------------------------------
+# 5. F-BE-09-R1: the pre-auth CSRF body-token lookup never scans large bodies
+# ---------------------------------------------------------------------------
+
+def _flat_body_with_token(token: str, size: int) -> bytes:
+    """A valid JSON object carrying csrf_token plus ~size bytes of flat structure ([] pairs): the scanner's
+    worst case (one Python loop iteration per bracket)."""
+    pad = b"[" + b"[]," * (size // 3) + b"[]]"
+    return b'{"csrf_token": "' + token.encode() + b'", "pad": ' + pad + b"}"
+
+
+@pytest.fixture
+def scan_counter(monkeypatch):
+    calls = []
+    real = api_v2._exceeds_json_depth
+
+    def counted(*a, **k):
+        calls.append(len(a[0]) if a else 0)
+        return real(*a, **k)
+
+    monkeypatch.setattr(api_v2, "_exceeds_json_depth", counted)
+    return calls
+
+
+def test_csrf_body_token_cap_is_the_v2_body_limit():
+    assert api_v2.CSRF_BODY_TOKEN_MAX_BYTES == api_v2._MAX_JSON_BYTES == 16 * 1024
+
+
+def test_production_preauth_large_body_is_never_scanned_for_a_csrf_token(monkeypatch, scan_counter):
+    """Before the cap, each of these unauthenticated, un-rate-limited requests paid a full depth scan + parse of up
+    to 256 KB (~0.5 s of CPU for flat brackets) inside the CSRF check. Now the body is refused unread: 403 csrf,
+    zero scans, even though it carries the session's valid token."""
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", generate_password_hash("StrongPass!123"))
+    with api_v2._hits_lock:
+        api_v2._hits.clear()
+
+    c = webapp_mod.app.test_client()
+    tok = c.get("/api/v2/auth/status").get_json()["csrf_token"]
+    big = _flat_body_with_token(tok, 200 * 1024)
+    assert len(big) > api_v2.CSRF_BODY_TOKEN_MAX_BYTES
+
+    for path in ("/api/v2/auth/login", "/api/v2/auth/logout", "/login", "/logout"):
+        r = c.post(path, data=big, content_type="application/json")
+        assert r.status_code == 403, (path, r.status_code)
+        assert (r.get_json() or {}).get("error") == "csrf"
+    assert scan_counter == [], "a body over the cap must not reach the depth scanner"
+
+    # The login rate-limit budget is untouched by these refusals.
+    with api_v2._hits_lock:
+        assert not any(api_v2._hits.values())
+
+
+def test_production_small_body_token_still_works_on_login(monkeypatch, scan_counter):
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", generate_password_hash("StrongPass!123"))
+    with api_v2._hits_lock:
+        api_v2._hits.clear()
+
+    c = webapp_mod.app.test_client()
+    tok = c.get("/api/v2/auth/status").get_json()["csrf_token"]
+    r = c.post("/api/v2/auth/login", json={"username": "admin", "password": "StrongPass!123", "csrf_token": tok})
+    # No header: the token is read from the (small) body, CSRF passes, and the login succeeds.
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json()["authenticated"] is True
+    assert scan_counter, "a small body is still parsed for its token"
+
+
+def test_state_changing_body_token_capped_but_header_path_unaffected(isolated_app, scan_counter):
+    client, tok, queued, tmp_path = isolated_app
+    big = _flat_body_with_token(tok, 20 * 1024)   # over 16 KB, under the restore route's own body limit
+    assert api_v2.CSRF_BODY_TOKEN_MAX_BYTES < len(big) < 256 * 1024
+
+    # Token only in the body of a >16 KB request: treated as missing.
+    r = client.post("/api/v2/workstation/restore", data=big, content_type="application/json")
+    assert r.status_code == 403
+    assert r.get_json()["error"] == "csrf"
+    assert scan_counter == []
+
+    # Same body with the header (what the workstation UI always sends): CSRF passes and the view validates it.
+    r2 = client.post("/api/v2/workstation/restore", data=big, content_type="application/json",
+                     headers={"X-CSRF-Token": tok})
+    assert r2.status_code == 400
+    assert r2.get_json()["error"] != "csrf"
+    assert queued == []
+
+
+def test_safe_request_json_max_bytes_without_content_length():
+    """A chunked body has no Content-Length; the cap must still hold after reading."""
+    import io
+
+    body = b'{"csrf_token": "x", "pad": "' + b"a" * 20_000 + b'"}'
+    env = {"wsgi.input": io.BytesIO(body), "wsgi.input_terminated": True, "CONTENT_TYPE": "application/json"}
+    with webapp_mod.app.test_request_context("/x", method="POST", environ_overrides=env):
+        from flask import request
+
+        request.environ.pop("CONTENT_LENGTH", None)
+        assert request.content_length is None
+        assert api_v2.safe_request_json(silent=True, max_bytes=16 * 1024) is None
+        with pytest.raises(ValueError):
+            api_v2.safe_request_json(silent=False, max_bytes=16 * 1024)
+    env["wsgi.input"] = io.BytesIO(body)
+    with webapp_mod.app.test_request_context("/x", method="POST", environ_overrides=env):
+        from flask import request
+
+        request.environ.pop("CONTENT_LENGTH", None)
+        assert api_v2.safe_request_json(silent=True)["csrf_token"] == "x"   # no cap: unchanged behaviour

@@ -49,6 +49,11 @@ _log = logging_utils.get_logger("api_v2")
 API_VERSION = "17.0"
 MAX_JSON_NESTING_DEPTH = 64
 _JSON_STRUCT_OR_QUOTE_RE = re.compile(r'["\[\]{}]')
+# A csrf_token sent in a JSON body (fallback when there is no X-CSRF-Token header) is only looked for in bodies up to
+# this size. The CSRF check runs before authentication and before rate limiting, so without this cap an anonymous
+# client could make every request pay a full depth scan + parse of up to MAX_CONTENT_LENGTH bytes. Larger bodies must
+# send the header (the workstation UI always does); otherwise the token is treated as missing (403 csrf).
+CSRF_BODY_TOKEN_MAX_BYTES = 16 * 1024
 
 
 def _exceeds_json_depth(text: str, max_depth: int = MAX_JSON_NESTING_DEPTH) -> bool:
@@ -104,11 +109,21 @@ def safe_parse_json_bytes(raw: bytes, *, max_depth: int = MAX_JSON_NESTING_DEPTH
         raise ValueError("Request body must be valid JSON.") from exc
 
 
-def safe_request_json(*, silent: bool = True, max_depth: int = MAX_JSON_NESTING_DEPTH):
-    """Depth-bounded replacement for request.get_json preventing RecursionError 500s."""
+def safe_request_json(*, silent: bool = True, max_depth: int = MAX_JSON_NESTING_DEPTH, max_bytes: int = None):
+    """Depth-bounded replacement for request.get_json preventing RecursionError 500s.
+
+    With max_bytes, a body larger than that is never decoded or scanned: None when silent, else ValueError."""
     if not request.is_json:
         return None
+    if max_bytes is not None and (request.content_length or 0) > max_bytes:
+        if silent:
+            return None
+        raise ValueError("Request body too large.")
     raw = request.get_data()
+    if max_bytes is not None and len(raw) > max_bytes:   # chunked bodies carry no Content-Length
+        if silent:
+            return None
+        raise ValueError("Request body too large.")
     if not raw or not raw.strip():
         return None
     try:
@@ -149,7 +164,7 @@ def state_changing(fn):
             return fn(*a, **kw)
         sent = request.headers.get("X-CSRF-Token", "") or request.headers.get("X-CSRFToken", "")
         if not sent:
-            body = safe_request_json(silent=True)
+            body = safe_request_json(silent=True, max_bytes=CSRF_BODY_TOKEN_MAX_BYTES)
             if isinstance(body, dict):
                 raw_tok = body.get("csrf_token", "")
                 sent = raw_tok if isinstance(raw_tok, str) else ""
