@@ -60,7 +60,7 @@ from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
 from trading import order_ledger, trade_log
-from webapp.api_v2 import bp as api_v2_bp, safe_request_json
+from webapp.api_v2 import bp as api_v2_bp, safe_request_json, CSRF_BODY_TOKEN_MAX_BYTES
 import forecast_service
 import perf
 
@@ -222,7 +222,8 @@ def _extract_csrf_token() -> str:
         return hdr
     if request.form and "csrf_token" in request.form:
         return request.form.get("csrf_token")
-    json_data = safe_request_json(silent=True)
+    # Capped: this runs before auth and rate limiting, so a large body is never scanned just to look for a token.
+    json_data = safe_request_json(silent=True, max_bytes=CSRF_BODY_TOKEN_MAX_BYTES)
     if isinstance(json_data, dict) and "csrf_token" in json_data:
         raw_tok = json_data.get("csrf_token")
         return raw_tok if isinstance(raw_tok, str) else ""

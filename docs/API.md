@@ -167,6 +167,8 @@ the tested environment. This is not a formal guarantee; see the README's
 
 JSON, same-origin. `GET` routes are read-only and never return secrets. Every `POST`, `PUT` and `DELETE` requires the header
 `X-CSRF-Token` (fetch it from `GET /api/v2/meta`) and, if an `Origin` header is sent, it must match the host.
+A `csrf_token` field in a JSON body is accepted as a fallback only when the body is at most 16 KB; a larger body without
+the header gets `403 {"error":"csrf"}` and is not parsed.
 Expensive routes are rate limited per IP (`WEBAPP_EXPENSIVE_RPM`, default 12/min) and return `429` + `Retry-After`.
 Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route can place a live order.
 
