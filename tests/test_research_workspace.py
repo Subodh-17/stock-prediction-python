@@ -549,18 +549,25 @@ def test_fund_fact_units_and_bounds(prov):
     assert M(f, "total_assets_fund")["status"] == "unavailable" and "minor currency" in M(f, "total_assets_fund")["reason"]
 
 
-def test_fetch_log_line_is_sanitised(prov, caplog):
+def test_fetch_log_line_is_sanitised(prov):
     import logging
     prov["specs"]["EXM"] = degraded(equity_spec())
-    lg = logging.getLogger("stockpred.fundamentals")              # the project logger does not propagate to root
-    lg.addHandler(caplog.handler)
+    captured: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record):
+            if record.name == "stockpred.fundamentals":
+                captured.append(record.getMessage())
+
+    lg = logging.getLogger("stockpred.fundamentals")
+    handler = _CaptureHandler()
+    lg.addHandler(handler)
     try:
         fu.get("EXM")
     finally:
-        lg.removeHandler(caplog.handler)
-    lines = [r.getMessage() for r in caplog.records if r.name == "stockpred.fundamentals"]
-    assert len(lines) == 1 and "summary=unauthorized" in lines[0] and "http=401" in lines[0] and "fallback=True" in lines[0]
-    assert "crumb" not in lines[0].lower() and "yahoo.com" not in lines[0]
+        lg.removeHandler(handler)
+    assert len(captured) == 1 and "summary=unauthorized" in captured[0] and "http=401" in captured[0] and "fallback=True" in captured[0]
+    assert "crumb" not in captured[0].lower() and "yahoo.com" not in captured[0]
 
 
 # ================================================================================================= notes

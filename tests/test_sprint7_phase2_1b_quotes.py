@@ -41,7 +41,8 @@ def _intraday_df(price: float = 210.5, ts: datetime | None = None) -> pd.DataFra
 
 
 def _daily_df(price: float = 209.0, prev: float = 207.0) -> pd.DataFrame:
-    idx = pd.to_datetime(["2026-11-26", "2026-11-27"]).tz_localize("America/New_York")
+    today_ny = pd.Timestamp.now(tz="America/New_York").normalize()
+    idx = pd.DatetimeIndex([today_ny - pd.Timedelta(days=2), today_ny - pd.Timedelta(days=1)])
     return pd.DataFrame(
         {
             "Open": [prev - 1.0, price - 1.0],
