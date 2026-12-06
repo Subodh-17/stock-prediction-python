@@ -258,12 +258,12 @@ Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGE
 
 ## Deployment
 
-- **Render (API):** deploys automatically from `main`. On the free plan this resets the disk, so download a backup in
-  Settings first.
-- **Vercel (static frontend in `public/`):** **not** connected to the repository, so a push does not update it.
-  Connect the repository in the Vercel dashboard, or deploy an LF export of the release commit
+- **Live Demo Frontend (Vercel):** [https://stockpredictionpython.vercel.app](https://stockpredictionpython.vercel.app) *(Note: not auto-linked to Git; as of `2026-12-06` serves static assets from `f264f87`, lagging behind Render `main` `97d2c9f`.)*
+- **Live Demo API (Render):** [https://stock-prediction-python-api-ga16.onrender.com](https://stock-prediction-python-api-ga16.onrender.com) *(deploys automatically from `main`; on the free plan, cold starts take ~40–45s and the local disk resets on deploy/restart, so download backups in Settings first.)*
+- **Connect / Redeploy Vercel:** Connect the repository in the Vercel dashboard, or deploy an LF export of the release commit
   (see [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md#12a-release-procedure-frontend-and-backend)).
 - **Check both hosts with:** `python scripts/verify_deploy_parity.py --ref <sha>`.
+- **CI Status Note (`2026-12-06`):** On `main` (`97d2c9f`), the Security/CSRF/Routes CI job passes, while the full `pytest` suite reports 3 failures in `tests/test_research_workspace.py` and `tests/test_sprint7_phase2_1b_quotes.py` (1,618 passed, 11 skipped).
 
 ## API overview
 
