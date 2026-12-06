@@ -73,6 +73,22 @@ class Trade:
     cost_basis: Optional[float] = None   # only set on SELL: shares * entry_price for this round trip
 
 
+def _to_json_native(value):
+    """Convert NumPy scalars/arrays recursively into JSON-serializable Python built-ins."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return [_to_json_native(v) for v in value.tolist()]
+    if isinstance(value, dict):
+        return {
+            (k.item() if isinstance(k, np.generic) else k): _to_json_native(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_to_json_native(v) for v in value]
+    return value
+
+
 @dataclass
 class BacktestResult:
     strategy_name: str
@@ -127,8 +143,11 @@ class BacktestResult:
     signal_diagnostics: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        d = dict(vars(self))
-        d["trades"] = [vars(t) for t in self.trades]
+        d = {
+            k: ([_to_json_native(dict(vars(t))) for t in v] if k == "trades" else _to_json_native(v))
+            for k, v in vars(self).items()
+        }
+        d["open_position_at_end"] = bool(d["open_position_at_end"])
         return d
 
     def summary_text(self) -> str:
@@ -313,8 +332,8 @@ def run_backtest(dates, actual_prices, predicted_prices,
                 entry_price = fill_price
                 entry_fee = cost
                 traded_value += invest_amount
-                trades.append(Trade(date=str(dates[i]), action="BUY", price=fill_price,
-                                     shares=new_shares, cost=cost))
+                trades.append(Trade(date=str(dates[i]), action="BUY", price=float(fill_price),
+                                     shares=float(new_shares), cost=float(cost)))
         elif action == "SELL" and shares > 0:
             proceeds = shares * fill_price
             cost = proceeds * cost_frac
@@ -323,8 +342,9 @@ def run_backtest(dates, actual_prices, predicted_prices,
             pnl = net_proceeds - cost_basis
             traded_value += proceeds
             cash += net_proceeds
-            trades.append(Trade(date=str(dates[i]), action="SELL", price=fill_price,
-                                 shares=shares, cost=cost, pnl=pnl, cost_basis=cost_basis))
+            trades.append(Trade(date=str(dates[i]), action="SELL", price=float(fill_price),
+                                 shares=float(shares), cost=float(cost), pnl=float(pnl),
+                                 cost_basis=float(cost_basis)))
             shares = 0.0
             entry_price = None
             entry_fee = 0.0
@@ -335,7 +355,7 @@ def run_backtest(dates, actual_prices, predicted_prices,
         equity_curve.append({"date": str(dates[i]), "portfolio_value": float(portfolio_value)})
 
     final_value = equity_curve[-1]["portfolio_value"]
-    open_position_at_end = shares > 0
+    open_position_at_end = bool(shares > 0)
 
     total_return_pct = (final_value / initial_capital - 1) * 100
 
@@ -344,7 +364,7 @@ def run_backtest(dates, actual_prices, predicted_prices,
     try:
         span_days = (_to_pydate(dates[-1]) - _to_pydate(dates[0])).days
         if span_days > 0:
-            annualized_return_pct = ((final_value / initial_capital) ** (365.25 / span_days) - 1) * 100
+            annualized_return_pct = float(((final_value / initial_capital) ** (365.25 / span_days) - 1) * 100)
     except Exception:
         # Best-effort only: a fractional power of a negative base (total loss,
         # final_value <= 0), an unexpected date type, or any other arithmetic
@@ -391,7 +411,7 @@ def run_backtest(dates, actual_prices, predicted_prices,
     avg_trade_return_pct = None
     if sell_trades:
         wins = sum(1 for t in sell_trades if (t.pnl or 0) > 0)
-        win_rate_pct = wins / len(sell_trades) * 100
+        win_rate_pct = float(wins / len(sell_trades) * 100)
 
         gross_profit = sum(t.pnl for t in sell_trades if (t.pnl or 0) > 0)
         gross_loss = sum(-t.pnl for t in sell_trades if (t.pnl or 0) < 0)

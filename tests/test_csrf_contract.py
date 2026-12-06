@@ -142,3 +142,101 @@ def test_browser_form_route_requires_a_valid_token(app_env):
     assert c.post("/predict", data={"ticker": "<script>", "csrf_token": "bad"}).status_code == 403
     assert webapp.app.test_client().post("/predict", data={"ticker": "<script>"}).status_code == 403
     assert c.post("/predict", data={"ticker": "<script>", "csrf_token": tok}).status_code == 400
+
+
+
+# --- F-BE-01: native form Origin/Referrer-Policy & strict malformed Origin checks -----------------------
+
+
+def test_security_headers_use_same_origin_referrer_policy(app_env):
+    c = webapp.app.test_client()
+    for path in ("/", "/login"):
+        r = c.get(path)
+        assert r.headers.get("Referrer-Policy") == "same-origin", (path, dict(r.headers))
+
+
+@pytest.mark.parametrize("origin,host,expected", [
+    ("http://127.0.0.1:5000", "127.0.0.1:5000", True),
+    ("https://[::1]:5000", "[::1]:5000", True),
+    ("null", "127.0.0.1:5000", False),
+    ("http://", "127.0.0.1:5000", False),
+    ("not-a-url", "127.0.0.1:5000", False),
+    ("javascript:alert(1)", "127.0.0.1:5000", False),
+    ("file://localhost", "127.0.0.1:5000", False),
+    ("http://127.0.0.1:80@evil.com", "127.0.0.1:5000", False),
+    ("http://127.0.0.1:5000/evil", "127.0.0.1:5000", False),
+    ("http://127.0.0.1:5000#frag", "127.0.0.1:5000", False),
+    ("http://127.0.0.1:99999", "127.0.0.1:5000", False),
+    ("http://127.0.0.1:9999", "127.0.0.1:5000", False),
+    ("https://evil.example", "127.0.0.1:5000", False),
+])
+def test_is_origin_allowed_rejects_null_and_malformed_origins(monkeypatch, origin, host, expected):
+    monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
+    assert webapp.is_origin_allowed(origin, host) is expected
+
+
+def test_is_origin_allowed_rejects_null_and_malformed_even_with_wildcard(monkeypatch):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "*")
+    assert webapp.is_origin_allowed("null", "127.0.0.1:5000") is False
+    assert webapp.is_origin_allowed("http://127.0.0.1:80@evil.com", "127.0.0.1:5000") is False
+    assert webapp.is_origin_allowed("http://127.0.0.1:5000", "127.0.0.1:5000") is True
+
+
+def test_native_login_and_predict_enforce_csrf_and_origin(app_env, monkeypatch):
+    import re
+    from werkzeug.security import generate_password_hash
+    monkeypatch.setattr(config, "WEBAPP_AUTH_ENABLED", True)
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_USERNAME", "operator")
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", generate_password_hash("StrongPass!123"))
+
+    c = webapp.app.test_client()
+    r_get = c.get("/login")
+    assert r_get.status_code == 200
+    assert r_get.headers.get("Referrer-Policy") == "same-origin"
+    m = re.search(rb'name="csrf_token"\s+value="([^"]+)"', r_get.data)
+    assert m, "hidden csrf_token input missing from login template"
+    tok = m.group(1).decode()
+    with c.session_transaction() as s:
+        assert s["csrf_token"] == tok
+
+    # Missing, invalid, Origin: null, untrusted, or malformed Origin all refused (403)
+    assert c.post("/login", data={"username": "operator", "password": "StrongPass!123"}).status_code == 403
+    assert c.post("/login", data={"username": "operator", "password": "StrongPass!123", "csrf_token": "wrong"}).status_code == 403
+    for bad_orig in ("null", "https://evil.example", "http://localhost:80@evil.com", "http://localhost:9999"):
+        assert c.post(
+            "/login",
+            data={"username": "operator", "password": "StrongPass!123", "csrf_token": tok},
+            headers={"Host": "localhost:5000", "Origin": bad_orig},
+        ).status_code == 403, bad_orig
+
+    # Valid same-origin Origin + valid CSRF logs in & rotates token cleanly
+    r_ok = c.post(
+        "/login",
+        data={"username": "operator", "password": "StrongPass!123", "csrf_token": tok},
+        headers={"Host": "localhost:5000", "Origin": "http://localhost:5000"},
+        follow_redirects=False,
+    )
+    assert r_ok.status_code in (302, 200)
+    with c.session_transaction() as s:
+        assert s.get("authenticated") is True
+        new_tok = s["csrf_token"]
+        assert new_tok != tok
+
+    # Authenticated classic /predict also rejects bad CSRF or Origin: null / untrusted / malformed
+    assert c.post("/predict", data={"ticker": "<script>"}).status_code == 403
+    assert c.post("/predict", data={"ticker": "<script>", "csrf_token": tok},  # pre-login rotated token must fail!
+                  headers={"Host": "localhost:5000", "Origin": "http://localhost:5000"}).status_code == 403
+    for bad_orig in ("null", "https://evil.example", "http://localhost:80@evil.com"):
+        assert c.post(
+            "/predict",
+            data={"ticker": "<script>", "csrf_token": new_tok},
+            headers={"Host": "localhost:5000", "Origin": bad_orig},
+        ).status_code == 403, bad_orig
+
+    # Valid same-origin Origin + rotated session CSRF passes CSRF and reaches ticker validation (400)
+    r_pred = c.post(
+        "/predict",
+        data={"ticker": "<script>", "csrf_token": new_tok},
+        headers={"Host": "localhost:5000", "Origin": "http://localhost:5000"},
+    )
+    assert r_pred.status_code == 400

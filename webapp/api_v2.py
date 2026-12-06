@@ -12,7 +12,9 @@ Security model
 import json
 import math
 import os
+import re
 import secrets
+import tempfile
 import threading
 import time
 from collections import defaultdict, deque
@@ -32,17 +34,104 @@ import screener_presets
 import alerts
 import watchlists
 import workstation_backup
+import portfolio_backup
 import forecast_service
 import news_feed
 import research
 import provider_verification
 import perf
+import runtime_telemetry
 import logging_utils
 from ai_integrations import providers
 
 bp = Blueprint("api_v2", __name__, url_prefix="/api/v2")
 _log = logging_utils.get_logger("api_v2")
 API_VERSION = "17.0"
+MAX_JSON_NESTING_DEPTH = 64
+_JSON_STRUCT_OR_QUOTE_RE = re.compile(r'["\[\]{}]')
+# A csrf_token sent in a JSON body (fallback when there is no X-CSRF-Token header) is only looked for in bodies up to
+# this size. The CSRF check runs before authentication and before rate limiting, so without this cap an anonymous
+# client could make every request pay a full depth scan + parse of up to MAX_CONTENT_LENGTH bytes. Larger bodies must
+# send the header (the workstation UI always does); otherwise the token is treated as missing (403 csrf).
+CSRF_BODY_TOKEN_MAX_BYTES = 16 * 1024
+
+
+def _exceeds_json_depth(text: str, max_depth: int = MAX_JSON_NESTING_DEPTH) -> bool:
+    """Iterative O(N) scan returning True if structural []/{} nesting exceeds max_depth."""
+    depth = 0
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _JSON_STRUCT_OR_QUOTE_RE.search(text, pos)
+        if m is None:
+            return False
+        ch = m.group(0)
+        if ch == '"':
+            cur = m.end()
+            while True:
+                q = text.find('"', cur)
+                if q == -1:
+                    return False
+                bs = 0
+                k = q - 1
+                while k >= cur and text[k] == "\\":
+                    bs += 1
+                    k -= 1
+                if (bs & 1) == 0:
+                    pos = q + 1
+                    break
+                cur = q + 1
+        elif ch in ("[", "{"):
+            depth += 1
+            if depth > max_depth:
+                return True
+            pos = m.end()
+        else:
+            if depth > 0:
+                depth -= 1
+            pos = m.end()
+    return False
+
+
+def safe_parse_json_bytes(raw: bytes, *, max_depth: int = MAX_JSON_NESTING_DEPTH):
+    """Parse JSON bytes with iterative depth bounds; raises ValueError on bad, over-deep, or undecodable JSON."""
+    if not raw or not raw.strip():
+        raise ValueError("Empty JSON body.")
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Request body is not valid UTF-8 JSON.") from exc
+    if _exceeds_json_depth(text, max_depth=max_depth):
+        raise ValueError(f"JSON nesting depth exceeds maximum of {max_depth}.")
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Request body must be valid JSON.") from exc
+
+
+def safe_request_json(*, silent: bool = True, max_depth: int = MAX_JSON_NESTING_DEPTH, max_bytes: int = None):
+    """Depth-bounded replacement for request.get_json preventing RecursionError 500s.
+
+    With max_bytes, a body larger than that is never decoded or scanned: None when silent, else ValueError."""
+    if not request.is_json:
+        return None
+    if max_bytes is not None and (request.content_length or 0) > max_bytes:
+        if silent:
+            return None
+        raise ValueError("Request body too large.")
+    raw = request.get_data()
+    if max_bytes is not None and len(raw) > max_bytes:   # chunked bodies carry no Content-Length
+        if silent:
+            return None
+        raise ValueError("Request body too large.")
+    if not raw or not raw.strip():
+        return None
+    try:
+        return safe_parse_json_bytes(raw, max_depth=max_depth)
+    except ValueError:
+        if silent:
+            return None
+        raise
 
 _hits = defaultdict(deque)
 _hits_lock = threading.Lock()
@@ -75,9 +164,10 @@ def state_changing(fn):
             return fn(*a, **kw)
         sent = request.headers.get("X-CSRF-Token", "") or request.headers.get("X-CSRFToken", "")
         if not sent:
-            body = request.get_json(silent=True)
+            body = safe_request_json(silent=True, max_bytes=CSRF_BODY_TOKEN_MAX_BYTES)
             if isinstance(body, dict):
-                sent = body.get("csrf_token", "")
+                raw_tok = body.get("csrf_token", "")
+                sent = raw_tok if isinstance(raw_tok, str) else ""
             if not sent and request.form:
                 sent = request.form.get("csrf_token", "")
         expected = session.get("csrf_token")
@@ -149,10 +239,18 @@ def rate_limited(fn):
     return wrapper
 
 
-def _symbol():
-    s = request.args.get("symbol") or (request.get_json(silent=True) or {}).get("symbol") or ""
+def _symbol(body: dict = None):
+    if "symbol" in request.args and (request.args.get("symbol") or "").strip():
+        raw = request.args.get("symbol", "")
+    elif body is not None:
+        raw = _opt_str(body, "symbol", "")
+    elif request.method in ("GET", "HEAD") and not request.content_length:
+        raw = ""
+    else:
+        raw = _opt_str(_json_body(), "symbol", "")
+    s = raw.strip()
     try:
-        return s.strip(), market_data.resolve_instrument(s)
+        return s, market_data.resolve_instrument(s)
     except market_data.InvalidSymbol as e:
         raise _Bad(str(e))
 
@@ -199,12 +297,29 @@ def meta():
                     "server_time_utc": market_data.datetime.now(market_data.timezone.utc).isoformat()})
 
 
+def _safe_runtime_snapshot() -> dict:
+    try:
+        return runtime_telemetry.get_runtime_snapshot()
+    except Exception:
+        return {
+            "kind": "process_point_in_time_snapshot",
+            "read_only": True,
+            "scope": "responding_process_only",
+            "memory_rss_mb": None,
+            "memory_available": False,
+            "memory_source": "unavailable",
+            "process_uptime_seconds": None,
+            "limitations": runtime_telemetry._LIMITATIONS,
+        }
+
+
 @bp.get("/health")
 def health():
     import checkpoints
     ai = providers.get_registry().statuses()
     jobs = forecast_service.recent_jobs(10)
     return jsonify({"market_data": market_data.get_service().health(), "ai": ai, "performance": perf.snapshot(),
+                    "runtime": _safe_runtime_snapshot(),
                     "jobs": [{k: v for k, v in j.items() if not k.startswith("_")} for j in jobs],
                     "checkpoints": checkpoints.list_checkpoints(),
                     "forecast_cache_entries": len(forecast_service._RESULTS),
@@ -305,7 +420,12 @@ _MAX_JSON_BYTES = 16 * 1024
 
 
 def _json_body(allowed: set = None, max_bytes: int = _MAX_JSON_BYTES) -> dict:
-    if (request.content_length or 0) > max_bytes:
+    from flask import current_app
+    max_app = current_app.config.get("MAX_CONTENT_LENGTH")
+    cl = request.content_length or 0
+    if max_app and cl > max_app:
+        request.get_data()  # defer to Flask MAX_CONTENT_LENGTH (413 RequestEntityTooLarge)
+    if cl > max_bytes:
         raise _Bad("Request body too large.")
     raw = request.get_data()
     if len(raw) > max_bytes:
@@ -313,8 +433,11 @@ def _json_body(allowed: set = None, max_bytes: int = _MAX_JSON_BYTES) -> dict:
     if not raw.strip():
         body = {}
     else:
-        body = request.get_json(silent=True)
-        if body is None:
+        if not request.is_json:
+            raise _Bad("Request body must be valid JSON.")
+        try:
+            body = safe_parse_json_bytes(raw)
+        except ValueError:
             raise _Bad("Request body must be valid JSON.")
     if not isinstance(body, dict):
         raise _Bad("The request body must be a JSON object.")
@@ -323,6 +446,35 @@ def _json_body(allowed: set = None, max_bytes: int = _MAX_JSON_BYTES) -> dict:
         if extra:
             raise _Bad(f"Unknown field: {sorted(extra)[0][:24]}.")
     return body
+
+
+def _opt_str(body: dict, field: str, default: str = "") -> str:
+    val = body.get(field)
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise _Bad(f"{field} must be a string.")
+    return val
+
+
+def _strict_int(value, field: str) -> int:
+    if isinstance(value, (bool, float)) or not isinstance(value, (int, str)):
+        raise _Bad(f"{field} must be a whole number")
+    if isinstance(value, str):
+        s = value.strip()
+        if not s or not re.fullmatch(r"[+-]?\d+", s):
+            raise _Bad(f"{field} must be a whole number")
+        return int(s)
+    return value
+
+
+def _strict_bool(body: dict, field: str, default: bool = False) -> bool:
+    if field not in body or body[field] is None:
+        return default
+    val = body[field]
+    if not isinstance(val, bool):
+        raise _Bad(f"{field} must be a boolean.")
+    return val
 
 
 def _revision_param(value):
@@ -588,14 +740,14 @@ def alerts_rearm(aid):
     return jsonify(alerts.rearm(aid, _revision_param(_json_body({"revision"}).get("revision"))))
 
 
-# ---------------------------------------------------------------- workstation storage & backup (Sprint 4)
-_BACKUP_MAX_BYTES = 2_200_000      # Sprint 6: a backup can include the research document (config.RESEARCH_MAX_BYTES)
+# ---------------------------------------------------------------- workstation storage & backup (Sprint 4 & Sprint 7 v2)
+_BACKUP_MAX_BYTES = portfolio_backup.MAX_BACKUP_BYTES
 
 
 @bp.get("/workstation/storage")
 @_wl_route()
 def workstation_storage():
-    return jsonify(workstation_backup.storage_status())
+    return jsonify(portfolio_backup.storage_status())
 
 
 @bp.get("/workstation/backup")
@@ -603,11 +755,28 @@ def workstation_storage():
 def workstation_backup_download():
     import json as _json
     from flask import Response
-    data = _json.dumps(workstation_backup.export(), indent=2, ensure_ascii=False).encode("utf-8")
+    if set(request.args) - {"scope"}:
+        return _err("invalid_input", "Unsupported query parameter for backup download.", 400)
+    scope = (request.args.get("scope") or "full").strip().lower()
+    if scope not in ("full", "v1", "trading"):
+        return _err("invalid_input", "scope must be one of: full, v1, trading.", 400)
+    if scope == "v1":
+        payload = workstation_backup.export()
+        prefix = "workstation-backup"
+    elif scope == "trading":
+        payload = portfolio_backup.export(include_workstation=False, include_trading=True)
+        prefix = "workstation-trading-backup"
+    else:
+        payload = portfolio_backup.export(include_workstation=True, include_trading=True)
+        prefix = "workstation-backup"
+    data = _json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
     day = json_store_day()
-    return Response(data, mimetype="application/json",
-                    headers={"Content-Disposition": f'attachment; filename="workstation-backup-{day}.json"',
-                             "X-Content-Type-Options": "nosniff"})
+    hdrs = {"Content-Disposition": f'attachment; filename="{prefix}-{day}.json"',
+            "X-Content-Type-Options": "nosniff"}
+    if payload.get("warnings"):
+        warn_hdr = "; ".join(str(w) for w in payload["warnings"]).replace("\r", " ").replace("\n", " ")
+        hdrs["X-Backup-Warning"] = security.redact(warn_hdr[:500])
+    return Response(data, mimetype="application/json", headers=hdrs)
 
 
 def json_store_day() -> str:
@@ -620,8 +789,13 @@ def json_store_day() -> str:
 @_wl_route(write=True, bucket="backup_restore")
 def workstation_restore():
     request.max_content_length = _BACKUP_MAX_BYTES      # this route only; the app-wide request cap applies elsewhere
-    body = _json_body({"backup", "replace"}, max_bytes=_BACKUP_MAX_BYTES)
-    return jsonify(workstation_backup.restore(body.get("backup"), body.get("replace")))
+    body = _json_body({"backup", "replace", "delete_absent"}, max_bytes=_BACKUP_MAX_BYTES)
+    delete_absent = body.get("delete_absent", False)
+    if not isinstance(delete_absent, bool):
+        raise _Bad("delete_absent must be a boolean.")
+    res = portfolio_backup.restore(body.get("backup"), body.get("replace"), delete_absent=delete_absent)
+    status = 207 if isinstance(res, dict) and res.get("partial") is True else 200
+    return jsonify(res), status
 
 
 # ---------------------------------------------------------------- research workspace (Sprint 6; never trades)
@@ -889,11 +1063,12 @@ def _job_json(job):
 def forecast_submit():
     if not config.is_forecasting_enabled():
         return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
-    body = request.get_json(silent=True) or {}
-    raw = (body.get("symbol") or "").strip()
+    body = _json_body()
+    raw = _opt_str(body, "symbol", "").strip()
+    period = _opt_str(body, "period", "2y")
     market_data.resolve_instrument(raw)
     try:
-        job = forecast_service.submit_forecast(raw, body.get("period", "2y"), body.get("epochs"),
+        job = forecast_service.submit_forecast(raw, period, body.get("epochs"),
                                                walk_forward=bool(body.get("walk_forward")))
     except market_data.ProviderError as e:
         return _err("data_unavailable", str(e), 502)
@@ -925,13 +1100,29 @@ def forecast_result():
     return jsonify({"key": request.args["key"], **stash["payload"]})
 
 
+_BACKTEST_FIELDS = {
+    "key",
+    "model",
+    "start",
+    "end",
+    "initial_capital",
+    "transaction_cost_pct",
+    "buy_threshold_pct",
+    "sell_threshold_pct",
+    "position_size_pct",
+    "execution",
+    "slippage_bps",
+    "csrf_token",
+}
+
+
 @bp.post("/backtest")
 @state_changing
 @rate_limited
 def backtest():
     if not config.is_forecasting_enabled():
         return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
-    body = request.get_json(silent=True) or {}
+    body = _json_body(_BACKTEST_FIELDS)
     try:
         return jsonify(forecast_service.run_backtest_job(body.get("key", ""), body))
     except LookupError as e:
@@ -950,8 +1141,11 @@ def _calibrated_execution_mode(target_type: str) -> str:
 def forecast_calibrated():
     if not config.is_forecasting_enabled():
         return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
-    body = request.get_json(silent=True) or {}
-    raw = (body.get("symbol") or "").strip()
+    body = _json_body()
+    raw_val = body.get("symbol")
+    if raw_val is not None and not isinstance(raw_val, str):
+        return _err("invalid_symbol", "'symbol' must be a string.", 400)
+    raw = (raw_val or "").strip()
     if not raw:
         return _err("invalid_symbol", "Missing 'symbol' field.", 400)
     try:
@@ -960,8 +1154,13 @@ def forecast_calibrated():
         return _err("invalid_symbol", str(e), 400)
 
     period = body.get("period", "2y")
+    if not isinstance(period, str) or not period.strip():
+        return _err("invalid_parameter", "period must be a non-empty string.", 400)
+    raw_ct = body.get("conviction_threshold", 0.40)
+    if isinstance(raw_ct, bool):
+        return _err("invalid_parameter", "conviction_threshold must be a valid float.", 400)
     try:
-        conviction_threshold = float(body.get("conviction_threshold", 0.40))
+        conviction_threshold = float(raw_ct)
     except (TypeError, ValueError):
         return _err("invalid_parameter", "conviction_threshold must be a valid float.", 400)
     if not math.isfinite(conviction_threshold) or not (0.0 <= conviction_threshold <= 1.0):
@@ -1014,8 +1213,11 @@ def forecast_calibrated():
 def backtest_calibrated():
     if not config.is_forecasting_enabled():
         return _err("forecasting_disabled_in_production", config.FORECASTING_DISABLED_MESSAGE, 503)
-    body = request.get_json(silent=True) or {}
-    raw = (body.get("symbol") or "").strip()
+    body = _json_body()
+    raw_val = body.get("symbol")
+    if raw_val is not None and not isinstance(raw_val, str):
+        return _err("invalid_symbol", "'symbol' must be a string.", 400)
+    raw = (raw_val or "").strip()
     if not raw:
         return _err("invalid_symbol", "Missing 'symbol' field.", 400)
     try:
@@ -1024,10 +1226,17 @@ def backtest_calibrated():
         return _err("invalid_symbol", str(e), 400)
 
     period = body.get("period", "2y")
+    if not isinstance(period, str) or not period.strip():
+        return _err("invalid_parameter", "period must be a non-empty string.", 400)
+    raw_ct = body.get("conviction_threshold", 0.40)
+    raw_cap = body.get("initial_capital", 100000.0)
+    raw_cost = body.get("cost_bps", 5.0)
+    if any(isinstance(v, bool) for v in (raw_ct, raw_cap, raw_cost)):
+        return _err("invalid_parameter", "Numerical parameters (conviction_threshold, initial_capital, cost_bps) must be valid floats.", 400)
     try:
-        conviction_threshold = float(body.get("conviction_threshold", 0.40))
-        initial_capital = float(body.get("initial_capital", 100000.0))
-        cost_bps = float(body.get("cost_bps", 5.0))
+        conviction_threshold = float(raw_ct)
+        initial_capital = float(raw_cap)
+        cost_bps = float(raw_cost)
     except (TypeError, ValueError):
         return _err("invalid_parameter", "Numerical parameters (conviction_threshold, initial_capital, cost_bps) must be valid floats.", 400)
     if not math.isfinite(conviction_threshold) or not (0.0 <= conviction_threshold <= 1.0):
@@ -1129,24 +1338,100 @@ def backtest_calibrated():
 _AI_SPEND_ESTIMATE_PER_CALL = 0.02
 _AI_MONTHLY_SPEND_FILE = os.path.join(os.path.dirname(__file__), "..", ".ai_monthly_spend.json")
 _spend_lock = threading.Lock()
+_SPEND_MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
+_SPEND_REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.15)
+# Process-local in-flight budget reservations keyed by (abspath(ledger), month_key) -> {token: cost}.
+# Prevents intra-process TOCTOU races without prematurely mutating disk state on failed/cached requests.
+_active_ai_reservations: dict = {}
+
+
+class AISpendLedgerError(RuntimeError):
+    """The AI monthly spend ledger exists but is unreadable or invalid; left untouched and fail-closed."""
 
 
 def _get_current_month_key() -> str:
     return time.strftime("%Y-%m")
 
 
-def _read_ai_spend_data() -> dict:
-    if os.path.exists(_AI_MONTHLY_SPEND_FILE):
+def _reject_nonfinite_json(token: str) -> None:
+    raise ValueError(f"Non-finite JSON constant in AI spend ledger: {token}")
+
+
+def _parse_budget_cap() -> float:
+    raw = getattr(config, "AI_MONTHLY_BUDGET_USD", 50.0)
+    if isinstance(raw, bool):
+        raise AISpendLedgerError("AI_MONTHLY_BUDGET_USD must be a valid finite number.")
+    try:
+        cap = float(raw)
+    except (TypeError, ValueError) as e:
+        raise AISpendLedgerError("AI_MONTHLY_BUDGET_USD must be a valid finite number.") from e
+    if not math.isfinite(cap):
+        raise AISpendLedgerError("AI_MONTHLY_BUDGET_USD must be a finite number.")
+    return cap
+
+
+def _read_ai_spend_locked() -> dict:
+    path = _AI_MONTHLY_SPEND_FILE
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise AISpendLedgerError(f"Unable to read AI spend ledger: {type(e).__name__}") from e
+    try:
+        text = raw.decode("utf-8")
+        data = json.loads(text, parse_constant=_reject_nonfinite_json)
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
+        raise AISpendLedgerError(f"AI spend ledger is corrupt: {type(e).__name__}") from e
+    if not isinstance(data, dict):
+        raise AISpendLedgerError("AI spend ledger must be a JSON object.")
+    cleaned = {}
+    for k, v in data.items():
+        if not isinstance(k, str) or not _SPEND_MONTH_RE.match(k):
+            raise AISpendLedgerError("AI spend ledger contains an invalid month key.")
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise AISpendLedgerError("AI spend ledger contains a non-numeric amount.")
+        fv = float(v)
+        if not math.isfinite(fv) or fv < 0.0:
+            raise AISpendLedgerError("AI spend ledger contains an invalid or negative amount.")
+        cleaned[k] = fv
+    return cleaned
+
+
+def _atomic_write_spend_locked(path: str, data: dict) -> None:
+    payload = json.dumps(data, allow_nan=False, indent=2).encode("utf-8")
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        for delay in (*_SPEND_REPLACE_RETRY_DELAYS, None):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
+    except BaseException:
         try:
-            with open(_AI_MONTHLY_SPEND_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _read_ai_spend_data() -> dict:
+    with _spend_lock:
+        return _read_ai_spend_locked()
 
 
 def _get_monthly_ai_spend() -> float:
-    """Read the current month's recorded spend."""
+    """Read the current month's committed spend under _spend_lock."""
     month_key = _get_current_month_key()
     data = _read_ai_spend_data()
     return float(data.get(month_key, 0.0))
@@ -1154,54 +1439,110 @@ def _get_monthly_ai_spend() -> float:
 
 def _check_ai_budget(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> tuple[bool, float]:
     """
-    Check if incurring `cost` would exceed the monthly AI budget.
-    Does NOT mutate or record spend. Returns (allowed: bool, current_spend: float).
+    Check if incurring `cost` would exceed the monthly AI budget (committed + pending reservations).
+    Does NOT mutate or record spend. Returns (allowed: bool, effective_spend: float).
     """
-    cap = float(getattr(config, "AI_MONTHLY_BUDGET_USD", 50.0))
+    cap = _parse_budget_cap()
     if cap <= 0:
         return True, 0.0
-    current_spend = _get_monthly_ai_spend()
-    if current_spend + cost > cap:
-        return False, current_spend
-    return True, current_spend
+    month_key = _get_current_month_key()
+    bucket_key = (os.path.abspath(_AI_MONTHLY_SPEND_FILE), month_key)
+    with _spend_lock:
+        committed = float(_read_ai_spend_locked().get(month_key, 0.0))
+        pending = sum(_active_ai_reservations.get(bucket_key, {}).values())
+        effective = round(committed + pending, 4)
+        if committed + pending + cost > cap:
+            return False, effective
+        return True, effective
+
+
+def _reserve_ai_budget(cost=_AI_SPEND_ESTIMATE_PER_CALL):
+    """
+    Atomically check and reserve `cost` under _spend_lock so concurrent callers cannot oversubscribe.
+    Note: process-local synchronization only (multi-worker WSGI deployments do not share reservations).
+    Returns (allowed: bool, effective_spend: float, reservation_handle).
+    """
+    cap = _parse_budget_cap()
+    if cap <= 0:
+        return True, 0.0, None
+    month_key = _get_current_month_key()
+    bucket_key = (os.path.abspath(_AI_MONTHLY_SPEND_FILE), month_key)
+    with _spend_lock:
+        committed = float(_read_ai_spend_locked().get(month_key, 0.0))
+        bucket = _active_ai_reservations.get(bucket_key, {})
+        pending = sum(bucket.values())
+        effective = round(committed + pending, 4)
+        if committed + pending + cost > cap:
+            return False, effective, None
+        token = secrets.token_hex(12)
+        _active_ai_reservations.setdefault(bucket_key, {})[token] = float(cost)
+        return True, effective, (bucket_key, token)
+
+
+def _release_ai_reservation_locked(reservation) -> None:
+    if not reservation:
+        return
+    bucket_key, token = reservation
+    bucket = _active_ai_reservations.get(bucket_key)
+    if bucket:
+        bucket.pop(token, None)
+        if not bucket:
+            _active_ai_reservations.pop(bucket_key, None)
+
+
+def _release_ai_reservation(reservation) -> None:
+    if not reservation:
+        return
+    with _spend_lock:
+        _release_ai_reservation_locked(reservation)
+
+
+def _commit_ai_spend(reservation, cost=_AI_SPEND_ESTIMATE_PER_CALL) -> float:
+    """Atomically release `reservation` (if held) and persist `cost` under _spend_lock."""
+    month_key = _get_current_month_key()
+    with _spend_lock:
+        if reservation:
+            bucket_key, token = reservation
+            bucket = _active_ai_reservations.get(bucket_key, {})
+            if token not in bucket:
+                return float(_read_ai_spend_locked().get(month_key, 0.0))
+            _release_ai_reservation_locked(reservation)
+        data = _read_ai_spend_locked()
+        current = float(data.get(month_key, 0.0))
+        if cost <= 0:
+            return current
+        new_spend = round(current + float(cost), 4)
+        data[month_key] = new_spend
+        _atomic_write_spend_locked(_AI_MONTHLY_SPEND_FILE, data)
+        return new_spend
 
 
 def _record_ai_spend(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> float:
     """
     Atomically record billable spend to the persistent monthly tracking ledger.
-    Note: Thread-safe within process via _spend_lock. In multi-worker WSGI
-    deployments (e.g. Gunicorn/uWSGI), processes serialize via atomic file writes,
-    which provides local best-effort tracking but not distributed transaction guarantees.
+    Note: Thread-safe within process via _spend_lock. Multi-worker WSGI deployments do not share
+    in-process locks; writes still use atomic temp-file replacement.
     """
-    if cost <= 0:
-        return _get_monthly_ai_spend()
-    month_key = _get_current_month_key()
-    with _spend_lock:
-        data = _read_ai_spend_data()
-        current = float(data.get(month_key, 0.0))
-        new_spend = round(current + cost, 4)
-        data[month_key] = new_spend
-        try:
-            temp_path = _AI_MONTHLY_SPEND_FILE + ".tmp"
-            with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            os.replace(temp_path, _AI_MONTHLY_SPEND_FILE)
-        except Exception:
-            try:
-                with open(_AI_MONTHLY_SPEND_FILE, "w", encoding="utf-8") as f:
-                    json.dump(data, f)
-            except Exception:
-                pass
-        return new_spend
+    return _commit_ai_spend(None, cost)
 
 
 def _check_and_record_ai_spend(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> tuple[bool, float]:
-    """Combined check and record helper for backwards compatibility."""
-    allowed, current = _check_ai_budget(cost)
-    if not allowed:
-        return False, current
-    new_spend = _record_ai_spend(cost)
-    return True, new_spend
+    """Combined atomic check-and-record helper under _spend_lock."""
+    cap = _parse_budget_cap()
+    if cap <= 0:
+        return True, 0.0
+    month_key = _get_current_month_key()
+    bucket_key = (os.path.abspath(_AI_MONTHLY_SPEND_FILE), month_key)
+    with _spend_lock:
+        data = _read_ai_spend_locked()
+        committed = float(data.get(month_key, 0.0))
+        pending = sum(_active_ai_reservations.get(bucket_key, {}).values())
+        if committed + pending + cost > cap:
+            return False, round(committed + pending, 4)
+        new_spend = round(committed + float(cost), 4)
+        data[month_key] = new_spend
+        _atomic_write_spend_locked(_AI_MONTHLY_SPEND_FILE, data)
+        return True, new_spend
 
 
 # ---------------------------------------------------------------- AI
@@ -1215,7 +1556,8 @@ def ai_status():
 @state_changing
 @rate_limited
 def ai_test():
-    pid = (request.get_json(silent=True) or {}).get("provider", "")
+    body = _json_body()
+    pid = _opt_str(body, "provider", "")
     p = providers.get_registry().providers.get(pid)
     if not p:
         raise _Bad("Unknown provider id.")
@@ -1226,8 +1568,9 @@ def ai_test():
 @state_changing
 @rate_limited
 def ai_research():
-    body = request.get_json(silent=True) or {}
-    key = (body.get("key") or "").strip()
+    body = _json_body()
+    key = _opt_str(body, "key", "").strip()
+    force = _strict_bool(body, "force", False)
     if not key:
         return _err("not_found", "Run a forecast first; AI commentary explains computed results only.", 404)
 
@@ -1235,36 +1578,55 @@ def ai_research():
     if not stash:
         return _err("not_found", "Run a forecast first; AI commentary explains computed results only.", 404)
 
-    # Check budget before executing expensive research (does not record yet)
-    allowed, current_spend = _check_ai_budget()
+    try:
+        allowed, _current_spend, reservation = _reserve_ai_budget()
+    except AISpendLedgerError as e:
+        _log.error("AI spend ledger invalid: %s", security.safe_exception_text(e))
+        return _err("spend_ledger_error", "AI monthly spend ledger is unreadable or invalid.", 500)
     if not allowed:
         return _err("budget_exceeded", f"AI monthly research spending limit (${config.AI_MONTHLY_BUDGET_USD:.2f}) reached.", 429)
 
-    p = stash["payload"]
-    inst = p["instrument"]
-    svc = market_data.get_service()
-    q = svc.get_quote(inst["yahoo_symbol"]).to_dict()
-    n = news_feed.get_news(inst["yahoo_symbol"])
-    hist = svc.get_history(inst["yahoo_symbol"], "1y")
-    pack = research.build_fact_pack(
-        instrument={"symbol": inst["symbol"], "exchange": inst["exchange"]}, quote=q,
-        forecast={"components": p["components"], "final_price": p["final_price"], "pct_change": p["pct_change"],
-                  "as_of_bar": p["as_of_bar"], "target": p["target"]["lstm"], "interval": p["interval"]},
-        evaluation={"models": p["evaluation"]["models"], "period": p["evaluation"]["period"], "n_obs": p["evaluation"]["n_obs"]},
-        news=n["items"], indicators=indicators.compute(hist["bars"])["latest"])
-
+    committed = False
     try:
-        out = research.generate(pack, force=bool(body.get("force")))
-    except Exception as e:
-        _log.exception("AI research generation failed")
-        return _err("ai_failure", f"AI commentary generation failed: {e}", 502)
+        p = stash["payload"]
+        inst = p["instrument"]
+        svc = market_data.get_service()
+        try:
+            q = svc.get_quote(inst["yahoo_symbol"]).to_dict()
+            n = news_feed.get_news(inst["yahoo_symbol"])
+            hist = svc.get_history(inst["yahoo_symbol"], "1y")
+        except market_data.RateLimited as e:
+            return _err("rate_limited", security.redact(str(e)), 429)
+        except market_data.ProviderError as e:
+            return _err("data_unavailable", security.redact(str(e)), 502)
 
-    # Record spend ONLY for genuine billable executions (successful, not served from cache)
-    if out.get("status") == "ok" and not out.get("from_cache"):
-        _record_ai_spend()
+        pack = research.build_fact_pack(
+            instrument={"symbol": inst["symbol"], "exchange": inst["exchange"]}, quote=q,
+            forecast={"components": p["components"], "final_price": p["final_price"], "pct_change": p["pct_change"],
+                      "as_of_bar": p["as_of_bar"], "target": p["target"]["lstm"], "interval": p["interval"]},
+            evaluation={"models": p["evaluation"]["models"], "period": p["evaluation"]["period"], "n_obs": p["evaluation"]["n_obs"]},
+            news=n["items"], indicators=indicators.compute(hist["bars"])["latest"])
 
-    out["news_items"] = n["items"][:8]
-    return jsonify(out)
+        try:
+            out = research.generate(pack, force=force)
+        except Exception as e:
+            _log.exception("AI research generation failed: %s", security.safe_exception_text(e))
+            return _err("ai_failure", security.redact(f"AI commentary generation failed: {e}"), 502)
+
+        # Record spend ONLY for genuine billable executions (successful, not served from cache)
+        if out.get("status") == "ok" and not out.get("from_cache"):
+            try:
+                _commit_ai_spend(reservation)
+                committed = True
+            except (AISpendLedgerError, OSError) as e:
+                _log.error("AI spend ledger update failed: %s", security.safe_exception_text(e))
+                return _err("spend_ledger_error", "AI commentary succeeded, but spend ledger update failed cleanly.", 500)
+
+        out["news_items"] = n["items"][:8]
+        return jsonify(out)
+    finally:
+        if not committed:
+            _release_ai_reservation(reservation)
 
 
 # ---------------------------------------------------------------- paper portfolio & risk
@@ -1274,7 +1636,8 @@ def _broker():
 
 
 def _portfolio_snapshot():
-    b = _broker()
+    from trading.brokers.paper_broker import PaperBroker
+    b = PaperBroker.read_only()
     svc = market_data.get_service()
     positions, equity = [], b.get_available_capital()
     for sym, qty in b.state["holdings"].items():
@@ -1309,6 +1672,46 @@ def portfolio():
                                      "message": "Real broker balances are not displayed here. Live orders use the separate, gated classic flow."}})
 
 
+@bp.get("/portfolio/backup")
+@_wl_route()
+def portfolio_backup_download():
+    import json as _json
+    from flask import Response
+    payload = portfolio_backup.export(include_workstation=False, include_trading=True)
+    data = _json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+    day = json_store_day()
+    hdrs = {"Content-Disposition": f'attachment; filename="workstation-trading-backup-{day}.json"',
+            "X-Content-Type-Options": "nosniff"}
+    if payload.get("warnings"):
+        warn_hdr = "; ".join(str(w) for w in payload["warnings"]).replace("\r", " ").replace("\n", " ")
+        hdrs["X-Backup-Warning"] = security.redact(warn_hdr[:500])
+    return Response(data, mimetype="application/json", headers=hdrs)
+
+
+@bp.get("/portfolio/trade-log.csv")
+@_wl_route()
+def portfolio_trade_log_csv():
+    from itertools import chain
+    from flask import Response
+    if set(request.args) - {"raw"}:
+        return _err("invalid_input", "Unsupported query parameter for trade log download.", 400)
+    raw_flag = (request.args.get("raw") or "").strip().lower()
+    if raw_flag not in ("", "0", "1", "true", "false"):
+        return _err("invalid_input", "raw must be 1/true or 0/false.", 400)
+    is_raw = raw_flag in ("1", "true")
+    gen = portfolio_backup.stream_trade_log_csv(raw=is_raw)
+    try:
+        first = next(gen, b"")
+    except Exception:
+        gen.close()
+        raise
+    day = json_store_day()
+    fname = f"trade-log-raw-{day}.csv" if is_raw else f"trade-log-{day}.csv"
+    return Response(chain([first], gen), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"',
+                             "X-Content-Type-Options": "nosniff"})
+
+
 # ---------------------------------------------------------------- portfolio intelligence (Sprint 5; read-only)
 @bp.get("/portfolio/analytics")
 def portfolio_analytics_route():
@@ -1331,12 +1734,15 @@ def portfolio_analytics_route():
 @state_changing
 @rate_limited
 def paper_reset():
-    body = request.get_json(silent=True) or {}
+    body = _json_body()
+    raw_cash = body.get("starting_cash")
+    if isinstance(raw_cash, bool):
+        raise _Bad("starting_cash must be a number")
     try:
-        cash = float(body.get("starting_cash"))
+        cash = float(raw_cash)
     except (TypeError, ValueError):
         raise _Bad("starting_cash must be a number")
-    if not (1 <= cash <= 1e12) or body.get("confirm") is not True:
+    if not math.isfinite(cash) or not (1 <= cash <= 1e12) or body.get("confirm") is not True:
         raise _Bad("starting_cash must be between 1 and 1e12 and confirm must be true")
     from trading.brokers.paper_broker import PaperBroker
     # One atomic replace under the portfolio lock (was: remove, then re-create -- a concurrent order could
@@ -1350,13 +1756,10 @@ def paper_reset():
 @rate_limited
 def paper_order():
     from trading import risk_manager, trade_log
-    body = request.get_json(silent=True) or {}
-    raw, inst = _symbol()
-    side = str(body.get("side", "")).upper()
-    try:
-        qty = int(body.get("quantity"))
-    except (TypeError, ValueError):
-        raise _Bad("quantity must be a whole number")
+    body = _json_body()
+    raw, inst = _symbol(body)
+    side = _opt_str(body, "side", "").upper()
+    qty = _strict_int(body.get("quantity"), "quantity")
     if side not in ("BUY", "SELL") or qty <= 0 or body.get("confirm") is not True:
         raise _Bad("side must be BUY or SELL, quantity positive, and confirm must be true")
     q = market_data.get_service().get_quote(raw, force=True)
@@ -1495,9 +1898,9 @@ def api_auth_login():
     rate_resp = check_rate("auth:login")
     if rate_resp:
         return rate_resp
-    body = request.get_json(silent=True) or {}
-    username = (body.get("username") or "").strip()
-    password = body.get("password") or ""
+    body = _json_body()
+    username = _opt_str(body, "username", "").strip()
+    password = _opt_str(body, "password", "")
 
     configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
     has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))

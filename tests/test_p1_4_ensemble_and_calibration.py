@@ -584,3 +584,88 @@ def test_p1_backward_compatibility_regression_and_classification():
     lr_clf.fit(ds_clf.X_train, ds_clf.y_train)
     clf_preds = lr_clf.predict(ds_clf.X_test)
     assert len(clf_preds) == len(ds_clf.y_test)
+
+
+class _StubBasePredictor:
+    """Minimal fitted directional predictor stub for deterministic gating evaluation tests."""
+
+    def __init__(self, probs: np.ndarray, threshold: float = 0.001):
+        self._probs = np.asarray(probs, dtype=float)
+        self.threshold = threshold
+        self.classes_ = np.array([-1, 0, 1], dtype=int)
+        self.target_type_ = "open_to_open"
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        return self._probs[: len(X)]
+
+
+def test_evaluate_gating_continuous_returns_not_truncated_to_zero():
+    """F-BE-03: Continuous log returns in (-1, 1) must follow directional target semantics, not dtype=int truncation."""
+    probs = np.array([
+        [0.05, 0.05, 0.90],   # predicts +1 (conf 0.90)
+        [0.85, 0.10, 0.05],   # predicts -1 (conf 0.85)
+        [0.10, 0.80, 0.10],   # predicts  0 (conf 0.80)
+        [0.10, 0.20, 0.70],   # predicts +1 (conf 0.70)
+    ])
+    stub = _StubBasePredictor(probs, threshold=0.001)
+    gated = GatedConvictionEnsemble(base_predictor=stub, conviction_threshold=0.40)
+    gated.is_fitted = True
+
+    X = np.zeros((4, 2))
+    # Continuous positive, negative, within-band, and mixed returns all strictly in (-1, 1)
+    y_cont = np.array([0.025, -0.018, 0.0004, 0.012], dtype=float)
+    y_dir = compute_directional_targets(y_cont, threshold=0.001)  # [1, -1, 0, 1]
+
+    res_cont = gated.evaluate_gating(X, y_cont)
+    res_dir = gated.evaluate_gating(X, y_dir)
+    assert res_cont["pass_count"] == 4
+    assert res_cont["gated_accuracy"] == pytest.approx(1.0)
+    assert res_cont["ungated_accuracy"] == pytest.approx(1.0)
+    assert res_cont["gated_accuracy"] == pytest.approx(res_dir["gated_accuracy"])
+
+    # Purely negative continuous returns between -1 and 0 (previously truncated all to 0!)
+    probs_neg = np.array([[0.90, 0.05, 0.05]] * 3)
+    gated_neg = GatedConvictionEnsemble(_StubBasePredictor(probs_neg, threshold=0.001), conviction_threshold=0.40)
+    gated_neg.is_fitted = True
+    assert gated_neg.evaluate_gating(np.zeros((3, 2)), np.array([-0.01, -0.05, -0.99]))["gated_accuracy"] == pytest.approx(1.0)
+
+    # Purely positive continuous returns between 0 and 1 (previously truncated all to 0!)
+    probs_pos = np.array([[0.05, 0.05, 0.90]] * 3)
+    gated_pos = GatedConvictionEnsemble(_StubBasePredictor(probs_pos, threshold=0.001), conviction_threshold=0.40)
+    gated_pos.is_fitted = True
+    assert gated_pos.evaluate_gating(np.zeros((3, 2)), np.array([0.01, 0.05, 0.99]))["gated_accuracy"] == pytest.approx(1.0)
+
+
+def test_evaluate_gating_threshold_boundaries_zero_pass_and_invalid_inputs():
+    """Verify threshold boundaries (+th/-th -> 0), pass_count==0 handling, and invalid/empty input rejection."""
+    # All predict 0 except threshold checks:
+    probs = np.array([
+        [0.05, 0.90, 0.05],   # predicts 0 -> exact +0.001 inside neutral band [-th, th]
+        [0.05, 0.90, 0.05],   # predicts 0 -> exact -0.001 inside neutral band [-th, th]
+        [0.05, 0.05, 0.90],   # predicts +1 -> 0.0011 > 0.001
+        [0.90, 0.05, 0.05],   # predicts -1 -> -0.0011 < -0.001
+    ])
+    gated = GatedConvictionEnsemble(_StubBasePredictor(probs, threshold=0.001), conviction_threshold=0.40)
+    gated.is_fitted = True
+
+    y_boundary = np.array([0.001, -0.001, 0.0011, -0.0011])
+    stats = gated.evaluate_gating(np.zeros((4, 2)), y_boundary, threshold=0.001)
+    assert stats["gated_accuracy"] == pytest.approx(1.0)
+
+    # Zero pass_count case
+    gated_strict = GatedConvictionEnsemble(_StubBasePredictor(probs, threshold=0.001), conviction_threshold=0.95)
+    gated_strict.is_fitted = True
+    zero_stats = gated_strict.evaluate_gating(np.zeros((4, 2)), y_boundary)
+    assert zero_stats["pass_count"] == 0 and zero_stats["pass_rate"] == pytest.approx(0.0)
+    assert math.isnan(zero_stats["gated_accuracy"])
+    assert math.isfinite(zero_stats["ungated_accuracy"])
+
+    # Empty, length mismatch, boolean, and non-finite inputs raise ValueError
+    with pytest.raises(ValueError, match="empty"):
+        gated.evaluate_gating(np.empty((0, 2)), np.array([]))
+    with pytest.raises(ValueError, match="Length mismatch"):
+        gated.evaluate_gating(np.zeros((4, 2)), np.array([0.01, -0.01]))
+    with pytest.raises(ValueError, match="non-finite"):
+        gated.evaluate_gating(np.zeros((2, 2)), np.array([0.01, np.nan]))
+    with pytest.raises(ValueError, match="boolean"):
+        gated.evaluate_gating(np.zeros((2, 2)), np.array([True, False]))

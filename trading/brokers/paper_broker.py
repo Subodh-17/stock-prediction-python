@@ -124,19 +124,29 @@ def _atomic_write(path: str, data: bytes) -> None:
 class PaperBroker(BaseBroker):
     broker_name = "paper"
 
-    def __init__(self, portfolio_path: str = None, starting_cash: float = None):
+    def __init__(self, portfolio_path: str = None, starting_cash: float = None, *, create_if_missing: bool = True):
         self.portfolio_path = portfolio_path or config.PAPER_PORTFOLIO_PATH
         self.starting_cash = starting_cash or config.PAPER_STARTING_CASH
         self.state: dict = {}
         self._disk_sha: Optional[str] = None      # SHA-256 of the file bytes this instance last loaded or wrote
-        self._load()
+        self._load(create_if_missing=create_if_missing)
+
+    @classmethod
+    def read_only(cls, portfolio_path: str = None, starting_cash: float = None) -> "PaperBroker":
+        """Load the current portfolio state under _STATE_LOCK without creating a missing file on disk."""
+        return cls(portfolio_path=portfolio_path, starting_cash=starting_cash, create_if_missing=False)
 
     # ---------------------------------------------------------------- persistence (call with _STATE_LOCK held)
-    def _sync_locked(self) -> None:
+    def _sync_locked(self, *, create_if_missing: bool = True) -> None:
         raw = _read_bytes(self.portfolio_path)
         if raw is None:
-            # No portfolio yet: start one with the configured starting cash (unchanged behaviour).
-            self._commit_locked({"cash": self.starting_cash, "holdings": {}, "avg_price": {}})
+            default_state = {"cash": self.starting_cash, "holdings": {}, "avg_price": {}}
+            if create_if_missing:
+                # No portfolio yet: start one with the configured starting cash (unchanged behaviour).
+                self._commit_locked(default_state)
+            else:
+                self.state = default_state
+                self._disk_sha = None
             return
         sha = hashlib.sha256(raw).hexdigest()
         if sha != self._disk_sha:                 # another instance (request/thread) changed it: reload
@@ -149,9 +159,9 @@ class PaperBroker(BaseBroker):
         self.state = new_state                    # adopted only after the file is safely replaced
         self._disk_sha = hashlib.sha256(data).hexdigest()
 
-    def _load(self):
+    def _load(self, *, create_if_missing: bool = True):
         with _STATE_LOCK:
-            self._sync_locked()
+            self._sync_locked(create_if_missing=create_if_missing)
 
     def _save(self):
         with _STATE_LOCK:

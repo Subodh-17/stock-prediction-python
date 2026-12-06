@@ -9,8 +9,8 @@ live only when BOTH hosts serve the release commit's files. Deployed bytes are c
     python scripts/verify_deploy_parity.py                 # compare production with HEAD
     python scripts/verify_deploy_parity.py --ref d6f0f6a   # or with a specific commit
 
-Exit code 0 = every file matches and the API answers through both hosts; 1 = a mismatch or an unreachable host.
-No credentials are used or needed.
+Exit code 0 = every file matches, health & auth status agree across both hosts, and `/api/v2/meta` enforces the active auth model (401 when auth is enabled, 200 when disabled); 1 = a mismatch, auth drift, or an unreachable host.
+No credentials are used, stored, or printed.
 """
 from __future__ import annotations
 
@@ -40,9 +40,20 @@ def _get(url: str, timeout: float = 60.0) -> tuple[int, bytes]:
         with urllib.request.urlopen(req, timeout=timeout) as r:            # noqa: S310 - fixed https hosts
             return r.status, r.read()
     except urllib.error.HTTPError as e:
-        return e.code, b""
+        try:
+            return e.code, e.read(65536)
+        except Exception:  # noqa: BLE001
+            return e.code, b""
     except Exception as e:  # noqa: BLE001
         return 0, str(type(e).__name__).encode()
+
+
+def _json_dict(body: bytes) -> dict | None:
+    try:
+        data = json.loads(body or b"")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _blob(ref: str, path: str) -> bytes:
@@ -54,6 +65,8 @@ def main(argv=None) -> int:
     ap.add_argument("--ref", default="HEAD")
     ap.add_argument("--vercel", default=VERCEL)
     ap.add_argument("--render", default=RENDER)
+    ap.add_argument("--require-auth", action="store_true",
+                    help="fail if /api/v2/auth/status reports auth_enabled=false")
     a = ap.parse_args(argv)
     sha = subprocess.run(["git", "rev-parse", a.ref], check=True, capture_output=True, text=True).stdout.strip()
     hosts = {"vercel": a.vercel.rstrip("/"), "render": a.render.rstrip("/")}
@@ -66,18 +79,60 @@ def main(argv=None) -> int:
         ok &= match
         rows.append({"host": host, "path": path, "http": status, "expected": want[:16], "served": (got or "-")[:16],
                      "match": match})
+    auth_modes = {}
     for host in hosts:
-        status, body = _get(hosts[host] + "/api/v2/meta")
-        try:
-            api_ok = status == 200 and "api_version" in json.loads(body or b"{}")
-        except ValueError:
-            api_ok = False
-        ok &= api_ok
-        rows.append({"host": host, "path": "/api/v2/meta", "http": status, "expected": "200 + api_version",
-                     "served": "ok" if api_ok else "-", "match": api_ok})
+        h_status, h_body = _get(hosts[host] + "/api/health")
+        h_json = _json_dict(h_body)
+        h_ok = h_status == 200 and h_json is not None and h_json.get("status") == "ok"
+        ok &= h_ok
+        rows.append({"host": host, "path": "/api/health", "http": h_status, "expected": "200 + ok",
+                     "served": "ok" if h_ok else "-", "match": h_ok})
+
+        a_status, a_body = _get(hosts[host] + "/api/v2/auth/status")
+        a_json = _json_dict(a_body)
+        auth_enabled = a_json.get("auth_enabled") if a_json is not None else None
+        a_ok = (
+            a_status == 200
+            and a_json is not None
+            and isinstance(auth_enabled, bool)
+            and isinstance(a_json.get("authenticated"), bool)
+            and isinstance(a_json.get("csrf_token"), str)
+            and bool(a_json.get("csrf_token"))
+            and (not auth_enabled or a_json.get("authenticated") is False)
+            and (not a.require_auth or auth_enabled is True)
+        )
+        ok &= a_ok
+        if a_ok:
+            auth_modes[host] = auth_enabled
+        rows.append({"host": host, "path": "/api/v2/auth/status", "http": a_status,
+                     "expected": "200 + auth=True" if a.require_auth else "200 + auth_status",
+                     "served": f"auth={auth_enabled}" if (a_json is not None and isinstance(auth_enabled, bool)) else "-",
+                     "match": a_ok})
+
+        m_status, m_body = _get(hosts[host] + "/api/v2/meta")
+        m_json = _json_dict(m_body)
+        if not a_ok:
+            meta_ok = False
+            expected_meta = "valid auth_status"
+            served_meta = "-"
+        elif auth_enabled:
+            meta_ok = m_status == 401 and m_json is not None and m_json.get("error") == "unauthorized"
+            expected_meta = "401 (auth required)"
+            served_meta = "401 unauthorized" if meta_ok else "-"
+        else:
+            meta_ok = m_status == 200 and m_json is not None and "api_version" in m_json
+            expected_meta = "200 + api_version"
+            served_meta = "ok" if meta_ok else "-"
+        ok &= meta_ok
+        rows.append({"host": host, "path": "/api/v2/meta", "http": m_status, "expected": expected_meta,
+                     "served": served_meta, "match": meta_ok})
+    if len(set(auth_modes.values())) > 1:
+        ok = False
+        rows.append({"host": "parity", "path": "/api/v2/auth/status", "http": 200, "expected": "same auth_enabled",
+                     "served": ",".join(f"{k}={v}" for k, v in sorted(auth_modes.items())), "match": False})
     print(f"Release {sha[:12]} ({a.ref})")
     for r in rows:
-        print(f"  {'OK ' if r['match'] else 'BAD'} {r['host']:7} {r['path']:22} http={r['http']:<3} expected={r['expected']:18} served={r['served']}")
+        print(f"  {'OK ' if r['match'] else 'BAD'} {r['host']:7} {r['path']:22} http={r['http']:<3} expected={r['expected']:20} served={r['served']}")
     print("RESULT:", "both hosts serve this release" if ok else "MISMATCH -- see BAD rows")
     return 0 if ok else 1
 

@@ -1,17 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Sign In · Multi-AI Terminal{% endblock %}
+{% block title %}Sign In · Quant Workstation{% endblock %}
 {% block content %}
-<div style="max-width: 440px; margin: 40px auto; padding: 24px; background: var(--bg-card, #14171d); border: 1px solid var(--border-color, #232733); border-radius: 6px;">
-    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 20px;">
-        <span style="display: inline-block; width: 10px; height: 10px; background: #00ff66; border-radius: 50%;"></span>
-        <h2 style="margin: 0; font-size: 1.25rem; font-family: monospace; letter-spacing: 0.05em; color: var(--text-bright, #f0f3f6);">TERMINAL ACCESS</h2>
+<div class="card login-card">
+    <div class="login-head">
+        <span class="login-dot" aria-hidden="true"></span>
+        <h1>TERMINAL ACCESS</h1>
     </div>
-    <p style="font-size: 0.85rem; color: var(--text-dim, #8b949e); margin-bottom: 20px;">
-        Institutional Forecasting & Quantitative Trading Workstation. Please enter operator credentials to access protected models and trading capabilities.
+    <p class="lede login-lede">
+        Quantitative Forecasting &amp; Paper Trading Workstation. Please enter operator credentials to access protected models and trading capabilities.
     </p>
 
     {% if error %}
-    <div class="error-box" style="margin-bottom: 16px; padding: 12px; border: 1px solid #ff4d4f; background: rgba(255, 77, 79, 0.1); border-radius: 4px; color: #ff7875; font-size: 0.85rem;">
+    <div class="callout warn login-err" role="alert">
         {{ error }}
     </div>
     {% endif %}
@@ -22,19 +22,17 @@
         <input type="hidden" name="next" value="{{ next_url }}">
         {% endif %}
 
-        <div style="margin-bottom: 16px;">
-            <label for="username" style="display: block; font-size: 0.8rem; font-family: monospace; text-transform: uppercase; margin-bottom: 6px; color: var(--text-muted, #c9d1d9);">Username</label>
-            <input type="text" id="username" name="username" value="{{ default_user or 'admin' }}" required autofocus
-                   style="width: 100%; box-sizing: border-box; padding: 10px 12px; background: var(--bg-input, #0d1117); border: 1px solid var(--border-color, #30363d); color: #f0f3f6; font-family: monospace; font-size: 0.95rem; border-radius: 4px;">
+        <div class="field">
+            <label for="username">Username</label>
+            <input type="text" id="username" name="username" value="{{ default_user or 'admin' }}" required autofocus autocomplete="username">
         </div>
 
-        <div style="margin-bottom: 20px;">
-            <label for="password" style="display: block; font-size: 0.8rem; font-family: monospace; text-transform: uppercase; margin-bottom: 6px; color: var(--text-muted, #c9d1d9);">Password</label>
-            <input type="password" id="password" name="password" required
-                   style="width: 100%; box-sizing: border-box; padding: 10px 12px; background: var(--bg-input, #0d1117); border: 1px solid var(--border-color, #30363d); color: #f0f3f6; font-family: monospace; font-size: 0.95rem; border-radius: 4px;">
+        <div class="field">
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" required autocomplete="current-password">
         </div>
 
-        <button type="submit" class="btn" style="width: 100%; padding: 10px; font-family: monospace; font-size: 0.95rem; font-weight: bold; background: #238636; color: #ffffff; border: 1px solid #2ea043; border-radius: 4px; cursor: pointer;">
+        <button type="submit" class="btn login-btn">
             AUTHENTICATE &rarr;
         </button>
     </form>

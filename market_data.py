@@ -23,11 +23,14 @@ Rules enforced here:
 """
 from __future__ import annotations
 
+import logging
+import math
 import random
 import re
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Dict, List, Optional
@@ -296,7 +299,7 @@ class SingleFlight:
         self._inflight: Dict[str, dict] = {}
         self.coalesced = 0
 
-    def do(self, key: str, fn: Callable):
+    def do(self, key: str, fn: Callable, *, wait_timeout: float = 120.0):
         with self._lock:
             slot = self._inflight.get(key)
             leader = slot is None
@@ -315,7 +318,11 @@ class SingleFlight:
                     self._inflight.pop(key, None)
                 slot["event"].set()
         else:
-            slot["event"].wait(timeout=120)
+            if not slot["event"].wait(timeout=wait_timeout):
+                raise ProviderError(
+                    "Timed out waiting for concurrent market-data request.",
+                    retryable=True, kind="timeout",
+                )
         if slot["error"] is not None:
             raise slot["error"]
         return slot["result"]
@@ -427,132 +434,391 @@ class QuoteProvider:
                 "covers_exchanges": list(self.covers_exchanges) or "any Yahoo-supported exchange"}
 
 
+_yf_tl = threading.local()
+_YF_HTTP_RE = re.compile(r"HTTP Error (\d{3})\b|\b(\d{3}) (?:Client|Server) Error\b|status_code\s*=\s*(\d{3})\b")
+
+
+class _YfQuoteLogCapture(logging.Handler):
+    """Captures yfinance WARNING/ERROR messages only for the calling thread during a quote call."""
+    def emit(self, record):
+        buf = getattr(_yf_tl, "buf", None)
+        if buf is not None and len(buf) < 16:
+            try:
+                buf.append(record.getMessage()[:4000])
+            except Exception:  # noqa: BLE001
+                pass
+
+
+logging.getLogger("yfinance").addHandler(_YfQuoteLogCapture(level=logging.WARNING))
+
+
+@contextmanager
+def _capture_yf_logs():
+    prev = getattr(_yf_tl, "buf", None)
+    buf: List[str] = []
+    _yf_tl.buf = buf
+    try:
+        yield buf
+    finally:
+        _yf_tl.buf = prev
+
+
+def _extract_http_statuses(text: str) -> List[int]:
+    """Every HTTP status stated in `text`, in order. Only explicit status phrasings count, never bare digits:
+    yfinance messages embed the symbol (e.g. '$ABC429.NS: ...'), so a bare '429' is not evidence of anything."""
+    out: List[int] = []
+    for m in _YF_HTTP_RE.finditer(text or ""):
+        out.extend(int(g) for g in m.groups() if g is not None)
+    return out
+
+
+def _extract_http_status(text: str) -> Optional[int]:
+    statuses = _extract_http_statuses(text)
+    return statuses[0] if statuses else None
+
+
+# yfinance 1.7's history() swallows transport exceptions (timeouts, resets, non-JSON 5xx pages) when
+# hide_exceptions is on (its default) and then logs only this generic text. Yahoo's own explicit chart error
+# replaces it with Yahoo's reason ("No data found, symbol may be delisted"), so the generic text alone does not
+# say whether Yahoo answered at all; _history_probe resolves it from the response metadata.
+_YF_GENERIC_NO_PRICES = "no price data found"
+
+
+def _classify_yahoo_error(exc: Optional[BaseException], logs: List[str]) -> Optional[tuple]:
+    """Return ``(kind, retryable, sanitized_message)`` from an exception and/or yfinance log buffer,
+    or ``None`` if no error evidence was observed."""
+    parts = [str(exc)] if exc is not None else []
+    for m in logs or []:
+        # yfinance's cookie/crumb degrade warnings ("Cookie fetch from fc.yahoo.com failed (TimeoutError),
+        # continuing without it", "Cookie/crumb fetch failed (...), continuing without crumb", "Crumb fetch
+        # rate-limited (HTTP 429), continuing without crumb") describe an optional side request; the data request
+        # went ahead, so they are never evidence about it -- and they contain 'timeout', 'connection', '429'.
+        if "continuing without" in m.lower():
+            continue
+        parts.append(m)
+    joined = " ".join(parts)
+    low = joined.lower()
+    if not joined.strip() and exc is None:
+        return None
+
+    exc_name = type(exc).__name__ if exc is not None else ""
+    if "impersonat" in low:
+        return ("client_init", False, _CLIENT_INIT_MSG)
+    statuses = _extract_http_statuses(joined)
+    if (exc_name == "YFRateLimitError" or isinstance(exc, RateLimited)
+            or 429 in statuses or "too many requests" in low or "rate limit" in low):
+        return ("rate_limited", True, "Yahoo rate limit")
+
+    status = statuses[0] if statuses else None
+    if status in (401, 403) or "invalid crumb" in low or "unauthorized" in low:
+        return ("unauthorized", False, f"Yahoo summary refused (HTTP {status or 401}).")
+    if (status is not None and status >= 500) or "currently down" in low:
+        return ("outage", True, f"Yahoo server error (HTTP {status or 503}).")
+    if (exc_name in ("Timeout", "ReadTimeout", "ConnectTimeout", "TimeoutError")
+            or isinstance(exc, TimeoutError)
+            or "timed out" in low or "timeout" in low):
+        return ("timeout", True, "Yahoo request timed out.")
+    if (exc_name in ("ConnectionError", "SSLError", "CurlError", "ProxyError", "RemoteDisconnected")
+            or isinstance(exc, ConnectionError)
+            or any(k in low for k in ("connection", "reset by peer", "name resolution", "failed to establish"))):
+        return ("network_error", True, "Yahoo network connection error.")
+    if (status is None and _YF_GENERIC_NO_PRICES in low
+            and not any(k in low for k in ("no data found", "not found", "no timezone found"))):
+        return ("no_data_unconfirmed", False, "Yahoo returned no price data.")
+    if status == 404 or "not found" in low or "no data found" in low or "delisted" in low or "no timezone found" in low:
+        return ("no_data", False, "Yahoo returned no data.")
+    if exc_name in ("JSONDecodeError", "ValueError", "KeyError", "TypeError", "YFDataException"):
+        return ("malformed", False, f"Malformed Yahoo response ({exc_name}).")
+    if status is not None and 400 <= status < 500:
+        return ("error", False, f"Yahoo returned HTTP {status}.")
+    if exc is not None:
+        return ("error", False, security.redact(f"{exc_name}: {exc}")[:200])
+    return None
+
+
+def _meta_str(meta: dict, key: str) -> Optional[str]:
+    v = meta.get(key) if isinstance(meta, dict) else None
+    return v if isinstance(v, str) and v.strip() else None
+
+
+def _read_chart_metadata(t) -> dict:
+    """Safely read already-populated chart metadata without triggering extra HTTP fetches or Mock synthesis."""
+    getm = getattr(t, "get_history_metadata", None)
+    if not callable(getm):
+        return {}
+    try:
+        m = getm()
+        if m is None or not hasattr(m, "get"):
+            return {}
+        out = {}
+        for k in ("regularMarketTime", "previousClose", "chartPreviousClose", "currency",
+                  "exchangeTimezoneName", "exchangeDataDelayedBy"):
+            val = m.get(k)
+            if isinstance(val, (str, int, float, datetime)) and not isinstance(val, bool):
+                out[k] = val
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _chart_answered(meta: dict) -> bool:
+    """True when the last chart response carried instrument metadata, i.e. Yahoo answered for this symbol.
+    After a swallowed transport failure yfinance stores no metadata, so this is False."""
+    return any(meta.get(k) for k in ("currency", "exchangeTimezoneName", "regularMarketTime"))
+
+
+def _fast_attr(fast, name: str):
+    if isinstance(fast, dict):
+        return fast.get(name)
+    val = getattr(fast, name, None)
+    return val if isinstance(val, (str, int, float, datetime)) and not isinstance(val, bool) else None
+
+
 class YahooProvider(QuoteProvider):
     """
     yfinance. Free, no key, unofficial. Never classified "live" (see module docstring).
-    Prefers Yahoo's own `regularMarketTime` + `exchangeDataDelayedBy`; if unavailable,
-    falls back to the last 1-minute bar's timestamp with delay UNKNOWN -> "unverified".
+    Prefers Yahoo's own `regularMarketTime` + `exchangeDataDelayedBy`; when `Ticker.info`
+    fails HTTP 401/403 (e.g. cloud IP crumb refusal), applies a bounded instance cooldown
+    and uses lightweight chart + metadata endpoints before heavy `fast_info`.
     """
     name = "yahoo"
     supplies_realtime = False
 
+    def __init__(self, *, summary_cooldown_seconds: float = 300.0, summary_transient_cooldown_seconds: float = 60.0):
+        super().__init__()
+        self.summary_cooldown_seconds = max(0.0, float(summary_cooldown_seconds))
+        # After a transient summary failure (timeout, reset, 5xx) the summary is skipped briefly, so the retry
+        # layer and the next quotes use the chart endpoint instead of re-paying a summary timeout each time.
+        self.summary_transient_cooldown_seconds = max(0.0, float(summary_transient_cooldown_seconds))
+        self._summary_lock = threading.Lock()
+        self._summary_blocked_until: float = 0.0
+
+    def is_summary_in_cooldown(self) -> bool:
+        with self._summary_lock:
+            return self.summary_cooldown_seconds > 0 and time.monotonic() < self._summary_blocked_until
+
+    def _block_summary_for(self, seconds: float) -> None:
+        """Extend (never shorten) the summary cooldown. A summary_cooldown_seconds of 0 disables all cooldowns."""
+        if self.summary_cooldown_seconds <= 0 or seconds <= 0:
+            return
+        with self._summary_lock:
+            self._summary_blocked_until = max(self._summary_blocked_until, time.monotonic() + seconds)
+
+    def record_summary_unauthorized(self) -> None:
+        self._block_summary_for(self.summary_cooldown_seconds)
+
+    def record_summary_transient_failure(self) -> None:
+        self._block_summary_for(self.summary_transient_cooldown_seconds)
+
+    def clear_summary_cooldown(self) -> None:
+        with self._summary_lock:
+            self._summary_blocked_until = 0.0
+
+    def _quote_from_info(self, inst: Instrument, info: dict) -> Optional[dict]:
+        price = _num(info.get("regularMarketPrice") or info.get("currentPrice"))
+        ts = info.get("regularMarketTime")
+        parsed_ts = _parse_ts(ts)
+        if price is None or price <= 0 or parsed_ts is None:
+            return None
+        delay = _num(info.get("exchangeDataDelayedBy"))
+        state = str(info.get("marketState", "")).upper()
+        session = {"REGULAR": "regular", "PRE": "pre", "POST": "post", "POSTPOST": "post",
+                   "PREPRE": "pre", "CLOSED": "closed"}.get(state)
+        if not session:
+            from market_session import get_exchange_session
+            session = get_exchange_session(inst)
+        iso_ts = parsed_ts.isoformat()
+        cur = info.get("currency") if isinstance(info.get("currency"), str) else None
+        tz = info.get("exchangeTimezoneName") if isinstance(info.get("exchangeTimezoneName"), str) else None
+        return {
+            "price": price, "open": _num(info.get("regularMarketOpen") or info.get("open")),
+            "high": _num(info.get("regularMarketDayHigh") or info.get("dayHigh")),
+            "low": _num(info.get("regularMarketDayLow") or info.get("dayLow")),
+            "prev_close": _num(info.get("regularMarketPreviousClose") or info.get("previousClose")),
+            "volume": _num(info.get("regularMarketVolume") or info.get("volume")),
+            "currency": cur or inst.currency_hint,
+            "source_ts": iso_ts, "exchange_ts": iso_ts, "provider_ts": iso_ts,
+            "session": session,
+            "data_type": "delayed" if (delay or 0) > 0 else "unknown",
+            "delay_seconds": delay * 60 if (delay is not None and delay > 0) else (0.0 if delay == 0 else None),
+            "timezone": tz or inst.timezone,
+        }
+
+    def _apply_yahoo_err(self, exc: Optional[BaseException], logs: List[str],
+                         transient_errors: List[tuple], malformed_errors: List[tuple],
+                         *, on_unauthorized: bool = False) -> Optional[str]:
+        err = _classify_yahoo_error(exc, logs)
+        if not err:
+            return None
+        kind, retryable, msg = err
+        if kind == "rate_limited":
+            raise RateLimited(msg, retry_after=None)
+        if kind == "client_init":
+            raise ProviderError(msg, retryable=False, kind="client_init")
+        if kind == "unauthorized" and on_unauthorized:
+            self.record_summary_unauthorized()
+        elif retryable:
+            transient_errors.append((kind, msg))
+        elif kind == "malformed":
+            malformed_errors.append((kind, msg))
+        return kind
+
+    def _history_probe(self, t, period: str, interval: str,
+                       transient_errors: List[tuple], malformed_errors: List[tuple],
+                       no_data_flags: List[bool]):
+        exc = None
+        df = None
+        with _capture_yf_logs() as logs:
+            try:
+                df = t.history(period=period, interval=interval)
+            except Exception as e:  # noqa: BLE001
+                exc = e
+        if exc is None and df is not None and not getattr(df, "empty", True):
+            return df
+        kind = self._apply_yahoo_err(exc, logs, transient_errors, malformed_errors)
+        if kind == "no_data_unconfirmed":
+            if _chart_answered(_read_chart_metadata(t)):
+                kind = "no_data"          # Yahoo answered for this instrument; it simply has no bars
+            else:                         # no usable response at all: a transport failure, never a verdict on the symbol
+                transient_errors.append(("outage", "Yahoo returned no usable chart response "
+                                                   "(timeout, connection error or outage)."))
+        if kind == "no_data":
+            no_data_flags.append(True)
+        return None
+
     def fetch_raw(self, inst: Instrument) -> dict:
         import yfinance as yf
         t = yf.Ticker(inst.yahoo_symbol)
-        info = {}
-        try:
-            info = t.info or {}
-        except Exception as e:  # noqa: BLE001
-            msg = str(e).lower()
-            if "429" in msg or "too many" in msg:
-                raise RateLimited("Yahoo rate limit", retry_after=None)
-            if "impersonat" in msg:
-                raise ProviderError(_CLIENT_INIT_MSG, retryable=False, kind="client_init")
-        price = info.get("regularMarketPrice") or info.get("currentPrice")
-        ts = info.get("regularMarketTime")
-        delay = info.get("exchangeDataDelayedBy")
-        if price and ts:
-            state = str(info.get("marketState", "")).upper()
-            session = {"REGULAR": "regular", "PRE": "pre", "POST": "post", "POSTPOST": "post",
-                       "PREPRE": "pre", "CLOSED": "closed"}.get(state)
-            if not session:
-                from market_session import get_exchange_session
-                session = get_exchange_session(inst)
-            parsed_ts = _parse_ts(ts)
-            iso_ts = parsed_ts.isoformat() if parsed_ts else None
-            return {
-                "price": float(price), "open": info.get("regularMarketOpen") or info.get("open"),
-                "high": info.get("regularMarketDayHigh") or info.get("dayHigh"),
-                "low": info.get("regularMarketDayLow") or info.get("dayLow"),
-                "prev_close": info.get("regularMarketPreviousClose") or info.get("previousClose"),
-                "volume": info.get("regularMarketVolume") or info.get("volume"),
-                "currency": info.get("currency") or inst.currency_hint,
-                "source_ts": iso_ts,
-                "exchange_ts": iso_ts,
-                "provider_ts": iso_ts,
-                "session": session,
-                "data_type": "delayed" if (delay or 0) > 0 else "unknown",
-                "delay_seconds": float(delay) * 60 if delay else (0.0 if delay == 0 else None),
-                "timezone": info.get("exchangeTimezoneName") or inst.timezone,
-            }
-        # Fallback 1: fast_info if available (modern yfinance)
-        fast = getattr(t, "fast_info", None)
-        if fast is not None:
-            try:
-                f_price = getattr(fast, "last_price", None) or (fast.get("last_price") if isinstance(fast, dict) else None)
-                if f_price is not None and f_price > 0:
-                    f_prev = getattr(fast, "previous_close", None) or (fast.get("previous_close") if isinstance(fast, dict) else None)
-                    f_open = getattr(fast, "open", None) or (fast.get("open") if isinstance(fast, dict) else None)
-                    f_high = getattr(fast, "day_high", None) or (fast.get("day_high") if isinstance(fast, dict) else None)
-                    f_low = getattr(fast, "day_low", None) or (fast.get("day_low") if isinstance(fast, dict) else None)
-                    f_vol = getattr(fast, "last_volume", None) or (fast.get("last_volume") if isinstance(fast, dict) else None)
-                    f_cur = getattr(fast, "currency", None) or (fast.get("currency") if isinstance(fast, dict) else None) or inst.currency_hint
-                    f_tz = getattr(fast, "timezone", None) or (fast.get("timezone") if isinstance(fast, dict) else None) or inst.timezone
-                    fast_ts_val = getattr(fast, "last_trade_time", None) or (fast.get("last_trade_time") if isinstance(fast, dict) else None)
-                    f_ts = _parse_ts(fast_ts_val) or _parse_ts(ts)
-                    from market_session import get_exchange_session
-                    f_session = get_exchange_session(inst)
-                    iso_f_ts = f_ts.isoformat() if f_ts else None
-                    return {
-                        "price": float(f_price), "open": float(f_open) if f_open else None,
-                        "high": float(f_high) if f_high else None, "low": float(f_low) if f_low else None,
-                        "prev_close": float(f_prev) if f_prev else None, "volume": float(f_vol) if f_vol else None,
-                        "currency": f_cur,
-                        "source_ts": iso_f_ts,
-                        "exchange_ts": iso_f_ts,
-                        "provider_ts": iso_f_ts,
-                        "session": f_session,
-                        "data_type": "delayed" if (delay or 0) > 0 else "unknown",
-                        "delay_seconds": float(delay) * 60 if delay else None,
-                        "timezone": f_tz,
-                    }
-            except Exception:
-                pass
-        # Fallback 2: last 1m bar (during or immediately after market hours)
-        try:
-            h = t.history(period="1d", interval="1m")
-            if h is not None and not h.empty:
-                last = h.iloc[-1]
-                b_ts = h.index[-1].to_pydatetime()
-                parsed_ts = _parse_ts(b_ts)
+        # Upstream-call budget per attempt (MarketDataService retries the whole attempt for retryable errors):
+        # summary (only outside cooldown) + one 1m chart probe; the 5d probe and fast_info run only when the 1m
+        # probe was inconclusive or definitively empty, never after a chart transport failure.
+        transient_errors: List[tuple] = []        # chart endpoint transient failures
+        summary_transient: List[tuple] = []       # summary endpoint transient failures (a different endpoint)
+        malformed_errors: List[tuple] = []
+        no_data_flags: List[bool] = []
+        delay = None
+        ts = None
+
+        # Step 1: Company summary (skipped during the bounded 401/403 cooldown or the short post-transient cooldown)
+        if not self.is_summary_in_cooldown():
+            info_exc, info = None, {}
+            with _capture_yf_logs() as info_logs:
+                try:
+                    info = t.info or {}
+                    if not isinstance(info, dict):
+                        info = {}
+                except Exception as e:  # noqa: BLE001
+                    info_exc = e
+            q = self._quote_from_info(inst, info)
+            if q is not None:
+                self.clear_summary_cooldown()
+                return q
+            delay = _num(info.get("exchangeDataDelayedBy"))
+            ts = info.get("regularMarketTime")
+            self._apply_yahoo_err(info_exc, info_logs, summary_transient, malformed_errors, on_unauthorized=True)
+            if summary_transient:
+                self.record_summary_transient_failure()
+
+        # Step 2: Lightweight 1m intraday bar + chart metadata (preserves real bar source_ts)
+        h = self._history_probe(t, "1d", "1m", transient_errors, malformed_errors, no_data_flags)
+        if h is not None and not h.empty:
+            px = _num(h.iloc[-1]["Close"])
+            if px is not None and px > 0:
+                idx_last = h.index[-1]
+                b_ts = idx_last.to_pydatetime() if hasattr(idx_last, "to_pydatetime") else idx_last
+                meta = _read_chart_metadata(t)
+                parsed_ts = _parse_ts(b_ts) or _parse_ts(meta.get("regularMarketTime"))
                 iso_ts = parsed_ts.isoformat() if parsed_ts else None
+                m_delay = _num(meta.get("exchangeDataDelayedBy"))
+                eff_delay = delay if delay is not None else m_delay
+                m_prev = _num(meta.get("chartPreviousClose") or meta.get("previousClose"))
                 from market_session import get_exchange_session
                 return {
-                    "price": float(last["Close"]), "open": float(h.iloc[0]["Open"]),
-                    "high": float(h["High"].max()), "low": float(h["Low"].min()), "prev_close": None,
-                    "volume": float(h["Volume"].sum()), "currency": inst.currency_hint,
-                    "source_ts": iso_ts,
-                    "exchange_ts": iso_ts,
-                    "provider_ts": iso_ts,
+                    "price": px, "open": _num(h.iloc[0]["Open"]),
+                    "high": _num(h["High"].max()), "low": _num(h["Low"].min()), "prev_close": m_prev,
+                    "volume": _num(h["Volume"].sum()),
+                    "currency": _meta_str(meta, "currency") or inst.currency_hint,
+                    "source_ts": iso_ts, "exchange_ts": iso_ts, "provider_ts": iso_ts,
                     "session": get_exchange_session(inst),
-                    "data_type": "unknown", "delay_seconds": None, "timezone": str(h.index.tz) if h.index.tz else inst.timezone,
+                    "data_type": "delayed" if (eff_delay or 0) > 0 else "unknown",
+                    "delay_seconds": eff_delay * 60 if (eff_delay is not None and eff_delay > 0) else None,
+                    "timezone": _meta_str(meta, "exchangeTimezoneName") or (
+                        str(h.index.tz) if getattr(h.index, "tz", None) else inst.timezone),
                 }
-        except Exception:
-            pass
-        # Fallback 3: last 5d daily bars (outside market hours / weekends)
-        try:
-            h_daily = t.history(period="5d", interval="1d")
-            if h_daily is not None and not h_daily.empty:
-                last = h_daily.iloc[-1]
-                prev = h_daily.iloc[-2]["Close"] if len(h_daily) >= 2 else None
-                b_ts = h_daily.index[-1].to_pydatetime()
+
+        # Step 3: Lightweight 5d daily bar fallback (settled close when intraday 1m empty). Skipped after a chart
+        # transport failure: it is the same endpoint, so it would only double the failing requests.
+        h_daily = (None if transient_errors else
+                   self._history_probe(t, "5d", "1d", transient_errors, malformed_errors, no_data_flags))
+        if h_daily is not None and not h_daily.empty:
+            last = h_daily.iloc[-1]
+            px = _num(last["Close"])
+            if px is not None and px > 0:
+                prev = _num(h_daily.iloc[-2]["Close"]) if len(h_daily) >= 2 else None
+                meta = _read_chart_metadata(t)
+                idx_last = h_daily.index[-1]
+                b_ts = idx_last.to_pydatetime() if hasattr(idx_last, "to_pydatetime") else idx_last
                 parsed_ts = _parse_ts(b_ts)
                 iso_ts = parsed_ts.isoformat() if parsed_ts else None
-                from market_session import get_exchange_session
                 return {
-                    "price": float(last["Close"]), "open": float(last["Open"]),
-                    "high": float(last["High"]), "low": float(last["Low"]),
-                    "prev_close": float(prev) if prev is not None else None,
-                    "volume": float(last["Volume"]), "currency": inst.currency_hint,
-                    "source_ts": iso_ts,
-                    "exchange_ts": iso_ts,
-                    "provider_ts": iso_ts,
+                    "price": px, "open": _num(last["Open"]),
+                    "high": _num(last["High"]), "low": _num(last["Low"]),
+                    "prev_close": prev, "volume": _num(last["Volume"]),
+                    "currency": _meta_str(meta, "currency") or inst.currency_hint,
+                    "source_ts": iso_ts, "exchange_ts": iso_ts, "provider_ts": iso_ts,
                     "session": "closed",
                     "data_type": "eod", "delay_seconds": None,
-                    "timezone": str(h_daily.index.tz) if h_daily.index.tz else inst.timezone,
+                    "timezone": _meta_str(meta, "exchangeTimezoneName") or (
+                        str(h_daily.index.tz) if getattr(h_daily.index, "tz", None) else inst.timezone),
                 }
-        except Exception:
-            pass
+
+        # Step 4: Last-resort fast_info only when chart probes returned inconclusive empty (no 404/no_data or outage)
+        fast = (None if (transient_errors or summary_transient or no_data_flags)
+                else getattr(t, "fast_info", None))
+        if fast is not None:
+            f_exc = None
+            with _capture_yf_logs() as f_logs:
+                try:
+                    f_price = _num(_fast_attr(fast, "last_price"))
+                    if f_price is not None and f_price > 0:
+                        f_prev = _num(_fast_attr(fast, "previous_close"))
+                        f_open = _num(_fast_attr(fast, "open"))
+                        f_high = _num(_fast_attr(fast, "day_high"))
+                        f_low = _num(_fast_attr(fast, "day_low"))
+                        f_vol = _num(_fast_attr(fast, "last_volume"))
+                        f_cur = _fast_attr(fast, "currency") or inst.currency_hint
+                        f_tz = _fast_attr(fast, "timezone") or inst.timezone
+                        meta = _read_chart_metadata(t)
+                        fast_ts_val = _fast_attr(fast, "last_trade_time") or meta.get("regularMarketTime") or ts
+                        f_ts = _parse_ts(fast_ts_val)
+                        from market_session import get_exchange_session
+                        f_session = get_exchange_session(inst)
+                        iso_f_ts = f_ts.isoformat() if f_ts else None
+                        return {
+                            "price": f_price, "open": f_open, "high": f_high, "low": f_low,
+                            "prev_close": f_prev, "volume": f_vol, "currency": f_cur,
+                            "source_ts": iso_f_ts, "exchange_ts": iso_f_ts, "provider_ts": iso_f_ts,
+                            "session": f_session,
+                            "data_type": "delayed" if (delay or 0) > 0 else "unknown",
+                            "delay_seconds": delay * 60 if (delay is not None and delay > 0) else None,
+                            "timezone": f_tz,
+                        }
+                except Exception as e:  # noqa: BLE001
+                    f_exc = e
+            self._apply_yahoo_err(f_exc, f_logs, transient_errors, malformed_errors)
+
+        if transient_errors:
+            kind, msg = transient_errors[0]
+            raise ProviderError(msg, retryable=True, kind=kind)
+        # The chart's definitive verdict on the symbol wins over a summary-endpoint hiccup: an unknown symbol is
+        # 'no data', not a timeout worth retrying.
+        if not no_data_flags:
+            if summary_transient:
+                kind, msg = summary_transient[0]
+                raise ProviderError(msg, retryable=True, kind=kind)
+            if malformed_errors:
+                kind, msg = malformed_errors[0]
+                raise ProviderError(msg, retryable=False, kind=kind)
         hint = ""
         if inst.exchange == "US/UNSPECIFIED" and not inst.symbol.startswith("^"):
             hint = f" (If this is an Indian stock, try 'NSE:{inst.symbol}' or '{inst.symbol}.NS')"
@@ -601,13 +867,26 @@ class UpstoxQuoteProvider(QuoteProvider):
             )
         import requests
         from data_sources import upstox_source
+        from data_sources.base import DataSourceError
         token = self._token()
         if not token:
             raise ProviderError("No Upstox access token cached for today. Log in once via the CLI "
                                 "(python main.py --source upstox).", kind="auth")
-        key = upstox_source._resolve_instrument_key(inst.symbol, inst.exchange)
-        r = requests.get(self.QUOTE_URL, params={"instrument_key": key}, timeout=config.DATA_FETCH_TIMEOUT_SECONDS,
-                         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        try:
+            key = upstox_source._resolve_instrument_key(inst.symbol, inst.exchange)
+        except DataSourceError as e:
+            msg = security.redact(str(e))[:200]
+            if "not found in the upstox" in msg.lower():
+                raise ProviderError(msg, retryable=False, kind="no_data") from None
+            retryable = any(h in msg.lower() for h in ("timed out", "timeout", "connection", "500", "502", "503", "504"))
+            raise ProviderError(msg, retryable=retryable, kind="outage" if retryable else "error") from None
+        try:
+            r = requests.get(self.QUOTE_URL, params={"instrument_key": key}, timeout=config.DATA_FETCH_TIMEOUT_SECONDS,
+                             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        except requests.Timeout as e:
+            raise ProviderError("Upstox quote request timed out.", retryable=True, kind="timeout") from e
+        except requests.RequestException as e:
+            raise ProviderError(f"Upstox connection error ({type(e).__name__}).", retryable=True, kind="network_error") from e
         if r.status_code == 429:
             raise RateLimited("Upstox rate limit", retry_after=_retry_after(r))
         if r.status_code in (401, 403):
@@ -616,11 +895,19 @@ class UpstoxQuoteProvider(QuoteProvider):
             raise ProviderError(f"Upstox server error {r.status_code}.", retryable=True, kind="outage")
         if r.status_code != 200:
             raise ProviderError(security.safe_upstream_detail(r.text, r.status_code), kind="error")
-        data = (r.json() or {}).get("data") or {}
-        if not data:
+        try:
+            payload = r.json()
+        except ValueError as e:
+            raise ProviderError("Malformed JSON from Upstox.", retryable=False, kind="malformed") from e
+        if not isinstance(payload, dict):
+            raise ProviderError("Malformed JSON from Upstox.", retryable=False, kind="malformed")
+        data = payload.get("data") or {}
+        if not isinstance(data, dict) or not data:
             raise ProviderError("Upstox returned no quote data.", kind="no_data")
         q = next(iter(data.values()))
-        ohlc = q.get("ohlc") or {}
+        if not isinstance(q, dict):
+            raise ProviderError("Malformed quote entry from Upstox.", retryable=False, kind="malformed")
+        ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
         ts = q.get("last_trade_time") or q.get("timestamp")
         return {
             "price": q.get("last_price"), "open": ohlc.get("open"), "high": ohlc.get("high"),
@@ -762,7 +1049,16 @@ class MarketDataService:
                 best.quality_flags.append(f"fallback_from_{top.name}")
             return best
 
-        q = self.flight.do(key + "|flight", work)
+        try:
+            q = self.flight.do(key + "|flight", work)
+        except (ProviderError, RateLimited) as e:
+            kind = getattr(e, "kind", "rate_limited" if isinstance(e, RateLimited) else "error")
+            msg = security.redact(str(e))[:200]
+            q = Quote(
+                provider="none", symbol=inst.symbol, exchange=inst.exchange,
+                freshness=FRESHNESS_UNAVAILABLE, retrieved_ts=datetime.now(timezone.utc).isoformat(),
+                error=msg, selection_trail=[{"provider": "-", "outcome": kind, "reason": msg}],
+            )
         if q.freshness != FRESHNESS_UNAVAILABLE:
             self.quote_cache.set(key, q, config.QUOTE_TTL_SECONDS)
         else:  # serve a recent good quote during an outage, clearly marked stale/cached

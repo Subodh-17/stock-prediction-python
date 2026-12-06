@@ -25,12 +25,19 @@
       </div>
       <div class="brand-status">
         <span class="brand-tag">QUANT TERMINAL</span>
+        <span class="mob-cur" id="mob-cur-sec" aria-hidden="true"></span>
         <!-- Reflects real API responses (ws.js renderSysStrip); never a fixed "Operational" claim. -->
         <span class="status-dot" id="brand-dot" role="img" aria-label="API status: checking" title="Checking API…"></span>
+        <button type="button" class="btn sm nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="rail-nav" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</button>
       </div>
     </div>
 
-    <nav aria-label="Main sections">
+    <div class="nav-backdrop" id="nav-backdrop" hidden></div>
+    <nav id="rail-nav" aria-label="Main sections">
+      <div class="nav-drawer-hd">
+        <span class="brand-tag">SECTIONS</span>
+        <button type="button" class="btn sm nav-close" id="nav-close" aria-label="Close navigation menu">✕ Close</button>
+      </div>
       <div class="grp">MARKET DATA</div>
       <a href="#/overview" aria-keyshortcuts="g o"><span class="nav-ic" aria-hidden="true">◈</span> Market Overview</a>
       <a href="#/research" aria-keyshortcuts="g r"><span class="nav-ic" aria-hidden="true">⌕</span> Instrument Research</a>
@@ -90,52 +97,56 @@
           <kbd class="kbd-hint" aria-hidden="true" title="Press / to focus">/</kbd>
         </span>
         <button class="btn pri" type="submit">Load</button>
+        <button type="button" class="btn sm top-ctl-btn" id="top-ctl-btn" aria-expanded="false" aria-controls="top-secondary" aria-label="Toggle workstation controls">⚙ Controls</button>
       </form>
-
-      <div class="pills" id="top-pills" aria-label="Quick symbols">
-        <button type="button" class="pill" data-sym="AAPL">AAPL</button>
-        <button type="button" class="pill" data-sym="MSFT">MSFT</button>
-        <button type="button" class="pill" data-sym="NSE:TCS">NSE:TCS</button>
-        <button type="button" class="pill" data-sym="NVDA">NVDA</button>
-      </div>
 
       <div class="quote" id="quote" aria-live="polite" aria-atomic="true"></div>
 
-      <div class="top-right">
-        <div class="row" style="align-items:center">
-          <label for="refresh" class="mu">Auto-refresh</label>
-          <select class="sel sm" id="refresh" aria-label="Auto-refresh interval">
-            <option value="0">Off</option>
-            <option value="15">15 s</option>
-            <option value="30">30 s</option>
-            <option value="60">1 min</option>
-            <option value="300">5 min</option>
-          </select>
-          <button class="btn sm" id="refresh-now" type="button" aria-label="Refresh quote now">↺ Refresh</button>
-        </div>
-        <div class="row" style="align-items:center" role="group" aria-label="Theme">
-          <label for="theme-sel" class="mu">Theme</label>
-          <select class="sel sm" id="theme-sel" aria-label="Color theme">
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-            <option value="auto">Auto</option>
-          </select>
-        </div>
-        <button type="button" class="btn sm kbd-btn" id="kbd-btn" aria-haspopup="dialog" aria-controls="kbd-help" aria-keyshortcuts="?" title="Keyboard shortcuts (?)">
-          <span aria-hidden="true">⌨</span><span class="sr">Keyboard shortcuts</span>
-        </button>
-      </div>
+      <span class="status-strip" id="sys-strip" aria-live="polite">
+        <!-- Filled from real API responses and /api/v2/meta (ws.js renderSysStrip); never a fixed claim. -->
+        <span class="dot" id="api-dot"></span>
+        <span id="api-state">Checking API…</span>
+        <span class="dot" style="background:var(--line2)"></span>
+        <span id="trade-mode">Trading mode unknown</span>
+      </span>
 
-      <div class="top-meta">
-        <div id="prov" class="dim prov"></div>
-        <span id="age"  class="dim"></span>
-        <span class="status-strip" id="sys-strip" aria-live="polite">
-          <!-- Filled from real API responses and /api/v2/meta (ws.js renderSysStrip); never a fixed claim. -->
-          <span class="dot" id="api-dot"></span>
-          <span id="api-state">Checking API…</span>
-          <span class="dot" style="background:var(--line2)"></span>
-          <span id="trade-mode">Trading mode unknown</span>
-        </span>
+      <div class="top-secondary" id="top-secondary">
+        <div class="pills" id="top-pills" aria-label="Quick symbols">
+          <button type="button" class="pill" data-sym="AAPL">AAPL</button>
+          <button type="button" class="pill" data-sym="MSFT">MSFT</button>
+          <button type="button" class="pill" data-sym="NSE:TCS">NSE:TCS</button>
+          <button type="button" class="pill" data-sym="NVDA">NVDA</button>
+        </div>
+
+        <div class="top-right">
+          <div class="row" style="align-items:center">
+            <label for="refresh" class="mu">Auto-refresh</label>
+            <select class="sel sm" id="refresh" aria-label="Auto-refresh interval">
+              <option value="0">Off</option>
+              <option value="15">15 s</option>
+              <option value="30">30 s</option>
+              <option value="60">1 min</option>
+              <option value="300">5 min</option>
+            </select>
+            <button class="btn sm" id="refresh-now" type="button" aria-label="Refresh quote now">↺ Refresh</button>
+          </div>
+          <div class="row" style="align-items:center" role="group" aria-label="Theme">
+            <label for="theme-sel" class="mu">Theme</label>
+            <select class="sel sm" id="theme-sel" aria-label="Color theme">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="auto">Auto</option>
+            </select>
+          </div>
+          <button type="button" class="btn sm kbd-btn" id="kbd-btn" aria-haspopup="dialog" aria-controls="kbd-help" aria-keyshortcuts="?" title="Keyboard shortcuts (?)">
+            <span aria-hidden="true">⌨</span><span class="sr">Keyboard shortcuts</span>
+          </button>
+        </div>
+
+        <div class="top-meta">
+          <div id="prov" class="dim prov"></div>
+          <span id="age"  class="dim"></span>
+        </div>
       </div>
     </header>
 
