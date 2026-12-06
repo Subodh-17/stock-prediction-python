@@ -167,6 +167,8 @@ the tested environment. This is not a formal guarantee; see the README's
 
 JSON, same-origin. `GET` routes are read-only and never return secrets. Every `POST`, `PUT` and `DELETE` requires the header
 `X-CSRF-Token` (fetch it from `GET /api/v2/meta`) and, if an `Origin` header is sent, it must match the host.
+A `csrf_token` field in a JSON body is accepted as a fallback only when the body is at most 16 KB; a larger body without
+the header gets `403 {"error":"csrf"}` and is not parsed.
 Expensive routes are rate limited per IP (`WEBAPP_EXPENSIVE_RPM`, default 12/min) and return `429` + `Retry-After`.
 Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route can place a live order.
 
@@ -195,8 +197,8 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | GET, PUT, DELETE | `/alerts/<id>` | One alert; edit `{condition?, frequency?, note?, enabled?, expires_at?, revision?}`; delete |
 | POST | `/alerts/<id>/rearm`, `/alerts/evaluate`, `/alerts/recover` | Re-arm a triggered once-alert; evaluate (`202` + job); recover |
 | DELETE | `/alerts/history` | Clear the trigger history |
-| GET | `/workstation/storage`, `/workstation/backup` | Storage durability and file states; download a backup |
-| POST | `/workstation/restore` | `{backup, replace: true}` -- restore watchlists, presets, alerts and (Sprint 6) research from a backup; this route accepts bodies up to 2.2 MB |
+| GET | `/workstation/storage`, `/workstation/backup` | Storage durability and file states (plus `trading` status); download full v2 backup (`?scope=full\|v1\|trading`) |
+| POST | `/workstation/restore` | `{backup, replace: true, delete_absent?: false}` -- restore v1 (`stores`) or v2 (`stores`, `paper_portfolio`, `trade_log`); returns `200` complete or `207` partial (`stores` restored while unsafe trading section is refused & unchanged); compact JSON bodies up to 8.0 MB |
 | GET | `/research/capabilities` | Research limits, technical rules, storage durability |
 | GET | `/research/fundamentals?symbol=&refresh=1`, `/research/technical?symbol=` | Read-only provider data (metric contract with period, basis, kind, formula, status) and rule-based technical context; rate limited when uncached |
 | GET | `/research/summary?symbols=`, `/research/compare?symbols=` | Watchlist research status (store and cache only, no downloads); comparison of 2-4 symbols with mismatch flags, no ranking |
@@ -217,6 +219,7 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | POST | `/ai/research` | `{key, force}` -- validated, fact-grounded commentary |
 | GET | `/portfolio`, `/risk`, `/risk/size` | Paper portfolio, exposure, position-size calculator |
 | GET | `/portfolio/analytics?benchmark=&rf=` | Read-only Portfolio Intelligence (holdings, totals, allocation, hypothetical risk, benchmark, reconciled performance); see [docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md](SPRINT5_PORTFOLIO_INTELLIGENCE.md#3-api) |
+| GET | `/portfolio/backup`, `/portfolio/trade-log.csv` | Download paper portfolio + trade log v2 JSON backup, or export-only streaming CSV (`?raw=1` for byte-exact raw archival CSV; not auto-restorable) |
 | POST | `/paper/order`, `/paper/reset` | Simulated order (needs `confirm:true` + usable quote); reset balance |
 | GET | `/health`, `/settings` | Measured provider/cache/job health; non-secret settings |
 
@@ -535,8 +538,32 @@ timezone` (latest `ALERTS_HISTORY_MAX` = 500 kept).
 ## Storage and backup
 
 `GET /workstation/storage` -> `{durability: {durable: true|false|null, kind, note}, stores: {watchlists,
-screener_presets, alerts: {exists, readable, bytes?, error?}}}` (no paths). `GET /workstation/backup` -> JSON attachment
-`{format: "quant-workstation-backup", version: 1, exported_at, contents, stores: {watchlists, screener_presets, alerts}}`.
-`POST /workstation/restore {backup, replace: true}` (body ≤ 200 KB) validates every document first and changes nothing if
-one is invalid (`400 invalid_backup`); without `replace: true` -> `400 confirmation_required`. Replaced files keep their
-previous version as `.bak`; revisions continue upward.
+screener_presets, alerts, research: {exists, readable, bytes?, error?}}, trading: {paper_portfolio, trade_log:
+{exists, readable, bytes?, positions?|rows?, has_quarantined_data?, error?}}}` (no paths).
+`GET /workstation/backup` (default `?scope=full`, optional `?scope=v1` or `?scope=trading` / `GET /portfolio/backup`) ->
+JSON attachment `{format: "quant-workstation-backup", version: 2, exported_at, contents, stores, paper_portfolio, trade_log}`.
+Export & large-log contract:
+- **JSON backup / automated restore:** supports workstation stores, paper portfolio, and validated trade logs up to
+  `10,000` rows / `3.0 MB` raw CSV / `2.0 MB` `quarantine_raw_b64` (`quarantine_sha256`, written to isolated `.quarantine-<UTC>.csv`
+  without entering the canonical log) / `8.0 MB` compact restore body (UI reads indented files up to `16.0 MB`). Trading files
+  exceeding JSON limits degrade to `{exists: true, readable: false, error}` with `warnings` + `X-Backup-Warning` so workstation
+  stores remain downloadable.
+- **Streaming CSV export (export-only):** `GET /portfolio/trade-log.csv` streams up to `50.0 MB` with **no row cap** (formula-safe
+  reporting CSV by default, or `?raw=1` for byte-exact raw forensic CSV). **Automated raw CSV re-import/restore is NOT supported:**
+  `POST /workstation/restore` accepts JSON backups only, and restoring logs exceeding JSON limits (`> 10,000` rows or `> 3.0 MB` CSV)
+  requires a separately validated manual administrative process.
+- **Restore boundaries & partial recovery (`POST /workstation/restore`):** v1 (`stores` only) and v2 (`stores`, `paper_portfolio`,
+  `trade_log`) validate schemas strictly (`400 invalid_backup`, `replace: true` required). Workstation stores and the trading section
+  commit in separate phase-locked transactions: if existing disk logs are unreadable (`state_unreadable`), exceed the `10.0 MB`
+  bounded streaming merge limit (`too_large` ? sized for Render's 512 MB container budget to avoid OOM restarts), introduce a
+  reconciliation conflict (`reconciliation_conflict`), or fail required `.bak`/archive recovery-copy verification before replacement
+  (`storage_error`), the trading section fails closed leaving existing trading files byte-identical while valid workstation stores
+  still restore (`207` `status: "partial", partial: true, preserved_unchanged: true`, explicit `succeeded`/`failed`/`warnings`; or
+  `status: "partial_rollback_failed", preserved_unchanged: false` if main-file rollback also fails ? in which case verified
+  `.bak` and archive recovery copies remain retained and un-reverted ? or `409`/`413`/`503`/`500` on trading-only backups).
+  Portfolio-only restores (missing/`readable: false`/`exists: false` `trade_log`) also reconcile against the retained disk log's
+  paper fills (`<= 10.0 MB`, else `not_assessed`). Inherited source/pre-existing mismatches restore with explicit `warnings`;
+  introduced conflicts fail closed. Retains deduplicated
+  `.bak-<UTC>` archives (earliest origin copy + newest 4; post-commit pruning only), atomically promotes `cp1252` logs to UTF-8 BOM on
+  Windows Unicode append/restore, and rolls back on errors or `BaseException`.
+Excluded from backups: quotes/market data, broker credentials/tokens, AI keys, `.live_order_ledger.json`, server `.env`, and file paths.

@@ -19,6 +19,7 @@ import csv
 import io
 import locale
 import os
+import tempfile
 import threading
 from datetime import datetime, date, timedelta
 
@@ -53,6 +54,23 @@ def _ensure_log_exists_locked(path: str):
             writer.writeheader()
 
 
+def _has_utf8_bom(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(3) == b"\xef\xbb\xbf"
+    except OSError:
+        return False
+
+
+def _decode_log_bytes(raw: bytes) -> str:
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    try:
+        return raw.decode(_FILE_ENCODING)
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
+
+
 def _ends_mid_line(path: str) -> bool:
     """True if the file's last byte is not a newline, i.e. a previous write was cut off (crash mid-row)."""
     with open(path, "rb") as f:
@@ -67,8 +85,10 @@ def _read_rows(path: str) -> list:
     with _LOG_LOCK:
         if not os.path.exists(path):
             return []
-        with open(path, newline="") as f:
-            return list(csv.DictReader(f))
+        with open(path, "rb") as f:
+            raw = f.read()
+        text = _decode_log_bytes(raw)
+        return list(csv.DictReader(io.StringIO(text, newline="")))
 
 
 def _fmt_num(val, spec: str) -> str:
@@ -115,10 +135,44 @@ def log_trade(ticker: str, action: str, mode: str, broker: str,
             # kept as-is for the audit trail, never deleted. (Only checked when the size is unexpected: opening a
             # just-written file for reading costs ~15 ms on Windows with on-access scanning.)
             text = _ROW_END + text
-        data = text.encode(_FILE_ENCODING)                      # bytes exactly as text-mode "a" wrote them
-        with open(path, "ab") as f:
-            f.write(data)                                       # one write per row
-        _SIZE_AFTER_OUR_LAST_WRITE[key] = size + len(data)
+        if size > 0 and _has_utf8_bom(path):
+            data = text.encode("utf-8")                         # preserve existing UTF-8 BOM file encoding
+            with open(path, "ab") as f:
+                f.write(data)
+            _SIZE_AFTER_OUR_LAST_WRITE[key] = size + len(data)
+        else:
+            try:
+                data = text.encode(_FILE_ENCODING)              # bytes exactly as text-mode "a" wrote them
+                with open(path, "ab") as f:
+                    f.write(data)
+                _SIZE_AFTER_OUR_LAST_WRITE[key] = size + len(data)
+            except UnicodeEncodeError:
+                if size == 0:
+                    data = b"\xef\xbb\xbf" + text.encode("utf-8")
+                    with open(path, "ab") as f:
+                        f.write(data)
+                    _SIZE_AFTER_OUR_LAST_WRITE[key] = len(data)
+                else:
+                    # Promote verified local-codepage log atomically to UTF-8 BOM so encodings never mix.
+                    with open(path, "rb") as f:
+                        existing_raw = f.read()
+                    existing_text = existing_raw.decode(_FILE_ENCODING, errors="strict")
+                    promoted = b"\xef\xbb\xbf" + (existing_text + text).encode("utf-8", errors="strict")
+                    d = os.path.dirname(os.path.abspath(path))
+                    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=d)
+                    try:
+                        with os.fdopen(fd, "wb") as tf:
+                            tf.write(promoted)
+                            tf.flush()
+                            os.fsync(tf.fileno())
+                        os.replace(tmp, path)
+                    except BaseException:
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
+                        raise
+                    _SIZE_AFTER_OUR_LAST_WRITE[key] = len(promoted)
 
 
 def count_trades_today(path: str = None) -> int:

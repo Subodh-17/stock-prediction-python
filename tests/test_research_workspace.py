@@ -1074,6 +1074,8 @@ def test_deploy_parity_script_compares_git_blobs(monkeypatch, capsys):
     blobs = {"public/index.html": b"<html>", "public/static/ws.js": b"js", "public/static/ws.css": b"css",
              "public/static/theme-init.js": b"ti", "webapp/static/ws.js": b"js", "webapp/static/ws.css": b"css"}
     served = {"/": b"<html>", "/static/ws.js": b"js", "/static/ws.css": b"css", "/static/theme-init.js": b"ti",
+              "/api/health": b'{"status": "ok"}',
+              "/api/v2/auth/status": b'{"auth_enabled": false, "authenticated": true, "csrf_token": "tok"}',
               "/api/v2/meta": b'{"api_version": "17.0"}'}
     monkeypatch.setattr(vdp, "_blob", lambda ref, path: blobs[path])
     monkeypatch.setattr(vdp, "_get", lambda url, timeout=60.0: (200, served[url.split(".app", 1)[-1].split(".com", 1)[-1]]))

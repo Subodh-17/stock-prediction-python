@@ -41,7 +41,7 @@ class LSTMPredictor:
         return model
 
     def train(self, X_train, y_train, epochs=None, batch_size=None, validation_split=0.1, verbose=0):
-        epochs = epochs or config.LSTM_EPOCHS
+        epochs = config.parse_lstm_epochs(epochs, default=config.LSTM_EPOCHS)
         batch_size = batch_size or config.LSTM_BATCH_SIZE
 
         # Purged temporal train-validation split (fixes boundary overlap leakage)

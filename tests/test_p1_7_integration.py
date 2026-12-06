@@ -351,3 +351,47 @@ def test_api_v2_calibrated_routes_provider_outage(offline_market, api_client, mo
         body = resp.get_json()
         assert body["error"] == "data_unavailable"
         assert "predicted_price" not in body and "equity_curve" not in body
+
+
+def test_calibrated_pipeline_and_api_gating_semantics_and_strict_json(offline_market, api_client):
+    """F-BE-03: CalibratedEnsemblePipeline & /api/v2/forecast/calibrated use directional targets and valid strict JSON."""
+    import json
+    from data_loader import compute_directional_targets, prepare_log_return_regression_data
+
+    m, c = offline_market, api_client
+
+    # 1. Pipeline directly: pass_rate == 1.0 (c=0.40) must make gated_accuracy match directional_accuracy
+    res = run_calibrated_ensemble_pipeline(df=m.bars, ticker="AAPL", conviction_threshold=0.40)
+    oos = res["forecast"]["oos_test_metrics"]
+    assert oos["gating_pass_rate"] == pytest.approx(1.0)
+    assert oos["gated_accuracy"] == pytest.approx(oos["directional_accuracy"])
+
+    ds = prepare_log_return_regression_data(
+        m.bars, as_dataset=True, target_type=res["pipeline"].target_type, purge_gap=res["pipeline"].purge_gap
+    )
+    y_dir = compute_directional_targets(ds.y_test, threshold=res["pipeline"].threshold)
+    expected_gstats = res["pipeline"].gated_.evaluate_gating(ds.X_test, y_dir)
+    assert oos["gated_accuracy"] == pytest.approx(expected_gstats["gated_accuracy"])
+    json.dumps(res["forecast"], allow_nan=False)
+
+    # 2. HTTP endpoint with active gating (c=0.40)
+    r_active = _post(c, "/api/v2/forecast/calibrated", {"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.40})
+    assert r_active.status_code == 200
+    raw_active = r_active.get_data(as_text=True)
+    assert "NaN" not in raw_active and "Infinity" not in raw_active
+    d_active = json.loads(raw_active)
+    json.dumps(d_active, allow_nan=False)
+    m_active = d_active["oos_test_metrics"]
+    assert m_active["gating_pass_rate"] == pytest.approx(1.0)
+    assert m_active["gated_accuracy"] == pytest.approx(m_active["directional_accuracy"])
+
+    # 3. HTTP endpoint with zero passing samples (c=0.95 -> pass_count == 0 -> null, never raw NaN)
+    r_zero = _post(c, "/api/v2/forecast/calibrated", {"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.95})
+    assert r_zero.status_code == 200
+    raw_zero = r_zero.get_data(as_text=True)
+    assert "NaN" not in raw_zero and "Infinity" not in raw_zero
+    d_zero = json.loads(raw_zero)
+    json.dumps(d_zero, allow_nan=False)
+    m_zero = d_zero["oos_test_metrics"]
+    assert m_zero["gating_pass_rate"] == pytest.approx(0.0)
+    assert m_zero["gated_accuracy"] is None

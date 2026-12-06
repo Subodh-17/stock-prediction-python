@@ -39,6 +39,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import urlparse
 
 import datetime
 from flask import g, Flask, render_template, request, redirect, url_for, session, Response, jsonify
@@ -59,7 +60,7 @@ from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
 from trading import order_ledger, trade_log
-from webapp.api_v2 import bp as api_v2_bp
+from webapp.api_v2 import bp as api_v2_bp, safe_request_json, CSRF_BODY_TOKEN_MAX_BYTES
 import forecast_service
 import perf
 
@@ -112,7 +113,9 @@ def _security_headers(response):
     """
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    # 'same-origin' preserves full external referrer privacy while ensuring same-origin
+    # HTML <form method="POST"> submissions send a real tuple Origin instead of 'null'.
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -219,9 +222,11 @@ def _extract_csrf_token() -> str:
         return hdr
     if request.form and "csrf_token" in request.form:
         return request.form.get("csrf_token")
-    json_data = request.get_json(silent=True)
+    # Capped: this runs before auth and rate limiting, so a large body is never scanned just to look for a token.
+    json_data = safe_request_json(silent=True, max_bytes=CSRF_BODY_TOKEN_MAX_BYTES)
     if isinstance(json_data, dict) and "csrf_token" in json_data:
-        return json_data.get("csrf_token")
+        raw_tok = json_data.get("csrf_token")
+        return raw_tok if isinstance(raw_tok, str) else ""
     return ""
 
 
@@ -262,9 +267,32 @@ def _throttle_expensive_legacy():
 def is_origin_allowed(origin: str, host: str) -> bool:
     if not origin:
         return True
-    origin_host = origin.split("://", 1)[-1].split(":", 1)[0].rstrip("/")
-    target_host = host.split(":", 1)[0].rstrip("/")
-    if origin_host == target_host:
+    try:
+        parsed = urlparse(origin.strip())
+        origin_port = parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+    ):
+        return False
+    origin_host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        target_parsed = urlparse("http://" + (host or "").strip())
+        target_port = target_parsed.port
+    except ValueError:
+        return False
+    target_host = (target_parsed.hostname or "").lower().rstrip(".")
+    if not origin_host or not target_host:
+        return False
+    if origin_host == target_host and (origin_port is None or target_port is None or origin_port == target_port):
         return True
     allowed = os.getenv("CORS_ALLOWED_ORIGINS", "")
     if allowed:
@@ -274,7 +302,9 @@ def is_origin_allowed(origin: str, host: str) -> bool:
                 continue
             if p == "*":
                 return True
-            p_clean = p.split("://", 1)[-1].split(":", 1)[0].rstrip("/")
+            p_clean = p.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower().rstrip(".")
+            if not p_clean:
+                continue
             if origin_host == p_clean:
                 return True
             # Subdomain wildcards are an explicit opt-in ("https://*.example.com"). There is deliberately no
@@ -854,23 +884,27 @@ def predict():
     if not config.is_forecasting_enabled():
         return render_template("error.html", message=config.FORECASTING_DISABLED_MESSAGE), 503
     ticker = request.form.get("ticker", "").strip().upper()
-    try:
-        epochs = int(request.form.get("epochs", config.LSTM_EPOCHS))
-    except ValueError:
-        epochs = config.LSTM_EPOCHS
     if not ticker:
         return render_template("error.html", message="Please enter a ticker symbol."), 400
     if not _TICKER_OK.match(ticker):
         return render_template("error.html", message="That is not a valid ticker symbol. Use letters, digits and . - : & = "
                                                       "(optionally starting with ^), up to 24 characters."), 400
+    epochs, _, err_msg = _parse_epochs(request.form.get("epochs"))
+    if err_msg:
+        return render_template("error.html", message=err_msg), 400
+    period, _, err_msg = _parse_period(request.form.get("period"))
+    if err_msg:
+        return render_template("error.html", message=err_msg), 400
+    source, _, err_msg = _parse_source(request.form.get("source"))
+    if err_msg:
+        return render_template("error.html", message=err_msg), 400
     params = {
-        "ticker": ticker, "period": request.form.get("period", config.PERIOD),
-        "source": request.form.get("source", config.DATA_SOURCE), "epochs": epochs,
+        "ticker": ticker, "period": period, "source": source, "epochs": epochs,
         "skip_llm": request.form.get("skip_llm") == "on", "walk_forward": request.form.get("walk_forward") == "on",
         "dynamic_weights": request.form.get("dynamic_weights") == "on", "run_backtest": request.form.get("run_backtest") == "on",
     }
-    if str(params["source"]).lower() in ("upstox", "groww") and not config.is_broker_market_data_allowed():
-        return render_template("error.html", message=f"Data source '{params['source']}' is disabled on public production hosts (local-only)."), 403
+    if source in ("upstox", "groww") and not config.is_broker_market_data_allowed():
+        return render_template("error.html", message=f"Data source '{source}' is disabled on public production hosts (local-only)."), 403
     # Identical in-flight requests share ONE job. The wait is bounded: if the work is not finished almost at once
     # (real LSTM training is not), the client gets 202 + a job id immediately and polls a real status endpoint.
     job = forecast_service.submit_task("legacy_predict", "legacy_predict|" + json.dumps(params, sort_keys=True),
@@ -1116,7 +1150,7 @@ def _api_request_data() -> dict:
     """Accepts either a JSON body or form-encoded data, so /api/* is usable
     from curl -d '{"ticker":"AAPL"}' -H 'Content-Type: application/json' or
     a plain HTML form post."""
-    json_body = request.get_json(silent=True)
+    json_body = safe_request_json(silent=True)
     if isinstance(json_body, dict):
         return json_body
     return request.form.to_dict()
@@ -1136,35 +1170,52 @@ def _validate_ticker(raw) -> tuple:
     return ticker, None
 
 
-def _validate_period(raw) -> tuple:
+def _parse_period(raw) -> tuple:
     if raw is None or raw == "":
-        return config.PERIOD, None
-    if raw not in _VALID_API_PERIODS:
-        return None, (jsonify({"error": "invalid_period",
-                                "message": f"'period' must be one of {sorted(_VALID_API_PERIODS)}."}), 400)
-    return raw, None
+        return config.PERIOD, None, None
+    if not isinstance(raw, str) or raw not in _VALID_API_PERIODS:
+        return None, "invalid_period", f"'period' must be one of {sorted(_VALID_API_PERIODS)}."
+    return raw, None, None
+
+
+def _validate_period(raw) -> tuple:
+    val, code, msg = _parse_period(raw)
+    if code:
+        return None, (jsonify({"error": code, "message": msg}), 400)
+    return val, None
+
+
+def _parse_epochs(raw) -> tuple:
+    try:
+        epochs = config.parse_lstm_epochs(raw, default=config.LSTM_EPOCHS, allow_empty_str=True)
+    except ValueError as exc:
+        msg = str(exc)
+        if "whole integer" in msg:
+            return None, "invalid_epochs", "'epochs' must be a whole integer."
+        return None, "invalid_epochs", f"'epochs' must be between {config.MIN_LSTM_EPOCHS} and {config.MAX_LSTM_EPOCHS}."
+    return epochs, None, None
 
 
 def _validate_epochs(raw) -> tuple:
+    val, code, msg = _parse_epochs(raw)
+    if code:
+        return None, (jsonify({"error": code, "message": msg}), 400)
+    return val, None
+
+
+def _parse_source(raw) -> tuple:
     if raw is None or raw == "":
-        return config.LSTM_EPOCHS, None
-    try:
-        epochs = int(raw)
-    except (TypeError, ValueError):
-        return None, (jsonify({"error": "invalid_epochs", "message": "'epochs' must be an integer."}), 400)
-    if not (1 <= epochs <= 500):
-        return None, (jsonify({"error": "invalid_epochs",
-                                "message": "'epochs' must be between 1 and 500."}), 400)
-    return epochs, None
+        return config.DATA_SOURCE, None, None
+    if not isinstance(raw, str) or raw not in _VALID_API_SOURCES:
+        return None, "invalid_source", f"'source' must be one of {sorted(_VALID_API_SOURCES)}."
+    return raw, None, None
 
 
 def _validate_source(raw) -> tuple:
-    if raw is None or raw == "":
-        return config.DATA_SOURCE, None
-    if raw not in _VALID_API_SOURCES:
-        return None, (jsonify({"error": "invalid_source",
-                                "message": f"'source' must be one of {sorted(_VALID_API_SOURCES)}."}), 400)
-    return raw, None
+    val, code, msg = _parse_source(raw)
+    if code:
+        return None, (jsonify({"error": code, "message": msg}), 400)
+    return val, None
 
 
 def _run_pipeline_for_api(ticker, period, epochs, source, skip_llm, walk_forward=False,
