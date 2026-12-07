@@ -258,12 +258,12 @@ Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGE
 
 ## Deployment
 
-- **Live Demo Frontend (Vercel):** [https://stockpredictionpython.vercel.app](https://stockpredictionpython.vercel.app) *(Note: not auto-linked to Git; as of `2026-12-06` serves static assets from `f264f87`, lagging behind Render `main` `97d2c9f`.)*
-- **Live Demo API (Render):** [https://stock-prediction-python-api-ga16.onrender.com](https://stock-prediction-python-api-ga16.onrender.com) *(deploys automatically from `main`; on the free plan, cold starts take ~40–45s and the local disk resets on deploy/restart, so download backups in Settings first.)*
+- **Live Demo Frontend (Vercel):** [https://stockpredictionpython.vercel.app](https://stockpredictionpython.vercel.app) (`HTTP 200` on `2026-12-07`; not auto-linked to Git and static assets lag behind `main`).
+- **Live Demo API (Render):** `https://stock-prediction-python-api-ga16.onrender.com` (`/api/health` timed out after `25s` on `2026-12-07` due to free-tier cold start/inactivity; local disk resets on deploy/restart, so download backups in Settings first).
 - **Connect / Redeploy Vercel:** Connect the repository in the Vercel dashboard, or deploy an LF export of the release commit
   (see [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md#12a-release-procedure-frontend-and-backend)).
 - **Check both hosts with:** `python scripts/verify_deploy_parity.py --ref <sha>`.
-- **CI Status Note (`2026-12-06`):** On `main` (`97d2c9f`), the Security/CSRF/Routes CI job passes, while the full `pytest` suite reports 3 failures in `tests/test_research_workspace.py` and `tests/test_sprint7_phase2_1b_quotes.py` (1,618 passed, 11 skipped).
+- **CI Status Note (`2026-12-07`):** On `main` (`04ce571`), the `Security, CSRF and route tests` job passes, while the full `pytest` suite reports 3 pre-existing failures (`1,618 passed, 11 skipped` in `tests/test_research_workspace.py` and `tests/test_sprint7_phase2_1b_quotes.py`); open PR `#2` (`fix/ci-quote-date-and-log-isolation`) resolves those 3 failures and passes both CI jobs.
 
 ## API overview
 
@@ -452,3 +452,8 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
 - [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md): validation, LSTM target, ensemble and backtest methodology,
   security details, design notes, and the V17–V20 release notices.
 - `docs/V17_CHANGES.md` … `docs/V22_*`: per-version change logs and audits.
+
+## Contributing & License
+
+- **License:** No root `LICENSE` file is currently committed on `main`.
+- **Contributing:** Run `pytest tests/test_csrf_contract.py tests/test_p0_security_and_lstm.py tests/test_v18_security.py tests/test_v20_security.py tests/test_v18_jobs.py tests/test_v19_routes.py tests/test_v19_session.py tests/test_hardening.py tests/test_v17_webapp.py` (or the full `pytest` suite) before opening a pull request.

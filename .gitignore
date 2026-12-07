@@ -1,6 +1,7 @@
 # --- Secrets -- NEVER commit these ---
 .env
-.env.local
+.env.*
+!.env.example
 *.env
 *.pem
 *.key
@@ -17,6 +18,7 @@ secrets.json
 trade_log.csv
 .live_order_ledger.json
 .live_order_ledger.json.lock
+.ai_monthly_spend.json
 *.tmp
 
 # --- Generated output (reports, charts) -- regenerate, don't version ---
@@ -43,32 +45,10 @@ venv/
 .venv/
 env/
 
-# --- Editors / OS ---
+# --- Editors / OS / Deploy ---
 .DS_Store
 .vscode/
 .idea/
-
-# generated caches
-.upstox_instruments_cache_*.json
-.paper_portfolio.json
-
-# Additional local secrets and generated files
-.ai_monthly_spend.json
-.env
-.env.*
-!.env.example
-checkpoints/
-__pycache__/
-.pytest_cache/
-.mypy_cache/
-.venv/
-venv/
-outputs/*
-!outputs/p1_6_evaluation_results.json
-*.zip
-*.sha256
-*.manifest.json
-.paper_portfolio.json
 .vercel
 
 # Sprint 3: server-side watchlists (instance state, like the paper portfolio)
