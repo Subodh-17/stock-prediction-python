@@ -452,6 +452,7 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
 - [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md): validation, LSTM target, ensemble and backtest methodology,
   security details, design notes, and the V17–V20 release notices.
 - `docs/V17_CHANGES.md` … `docs/V22_*`: per-version change logs and audits.
+- `reports/V23_*`: V23 baseline audit, defect register, runtime acceptance, test, and release reports.
 
 ## Contributing & License
 

@@ -72,3 +72,16 @@ env/
 /.paper_portfolio.json.*
 /trade_log.csv.*
 /outputs/trade_log.csv.*
+
+# --- Additional hygiene ignores ---
+.ruff_cache/
+node_modules/
+Thumbs.db
+.coverage
+coverage/
+htmlcov/
+build/
+dist/
+*.bak
+*.log
+*.orig
