@@ -258,12 +258,12 @@ Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGE
 
 ## Deployment
 
-- **Live Demo Frontend (Vercel):** [https://stockpredictionpython.vercel.app](https://stockpredictionpython.vercel.app) (`HTTP 200` on `2026-12-07`; not auto-linked to Git and static assets lag behind `main`).
-- **Live Demo API (Render):** `https://stock-prediction-python-api-ga16.onrender.com` (`/api/health` timed out after `25s` on `2026-12-07` due to free-tier cold start/inactivity; local disk resets on deploy/restart, so download backups in Settings first).
+- **Live Demo Frontend (Vercel):** [https://stockpredictionpython.vercel.app](https://stockpredictionpython.vercel.app) (`HTTP 200` on `2026-12-12`; deployed from the Vercel CLI and not auto-linked to Git, so the served commit cannot be traced from GitHub; static assets were previously noted to lag behind `main`).
+- **Live Demo API (Render):** `https://stock-prediction-python-api-ga16.onrender.com` (`/api/health` returned `200` on `2026-12-12` after a ~56 s free-tier cold start; live Render deploy `dep-dcbcrnu7bikc73atpr60` serves `main` @ `2b10699`; local disk resets on deploy/restart, so download backups in Settings first).
 - **Connect / Redeploy Vercel:** Connect the repository in the Vercel dashboard, or deploy an LF export of the release commit
   (see [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md#12a-release-procedure-frontend-and-backend)).
 - **Check both hosts with:** `python scripts/verify_deploy_parity.py --ref <sha>`.
-- **CI Status Note (`2026-12-07`):** On `main` (`04ce571`), the `Security, CSRF and route tests` job passes, while the full `pytest` suite reports 3 pre-existing failures (`1,618 passed, 11 skipped` in `tests/test_research_workspace.py` and `tests/test_sprint7_phase2_1b_quotes.py`); open PR `#2` (`fix/ci-quote-date-and-log-isolation`) resolves those 3 failures and passes both CI jobs.
+- **CI Status Note (`2026-12-12`):** `main` @ `2b10699` passes both CI jobs (`Full pytest suite`, `Security, CSRF and route tests`; run `47852089388`). PR `#2` (`fix/ci-quote-date-and-log-isolation`), merged on `2026-12-07`, resolved the 3 `pytest` failures previously reported on `04ce571`.
 
 ## API overview
 
