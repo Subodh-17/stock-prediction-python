@@ -1248,7 +1248,12 @@ def _run_pipeline_for_api(ticker, period, epochs, source, skip_llm, walk_forward
 
 @app.route("/api/health", methods=["GET"])
 def api_health():
-    return jsonify({"status": "ok", "service": "stock-prediction-ensemble"})
+    # The deployed commit (Render sets RENDER_GIT_COMMIT) lets a release prove what is live. Only a full hex SHA is
+    # echoed: this endpoint is public, so it must never repeat arbitrary environment text.
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        commit = "unknown"
+    return jsonify({"status": "ok", "service": "stock-prediction-ensemble", "commit": commit})
 
 
 def _pipeline_or_task_error(**kw):
