@@ -4,6 +4,7 @@
 'use strict';
 // Element.append() stringifies arrays ("[object HTMLSpanElement]"): make every insertion flatten arrays, drop null/false and
 // turn plain values into text nodes, so a call site can never render an object by accident.
+// shortcut: patches Element.prototype for the whole page; fine while ws.js is the only script, revisit if third-party code is ever loaded.
 for (const m of ['append', 'prepend', 'replaceChildren', 'after', 'before']) {
   const orig = Element.prototype[m];
   Element.prototype[m] = function (...kids) { return orig.apply(this, kids.flat(9).filter(k => k != null && k !== false).map(k => (k && k.nodeType) ? k : document.createTextNode(String(k)))); };
@@ -3409,6 +3410,7 @@ window.addEventListener('ws-theme-changed', () => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !isSignedOut() && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
 $('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape();
 let _forecastRestoreSeq = 0, _forecastRestoredKey = null;
+const FORECAST_VIEWS = new Set(['overview', 'research', 'forecast', 'evaluation', 'backtest']);
 async function restoreSavedForecast() {   // restore this tab's last forecast after reload or sign-in while signed in.
   if (isSignedOut() || !S.symbol) return;
   let saved = null;
@@ -3419,7 +3421,9 @@ async function restoreSavedForecast() {   // restore this tab's last forecast af
   try {
     const fc = await api(`/forecast/result?key=${encodeURIComponent(reqKey)}`);
     if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
-    S.forecast = fc; S.fkey = reqKey; _forecastRestoredKey = reqKey; render();
+    S.forecast = fc; S.fkey = reqKey; _forecastRestoredKey = reqKey;
+    // Redraw only views that read S.forecast: redrawing any other view wipes a form already in use (V24-N1).
+    if (FORECAST_VIEWS.has(cur())) render();
   } catch (e) {
     if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
     if (e && e.status === 404) {
