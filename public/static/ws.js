@@ -2022,21 +2022,23 @@ VIEWS.forecast = async root => {
   else if (S.forecastExpired && S.forecastExpired.symbol === S.symbol)   // say so instead of silently dropping it
     out.append(note('warn', `Your previous ${S.symbol} forecast is no longer held by the server (results are kept in memory and are lost when the server restarts or the cache rotates). Run it again to recompute; nothing is shown from the old run.`));
   async function run() {
-    const reqSym = S.symbol;
+    const reqSym = S.symbol, runSeq = ++_forecastRestoreSeq; _forecastRestoredKey = null;
     prefs.fperiod = $('#fp').value; prefs.epochs = Number($('#fe').value) || 15; store.set('ws.prefs', prefs);
     $('#run').disabled = true; out.replaceChildren(); status.replaceChildren(loading('Submitting…'));
     try {
       const job = await api('/forecast', { symbol: reqSym, period: prefs.fperiod, epochs: prefs.epochs, walk_forward: $('#fw').checked });
+      if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
       $('#cancel').disabled = false; $('#cancel').onclick = () => api(`/jobs/${job.id}/cancel`, {}).then(r => status.append(note('warn', r.note)));
       await poll(job.id, status);
+      if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
       const j = await api(`/jobs/${job.id}`); if (j.status !== 'done') throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.'));
       const resultPayload = await api(`/forecast/result?key=${encodeURIComponent(j.result_key)}`);
-      if (S.symbol !== reqSym) return;
-      S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; status.replaceChildren();
+      if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut()) return;
+      S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; _forecastRestoredKey = j.result_key; status.replaceChildren();
       try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey })); } catch { /* private mode */ }
-      if (cur() === 'forecast') renderForecast(out, S.forecast);
-    } catch (e) { if (S.symbol === reqSym) status.replaceChildren(errBox(e)); }
-    finally { const r = $('#run'); if (r) r.disabled = false; const c = $('#cancel'); if (c) c.disabled = true; }
+      if (cur() === 'forecast') { if (out.isConnected) renderForecast(out, S.forecast); else render(); } else if (FORECAST_VIEWS.has(cur())) render();
+    } catch (e) { if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e)); }
+    finally { if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { const r = $('#run'); if (r) r.disabled = false; const c = $('#cancel'); if (c) c.disabled = true; } }
   }
 };
 async function poll(id, box) {
@@ -3410,7 +3412,7 @@ window.addEventListener('ws-theme-changed', () => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !isSignedOut() && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
 $('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape();
 let _forecastRestoreSeq = 0, _forecastRestoredKey = null;
-const FORECAST_VIEWS = new Set(['overview', 'research', 'forecast', 'evaluation', 'backtest']);
+const FORECAST_VIEWS = new Set(['overview', 'research', 'forecast', 'evaluation', 'backtest', 'ai']);
 async function restoreSavedForecast() {   // restore this tab's last forecast after reload or sign-in while signed in.
   if (isSignedOut() || !S.symbol) return;
   let saved = null;
@@ -3422,7 +3424,7 @@ async function restoreSavedForecast() {   // restore this tab's last forecast af
     const fc = await api(`/forecast/result?key=${encodeURIComponent(reqKey)}`);
     if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
     S.forecast = fc; S.fkey = reqKey; _forecastRestoredKey = reqKey;
-    // Redraw only views that read S.forecast: redrawing any other view wipes a form already in use (V24-N1).
+    // Redraw only views that read S.forecast or S.fkey: redrawing any other view wipes a form already in use (V24-N1).
     if (FORECAST_VIEWS.has(cur())) render();
   } catch (e) {
     if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
