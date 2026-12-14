@@ -98,10 +98,12 @@ def test_health_endpoint_auth_schema_and_telemetry_error_isolation(monkeypatch):
     webapp_app, pwd = _enable_prod_auth(monkeypatch)
     anon = webapp_app.app.test_client()
 
-    # Readiness route stays open and strictly minimal (no runtime RSS telemetry).
+    # Readiness route stays open and strictly minimal (no runtime RSS telemetry). V24 T2b adds only the deployed
+    # commit, "unknown" when Render's RENDER_GIT_COMMIT is absent (tests/test_v24_health_commit.py covers the rest).
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
     r_ready = anon.get("/api/health")
     assert r_ready.status_code == 200
-    assert r_ready.get_json() == {"status": "ok", "service": "stock-prediction-ensemble"}
+    assert r_ready.get_json() == {"status": "ok", "service": "stock-prediction-ensemble", "commit": "unknown"}
 
     # Detailed telemetry health endpoint rejects anonymous requests cleanly.
     r_anon = anon.get("/api/v2/health")

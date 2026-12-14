@@ -17,6 +17,7 @@ Covers:
      this app has no file-upload routes)
 """
 import os
+import re
 import sys
 import json
 from unittest.mock import patch
@@ -564,7 +565,10 @@ def test_health_endpoint_needs_no_auth_and_leaks_nothing():
     assert resp.status_code == 200
     body = resp.get_json()
     assert body["status"] == "ok"
-    assert set(body) <= {"status", "service"}
+    # V24 T2b adds the deployed commit (public in this public repo); nothing else may appear, and the commit is
+    # either a full hex SHA or "unknown", never other environment text.
+    assert set(body) == {"status", "service", "commit"}
+    assert body["commit"] == "unknown" or re.fullmatch(r"[0-9a-f]{40}", body["commit"])
 
 
 def test_malformed_json_is_a_clean_400_not_a_traceback():
