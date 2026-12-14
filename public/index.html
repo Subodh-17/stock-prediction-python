@@ -196,31 +196,6 @@
   <form method="dialog" class="kbd-actions"><button class="btn" type="submit" id="kbd-close">Close</button></form>
 </dialog>
 
-<!-- Classic server-rendered flow — cloned into Forecast Lab by JS -->
-<template id="classic-form">
-  <form method="post" action="/predict" class="row" style="margin-top:10px">
-    <input type="hidden" name="csrf_token" value="">
-    <input type="hidden" name="async" value="1">
-    <div class="fld">
-      <label for="c-ticker">Ticker</label>
-      <input class="inp" id="c-ticker" name="ticker"
-             value="AAPL" required>
-    </div>
-    <div class="fld">
-      <label for="c-period">Period</label>
-      <select class="sel" id="c-period" name="period">
-        <option>1y</option><option selected>2y</option><option>5y</option>
-      </select>
-    </div>
-    <div class="fld">
-      <label for="c-epochs">Epochs</label>
-      <input class="inp" id="c-epochs" name="epochs"
-             type="number" min="1" max="100" value="15" style="width:90px">
-    </div>
-    <button class="btn pri" type="submit">⚡ Run Forecast</button>
-  </form>
-</template>
-
 <script src="/static/ws.js"></script>
 </body>
 </html>
