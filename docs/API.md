@@ -33,10 +33,12 @@ safety" section.
 Liveness check. Takes no input and returns no configuration or secrets.
 
 ```json
-{ "status": "ok", "service": "stock-prediction-ensemble" }
+{ "status": "ok", "service": "stock-prediction-ensemble", "commit": "<40-char lowercase hex git SHA or \"unknown\">" }
 ```
 
 `200` always, if the process is up.
+
+- `commit`: full 40-character lowercase hexadecimal Git SHA read from `RENDER_GIT_COMMIT` when valid (`[0-9a-f]{40}`); otherwise `"unknown"`. *(Added in Slice 1 `T2b`; the live Render production deployment currently pre-dates Slice 1 and returns only `status` and `service` until deployed.)*
 
 ---
 
