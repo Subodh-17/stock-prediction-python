@@ -3,6 +3,7 @@ import importlib
 import json
 import logging
 import os
+import subprocess
 import sys
 
 import pytest
@@ -209,3 +210,23 @@ def test_a_release_archive_never_contains_saved_user_data():
         assert package_release.excluded(name) and package_release.excluded(name + ".bak"), name
     assert package_release.excluded("backups/workstation-backup.json")
     assert not package_release.excluded("cosmic/profile.py")
+
+
+# ------------------------------------------------------------------------------------------------------- restore drill
+@pytest.mark.parametrize("damage,code,expected", [(False, 0, "PASS: restored into an empty server"), (True, 1, "FAIL: restore answered 400")])
+def test_restore_drill_accepts_a_good_backup_and_reports_a_damaged_one(client, tmp_path, damage, code, expected):
+    client.post("/api/v2/watchlists", json={"name": "Drill"}, headers={"X-CSRF-Token": _csrf(client)})
+    backup = client.get("/api/v2/workstation/backup").get_json()
+    assert "Drill" in json.dumps(backup["stores"]["watchlists"])
+    if damage:
+        backup["stores"]["watchlists"] = {"broken": 1}
+    path = tmp_path / "backup.json"
+    path.write_text(json.dumps(backup), encoding="utf-8")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "restore_drill.py"), str(path)], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert r.returncode == code and expected in r.stdout, r.stdout + r.stderr[-2000:]
+
+
+def test_restore_drill_names_what_differs_but_never_shows_values():
+    from scripts.restore_drill import differences
+    assert differences({"a": [1, {"b": "secret"}]}, {"a": [1, {"b": "other"}]}, "stores") == ["stores.a[1].b differs"]
+    assert differences({"a": 1}, {}, "stores") == ["stores.a differs"] and differences([1], [1, 2], "x") == ["x differs"]
