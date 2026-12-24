@@ -14,3 +14,6 @@ anthropic
 openai
 requests
 python-dotenv
+# Cosmic Market Insights: planet positions (MIT, pure Python) and time zones on hosts without a system database
+astronomy-engine
+tzdata

@@ -4,7 +4,7 @@
 'use strict';
 // Element.append() stringifies arrays ("[object HTMLSpanElement]"): make every insertion flatten arrays, drop null/false and
 // turn plain values into text nodes, so a call site can never render an object by accident.
-// shortcut: patches Element.prototype for the whole page; fine while ws.js is the only script, revisit if third-party code is ever loaded.
+// shortcut: patches Element.prototype for the whole page; fine while only our own scripts run (ws.js, cosmic.js), revisit if third-party code is ever loaded.
 for (const m of ['append', 'prepend', 'replaceChildren', 'after', 'before']) {
   const orig = Element.prototype[m];
   Element.prototype[m] = function (...kids) { return orig.apply(this, kids.flat(9).filter(k => k != null && k !== false).map(k => (k && k.nodeType) ? k : document.createTextNode(String(k)))); };
@@ -3305,6 +3305,9 @@ VIEWS.settings = async root => {
   } catch (e) { body.append(errBox(e, () => render())); }
 };
 
+// Entertainment page, kept in its own files (cosmic.js, cosmic.css). It gets display helpers only, never S (quotes, forecasts, orders).
+if (window.CosmicView) VIEWS.cosmic = window.CosmicView({ h, api, panel, bento, note, errBox, loading, table, msgLine, store, tsLocal });
+
 /* ---------------------------------------------------------------- ticker tape (scrolling quote strip) */
 const TAPE_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'GOOG', 'AMZN', 'TSLA', 'META', 'NSE:TCS', 'NSE:RELIANCE'];
 // Every tape item states its freshness (glyph + word), like the header quote does: a scrolling price with no
@@ -3409,7 +3412,7 @@ window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); v
 /* ---------------------------------------------------------------- keyboard shortcuts */
 // "/" symbol box · "?" shortcut list · "g" then a letter jumps to a section. Ignored while typing in a field,
 // with Ctrl/Alt/Meta held (browser and OS shortcuts win), and while a modal dialog is open.
-const NAV_KEYS = { o: 'overview', r: 'research', t: 'workspace', w: 'watchlists', n: 'screener', l: 'alerts', i: 'intelligence', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', h: 'health', s: 'settings' };
+const NAV_KEYS = { o: 'overview', r: 'research', t: 'workspace', w: 'watchlists', n: 'screener', l: 'alerts', i: 'intelligence', f: 'forecast', e: 'evaluation', b: 'backtest', a: 'ai', p: 'portfolio', k: 'risk', c: 'cosmic', h: 'health', s: 'settings' };
 let gPressedAt = 0, kbdReturnFocus = null;
 function openShortcuts() {
   const d = $('#kbd-help'); if (!d || d.open) return;

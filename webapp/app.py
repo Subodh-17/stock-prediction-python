@@ -61,6 +61,7 @@ from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
 from trading import order_ledger, trade_log
+from webapp.cosmic_api import bp as cosmic_bp
 from webapp.api_v2 import bp as api_v2_bp, safe_request_json, CSRF_BODY_TOKEN_MAX_BYTES
 import forecast_service
 import perf
@@ -753,6 +754,7 @@ def _fig_to_base64(plot_fn, *args, **kwargs) -> str:
 # Routes
 # ---------------------------------------------------------------------------
 app.register_blueprint(api_v2_bp)
+app.register_blueprint(cosmic_bp)
 
 
 def _local_target(target) -> str:

@@ -68,6 +68,10 @@ env/
 .research.json
 .research.json.*
 
+# Cosmic Market Insights: optional birth profile (sensitive personal data)
+.cosmic_profile.json
+.cosmic_profile.json.*
+
 # Sprint 7 Phase 2: paper portfolio and trade log generated backups (.bak, .bak-<UTC>, .lock, .quarantine-*)
 /.paper_portfolio.json.*
 /trade_log.csv.*
