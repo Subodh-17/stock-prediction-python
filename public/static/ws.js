@@ -2051,9 +2051,9 @@ VIEWS.forecast = async root => {
     const j = await poll(jobId, status, startedAt);
     if (j && j.status === '__detached__') return;
     if (runSeq !== _forecastRunSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
-    clearActiveJob(jobId);
-    if (j.status !== 'done') throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.'));
+    if (j.status !== 'done') { clearActiveJob(jobId); throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.')); }
     const resultPayload = await api(`/forecast/result?key=${encodeURIComponent(j.result_key)}`);
+    clearActiveJob(jobId);   // only once the result is here: a failed request must not lose a finished forecast
     if (runSeq !== _forecastRunSeq || S.symbol !== reqSym || isSignedOut()) return;
     S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; _forecastRestoredKey = j.result_key; status.replaceChildren();
     try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey })); } catch { /* private mode */ }
@@ -2068,8 +2068,8 @@ VIEWS.forecast = async root => {
     try {
       await trackJob(aj.id, reqSym, runSeq, aj.t0 || Date.now());
     } catch (e) {
-      if (e && e.status === 404) clearActiveJob(aj.id);
-      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
+      if (e && e.status === 404) { clearActiveJob(aj.id); restoreSavedForecast(); }   // the lost job no longer blocks the last saved forecast
+      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e, getActiveJob() ? resumeIfActive : null));
     } finally {
       if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
     }
@@ -2090,7 +2090,7 @@ VIEWS.forecast = async root => {
       await trackJob(job.id, reqSym, runSeq, t0);
     } catch (e) {
       if (activeJobId && e && e.status === 404) clearActiveJob(activeJobId);
-      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
+      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e, getActiveJob() ? resumeIfActive : null));
     } finally {
       if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
     }
