@@ -21,7 +21,7 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, g, jsonify, request, session
 
 import config
 import security
@@ -171,7 +171,7 @@ def state_changing(fn):
             if not sent and request.form:
                 sent = request.form.get("csrf_token", "")
         expected = session.get("csrf_token")
-        if not expected or not sent or not secrets.compare_digest(sent, expected):
+        if not expected or not sent or not secrets.compare_digest(sent.encode("utf-8", "surrogatepass"), expected.encode()):
             return _err("csrf", "Missing or invalid CSRF token. Reload the page.", 403)
         origin = request.headers.get("Origin")
         if origin and not webapp_app.is_origin_allowed(origin, request.host):
@@ -269,12 +269,17 @@ def _val(e):
     return _err("invalid_input", str(e), 400)
 
 
+@bp.errorhandler(OverflowError)
+def _overflow(e):
+    return _err("invalid_input", "A number in the request is too large.", 400)
+
+
 @bp.errorhandler(Exception)
 def _unexpected(e):
     from werkzeug.exceptions import HTTPException
     if isinstance(e, HTTPException):
         return _err(e.name.lower().replace(" ", "_"), e.description or e.name, e.code)
-    _log.exception("api_v2 error")                 # project logger: redaction filter covers the traceback
+    _log.exception("api_v2 error request_id=%s", g.get("request_id"))                 # project logger: redaction filter covers the traceback
     return _err("internal_error", "Unexpected server error. See server logs.", 500)
 
 

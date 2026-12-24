@@ -43,6 +43,7 @@ from urllib.parse import urlparse
 
 import datetime
 from flask import g, Flask, render_template, request, redirect, url_for, session, Response, jsonify
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -63,8 +64,10 @@ from trading import order_ledger, trade_log
 from webapp.api_v2 import bp as api_v2_bp, safe_request_json, CSRF_BODY_TOKEN_MAX_BYTES
 import forecast_service
 import perf
+import workstation_backup
 
 log = logging_utils.get_logger("webapp")
+access_log = logging_utils.get_logger("access")
 
 app = Flask(__name__)
 # `or`, not a getenv default: a BLANK value (copied from .env.example) is "" and used to leave Flask
@@ -124,13 +127,25 @@ def _security_headers(response):
     # Never let a browser or proxy cache a page containing prediction state
     # or a live-trade confirmation.
     response.headers.setdefault("Cache-Control", "no-store")
+    if config.is_production():
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response
 
 
-@app.errorhandler(413)
-def _payload_too_large(e):
-    return render_template("error.html",
-                            message="That request was too large to process."), 413
+@app.errorhandler(HTTPException)
+def _http_error(e):
+    """API callers always get JSON; pages keep HTML."""
+    if e.code is None or e.code < 400:
+        return e
+    if request.path.startswith("/api/"):
+        resp = jsonify({"error": e.name.lower().replace(" ", "_"), "message": e.description or e.name})
+        resp.status_code = e.code
+        if getattr(e, "valid_methods", None):
+            resp.headers["Allow"] = ", ".join(e.valid_methods)
+        return resp
+    message = {404: "Page not found.", 413: "That request was too large to process.",
+               500: "Something went wrong on the server."}.get(e.code)
+    return (render_template("error.html", message=message), e.code) if message else e
 
 
 # ---------------------------------------------------------------------------
@@ -165,11 +180,16 @@ def _get_csrf_token() -> str:
     return token
 
 
+def _same_secret(a: str, b: str) -> bool:
+    """compare_digest raises TypeError on non-ASCII str, which would turn a bad credential into a 500."""
+    return secrets.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
+
+
 def _csrf_token_valid(submitted) -> bool:
     expected = session.get("csrf_token")
     if not expected or not submitted:
         return False
-    return secrets.compare_digest(str(submitted), str(expected))
+    return _same_secret(str(submitted), str(expected))
 
 
 @app.context_processor
@@ -186,7 +206,7 @@ def _has_valid_api_key() -> bool:
         if auth_hdr.startswith("Bearer "):
             api_key = auth_hdr[7:].strip()
     cfg_key = getattr(config, "WEBAPP_API_KEY", "") or os.getenv("WEBAPP_API_KEY", "")
-    if cfg_key and api_key and secrets.compare_digest(api_key, cfg_key):
+    if cfg_key and api_key and _same_secret(api_key, cfg_key):
         return True
     return False
 
@@ -220,7 +240,7 @@ def _verify_admin_password(candidate_password: str) -> bool:
             return False
     plain = getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", "")
     if plain:
-        return secrets.compare_digest(candidate_password, plain)
+        return _same_secret(candidate_password, plain)
     return False
 
 
@@ -257,19 +277,27 @@ _AUTH_EXEMPT_ROUTES = (
     "/api/v2/auth/logout",
     "/api/v2/auth/status",
     "/api/health",
+    "/api/ready",
 )
 
 
 @app.before_request
 def _perf_start():
     g._perf_t0 = time.perf_counter()
+    given = request.headers.get("X-Request-ID", "")
+    g.request_id = given if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", given) else uuid.uuid4().hex
 
 
 @app.after_request
 def _perf_end(resp):
     t0 = getattr(g, "_perf_t0", None)
     if t0 is not None and request.endpoint and request.endpoint != "static":
-        perf.record(f"http.{request.endpoint}", (time.perf_counter() - t0) * 1000)
+        ms = (time.perf_counter() - t0) * 1000
+        perf.record(f"http.{request.endpoint}", ms)
+        # Path only: a query string or body can hold private values. %r stops a crafted path from faking a log line.
+        access_log.info("%s %r %s %.0fms request_id=%s", request.method, request.path, resp.status_code, ms, g.request_id)
+    if getattr(g, "request_id", None):
+        resp.headers["X-Request-ID"] = g.request_id
     return resp
 
 
@@ -510,7 +538,7 @@ def _check_operator_secret(submitted: str) -> bool:
     expected = config.WEBAPP_LIVE_TRADING_TOKEN
     if not expected or not submitted:
         return False
-    return secrets.compare_digest(str(submitted), str(expected))
+    return _same_secret(str(submitted), str(expected))
 
 
 # ---------------------------------------------------------------------------
@@ -727,12 +755,17 @@ def _fig_to_base64(plot_fn, *args, **kwargs) -> str:
 app.register_blueprint(api_v2_bp)
 
 
+def _local_target(target) -> str:
+    """The page to open after sign-in: a path on this site, or the home page. Browsers drop tabs and newlines and read
+    a backslash as a slash, so "/\t/evil.example" would leave the site if only "//" were refused."""
+    return target if target and re.fullmatch(r"/(?!/)[^\\\x00-\x1f\x7f]*", target) else url_for("index")
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
         if _is_authenticated() and session.get("authenticated"):
-            next_url = request.args.get("next") or url_for("index")
-            return redirect(next_url)
+            return redirect(_local_target(request.args.get("next")))
         return render_template(
             "login.html",
             default_user=getattr(config, "WEBAPP_ADMIN_USERNAME", "admin"),
@@ -764,9 +797,7 @@ def login():
 
         if request.is_json:
             return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": session["csrf_token"]})
-        if next_url.startswith("/") and not next_url.startswith("//"):
-            return redirect(next_url)
-        return redirect(url_for("index"))
+        return redirect(_local_target(next_url))
 
     error_msg = "Invalid username or password."
     if request.is_json:
@@ -1115,16 +1146,6 @@ def trade_execute():
     return render_template("trade_result.html", outcome=outcome, ticker=intent["ticker"], mode="live")
 
 
-@app.errorhandler(404)
-def not_found(e):
-    return render_template("error.html", message="Page not found."), 404
-
-
-@app.errorhandler(500)
-def server_error(e):
-    return render_template("error.html", message="Something went wrong on the server."), 500
-
-
 # ---------------------------------------------------------------------------
 # JSON API (Phase 8)
 # ---------------------------------------------------------------------------
@@ -1268,6 +1289,25 @@ def api_health():
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         commit = "unknown"
     return jsonify({"status": "ok", "service": "stock-prediction-ensemble", "commit": commit})
+
+
+@app.route("/api/ready", methods=["GET"])
+def api_ready():
+    """Can this server do its job right now? /api/health only says the process answers. Public, so it returns yes/no per
+    check and never a path or a reason. Not used as the host's health check: a restart cannot repair a damaged file."""
+    directory = os.path.dirname(os.path.abspath(config.WATCHLIST_PATH))
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with tempfile.TemporaryFile(dir=directory) as f:
+            f.write(b"x")
+        writable = True
+    except OSError:
+        writable = False
+    checks = {"storage_writable": writable,
+              "saved_data_readable": all(s["readable"] for s in workstation_backup.storage_status()["stores"].values()),
+              "sign_in_configured": not _is_auth_enabled() or _admin_auth_state()[0]}
+    ready = all(checks.values())
+    return jsonify({"status": "ready" if ready else "not_ready", "checks": checks}), 200 if ready else 503
 
 
 def _pipeline_or_task_error(**kw):
