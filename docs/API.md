@@ -49,7 +49,22 @@ Liveness check. Takes no input and returns no configuration or secrets.
 
 `200` always, if the process is up.
 
-- `commit`: full 40-character lowercase hexadecimal Git SHA read from `RENDER_GIT_COMMIT` when valid (`[0-9a-f]{40}`); otherwise `"unknown"`. *(Added in Slice 1 `T2b`; the live Render production deployment currently pre-dates Slice 1 and returns only `status` and `service` until deployed.)*
+- `commit`: full 40-character lowercase hexadecimal Git SHA read from `RENDER_GIT_COMMIT` when valid (`[0-9a-f]{40}`); otherwise `"unknown"`.
+
+It says nothing about storage or saved data. Use `/api/ready` for that.
+
+---
+
+## `GET /api/ready`
+
+Readiness check. Public, takes no input, and gives a yes or no per check without paths or reasons.
+
+```json
+{ "status": "ready", "checks": { "storage_writable": true, "saved_data_readable": true, "sign_in_configured": true } }
+```
+
+`200` when every check is true, otherwise `503` with `"status": "not_ready"`. Do not use it as the host's restart check:
+a restart cannot repair a damaged file. Provider and worker status are in `GET /api/v2/health`.
 
 ---
 
@@ -145,7 +160,7 @@ forecast.**
 
 ## Error schema
 
-Every error has the same shape and an appropriate status code:
+Every error under `/api/`, including 404, 405 and 413, has the same shape and an appropriate status code:
 
 ```json
 { "error": "invalid_period", "message": "'period' must be one of [...]." }
@@ -160,6 +175,9 @@ Every error has the same shape and an appropriate status code:
 | `422` | `backtest_error` | Not enough overlapping data, or `weighting_mode=dynamic` without walk-forward fold data. |
 | `502` | `data_source_error` | Upstream market-data failure. Bodies are redacted and truncated. |
 | `500` | `internal_error` | Deliberately generic. Details go to the server log, never the response. |
+
+Every response carries `X-Request-ID`. The server log has the same value, so send it with a bug report. A client may choose
+the value: 1 to 64 letters, digits, `-` or `_`.
 
 No error response contains an API key, a broker credential, an environment
 variable, a filesystem path, or a stack trace.
@@ -580,3 +598,21 @@ Export & large-log contract:
   `.bak-<UTC>` archives (earliest origin copy + newest 4; post-commit pruning only), atomically promotes `cp1252` logs to UTF-8 BOM on
   Windows Unicode append/restore, and rolls back on errors or `BaseException`.
 Excluded from backups: quotes/market data, broker credentials/tokens, AI keys, `.live_order_ledger.json`, server `.env`, and file paths.
+
+
+# Cosmic Market Insights API (`/api/v2/cosmic*`)
+
+Entertainment only: see [COSMIC_INSIGHTS.md](COSMIC_INSIGHTS.md). Nothing here affects a forecast, risk figure or order.
+Every answer includes `disclaimer` and `generated_at`. Sign-in and CSRF rules are the same as for the rest of `/api/v2`, with
+a limit of 120 requests a minute.
+
+| Route | Answer |
+|---|---|
+| `GET /cosmic` | Today's `positions`, `moon_phase`, `aspects`, `mood`, `signs` and `week`, plus `methodology` |
+| `GET /cosmic/watchlist` | A symbolic theme for up to 12 symbols of the default watchlist. Uses cached sector names only |
+| `GET /cosmic/profile` | `profile` and `personal`, both `null` when nothing is saved |
+| `PUT /cosmic/profile` | Body `{"profile": {...}, "consent": true}`. Without consent: `400 consent_required` |
+| `DELETE /cosmic/profile` | Deletes the profile. Works even if the file is damaged. Answers `deleted: true` or `false` |
+
+Profile fields: `birth_date` (`YYYY-MM-DD`, required), `birth_time` (`HH:MM`), `timezone` (such as `Asia/Kolkata`),
+`birthplace`, and `latitude` with `longitude`. Validation errors name the field and never repeat the value.
