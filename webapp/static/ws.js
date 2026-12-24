@@ -395,7 +395,7 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
     }
     const line = (arr, col, dash) => { x.strokeStyle = col; x.lineWidth = 1.2; x.setLineDash(dash || []); x.beginPath(); let pen = false;
       arr.forEach((v, i) => { if (v == null) { pen = false; return; } pen ? x.lineTo(xs(i), y(v)) : x.moveTo(xs(i), y(v)); pen = true; }); x.stroke(); x.setLineDash([]); };
-    if (opt.sma20) line(ind.sma20, css('--acc')); if (opt.sma50) line(ind.sma50, css('--info'));
+    if (opt.sma20) line(ind.sma20, css('--c1')); if (opt.sma50) line(ind.sma50, css('--c2'), [6, 3]);
     if (opt.bb) { line(ind.bb_upper, css('--mut'), [3, 3]); line(ind.bb_lower, css('--mut'), [3, 3]); }
     const vmax = Math.max(...bars.map(b => b.v)) || 1, vy0 = pB + 8 + volH;
     x.fillStyle = css('--mut'); x.font = '11px ' + css('--num'); x.textAlign = 'left'; x.fillText('Volume (max ' + big(vmax) + ')', L + 4, pB + 20);
@@ -409,6 +409,7 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
       px => { if (fc && px > L + n * step + 10) return n; const i = Math.floor((px - L) / step); return i >= 0 && i < n ? i : null; });
   };
   draw(); new ResizeObserver(draw).observe(box);
+  box.prepend(h('div', { class: 'legend' }, opt.sma20 && h('span', {}, h('i', { class: 'sw', style: 'border-color:var(--c1)' }), '20-day average'), opt.sma50 && h('span', {}, h('i', { class: 'sw', style: 'border-color:var(--c2);border-top-style:dashed' }), '50-day average')));
   const g = (k, i) => ind[k][i] == null ? 'n/a' : nf(ind[k][i], 2);
   dataTable(box, `OHLC bars with indicators for ${symLabel(hist.instrument) || hist.instrument.key}`, ['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'SMA20', 'SMA50', 'RSI14'],
     bars.map((b, i) => [b.t, nf(b.o), nf(b.h), nf(b.l), nf(b.c), big(b.v), g('sma20', i), g('sma50', i), g('rsi14', i)]));
@@ -722,7 +723,7 @@ function setSymbol(sym) {
 const VIEWS = {};
 
 VIEWS.overview = async root => {
-  root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Your personal quantitative watchlist with freshness telemetry and historical price context. Prices are labelled as Live only when an entitled real-time feed is active locally.' }));
+  root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Indices, your watchlist, paper portfolio and alerts in one place. Every price says how fresh it is.' }));
   const q = S.quote;
   const heroCard = overviewHero();
 
@@ -737,7 +738,7 @@ VIEWS.overview = async root => {
     h('button', { class: 'btn', type: 'submit', text: 'Add' }),
     h('button', { class: 'btn', type: 'button', text: 'Refresh now', onclick: () => loadWatchQuotes(true) })
   );
-  const wlPanel = panel('Watchlist', [addForm, wlMsg, h('div', { style: 'margin-top:10px' }, wlBody)], 'Your default watchlist, saved on this server. Quotes are cached briefly and de-duplicated server-side. Manage every list in Watchlists.', h('a', { href: '#/watchlists', class: 'dim', text: 'All watchlists →' }), S.symbol ? 'c4' : 'c8');
+  const wlPanel = panel('Watchlist', [addForm, wlMsg, h('div', { style: 'margin-top:10px' }, wlBody)], 'Your default watchlist, saved on this server. Quotes are cached briefly and de-duplicated server-side. Manage every list in Watchlists.', h('a', { href: '#/watchlists', class: 'dim', text: 'All watchlists →' }));
 
   let centerTile;
   if (S.symbol) {
@@ -782,9 +783,9 @@ VIEWS.overview = async root => {
       } else {
         candleChart(chartBox, hs, { sma20: true, sma50: true, forecast: fcOpt() });
         chartStats.replaceChildren(
-          metric('Last Close', `${nf(last.c)} (${last.t})`),
-          metric('Range High / Low', `${nf(hi)} / ${nf(lo)}`),
-          metric('Avg Volume', big(avgv))
+          metric(`Last close, ${last.t}`, nf(last.c)),
+          metric('High and low in range', `${nf(hi)} / ${nf(lo)}`),
+          metric('Average volume', big(avgv))
         );
       }
     };
@@ -874,7 +875,7 @@ VIEWS.overview = async root => {
       ],
       'Evaluated on strictly held-out chronological test split. Training sets and scalers never saw these observations.',
       h('a', { class: 'btn sm', href: '#/evaluation', text: 'Detailed Residuals & Evaluation →' }),
-      'c8'
+      'c12'
     );
   } else {
     const fcState = forecastFeatureState();
@@ -902,7 +903,7 @@ VIEWS.overview = async root => {
       ],
       'Experimental comparison against naive persistence (t+1 = t) and drift baselines on held-out days.',
       null,
-      'c8'
+      'c12'
     );
   }
 
@@ -939,25 +940,74 @@ VIEWS.overview = async root => {
       null, null, 'c4');
   }
 
-  const telemTile = panel('Feed Telemetry & Freshness Audit', q ? h('dl', { class: 'kv' },
-    h('dt', { text: 'Exchange Obs Time' }), h('dd', { text: q.exchange_ts ? tsLocal(q.exchange_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—') }),
-    h('dt', { text: 'Provider Feed Time' }), h('dd', { text: q.provider_ts ? tsLocal(q.provider_ts) : (q.source_ts ? tsLocal(q.source_ts) : '—') }),
-    h('dt', { text: 'Backend Retrieved' }), h('dd', { text: q.retrieved_ts ? tsLocal(q.retrieved_ts) : '—' }),
-    h('dt', { text: 'Workstation Render' }), h('dd', { text: S.lastRenderTs ? tsLocal(S.lastRenderTs) : tsLocal(new Date().toISOString()) }),
-    h('dt', { text: 'Exchange / Session' }), h('dd', { text: `${exchLabel(q.exchange)} · ${q.session || 'unknown'}` }),
-    h('dt', { text: 'Provider / Feed' }), h('dd', { text: `${q.provider || '—'} (${q.data_type || 'unknown'})` }),
-    h('dt', { text: 'Freshness Badge' }), h('dd', { text: (q.freshness || 'unavailable').replace(/_/g, ' ') }),
-    h('dt', { text: 'Quote Age' }), h('dd', { text: q.age_seconds != null ? age(q.age_seconds) : '—' }),
-    h('dt', { text: 'Cache State' }), h('dd', { text: q.from_cache ? `Cached (${age(q.cache_age_seconds)} ago)` : 'Direct upstream' }),
-    h('dt', { text: 'Quality Flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : ((q.freshness === 'unavailable' || q.price == null) ? 'unavailable (no usable quote)' : ((q.freshness === 'stale' || q.is_stale) ? 'stale (fallback/expired quote)' : 'none reported')) })
-  ) : empty('No telemetry', 'Select an instrument to view feed status.'), null, null, 'c6');
+  const modelHealthTile = panel('Workstation & Model Health', [workstationHealthKv(), quoteDetails()],
+    'Risk limits are enforced server-side on every order.', h('a', { class: 'btn sm', href: '#/health', text: 'System Health' }), 'c12');
 
-  const modelHealthTile = panel('Workstation & Model Health', workstationHealthKv(),
-    'Risk limits are enforced server-side on every order. Provider and job measurements are in System Health.', h('a', { class: 'btn sm', href: '#/health', text: 'System Health →' }), 'c6');
-
-  root.append(bento(heroCard, centerTile, wlPanel, evalTile, fcTile, telemTile, modelHealthTile));
+  const indices = h('section', { class: 'ov-indices c12', 'aria-label': 'Market indices' }, loading('Loading market indices…'));
+  const movers = h('div', { id: 'ov-movers' }), paper = h('div', {}, loading()), alertBox = h('div', {}, loading());
+  root.append(bento(indices, heroCard, centerTile, h('div', { class: 'ov-side ' + (S.symbol ? 'c4' : 'c8') }, wlPanel,
+    panel('Gainers and losers', movers, 'Change since the previous close, among the symbols in your watchlist and the tape. Not the whole market.')),
+    panel('Paper portfolio', paper, 'Simulated money, not a real account.', h('a', { href: '#/portfolio', class: 'dim', text: 'Open portfolio' }), 'c4'),
+    panel('Alerts', alertBox, 'Checked against completed daily bars, only when you run them.', h('a', { href: '#/alerts', class: 'dim', text: 'Open alerts' }), 'c4'),
+    fcTile, evalTile, modelHealthTile));
+  drawMovers(); loadIndices(indices); loadPaperSummary(paper); loadAlertSummary(alertBox);
   loadWatchQuotes();
 };
+
+/* ---- dashboard panels: each one loads, fails and retries on its own */
+const INDICES = [['^GSPC', 'S&P 500'], ['^IXIC', 'Nasdaq'], ['^FTSE', 'FTSE 100'], ['^NSEI', 'Nifty 50'], ['^BSESN', 'Sensex'], ['^VIX', 'VIX']];
+const chgPct = q => q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null;
+const chgEl = c => c == null ? '—' : h('span', { class: dir(c)[0], text: `${dir(c)[1]} ${pct(c)}` });
+const freshEl = q => { const [g, label] = FRESH[q.freshness] || FRESH.unavailable;
+  return h('span', { class: ['stale', 'unavailable'].includes(q.freshness) ? 'dn' : 'dim', title: q.error || provenanceShort(q), text: `${g} ${label}` }); };
+// Where the price sits between the day's low and high. Drawn only when the provider sent a usable range.
+function dayRange(q) {
+  if (!(q.high > q.low) || !(q.price >= q.low && q.price <= q.high)) return h('span', { class: 'dim', text: 'No day range' });
+  const label = `Day range ${nf(q.low)} to ${nf(q.high)}`;
+  return h('span', { class: 'ov-range', role: 'img', 'aria-label': label, title: label }, h('i', { style: `left:${((q.price - q.low) / (q.high - q.low) * 100).toFixed(1)}%` }));
+}
+async function loadIndices(box) {
+  try {
+    const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(INDICES.map(x => x[0]).join(',')));
+    if (!box.isConnected) return;
+    box.replaceChildren(...quotes.map((q, i) => h('div', { class: 'ov-index' }, h('b', { text: INDICES[i][1] }), h('span', { class: 'ov-level', text: nf(q.price) }), chgEl(chgPct(q)), dayRange(q), freshEl(q))));
+  } catch (e) { if (box.isConnected) box.replaceChildren(errBox(e, () => loadIndices(box))); }
+}
+const SEEN_QUOTES = { tape: [], watchlist: [] };   // latest answers, so the movers panel needs no request of its own
+function rememberQuotes(from, quotes) { SEEN_QUOTES[from] = quotes; drawMovers(); }
+function drawMovers() {
+  const box = document.getElementById('ov-movers'); if (!box) return;
+  const seen = new Map([...SEEN_QUOTES.tape, ...SEEN_QUOTES.watchlist].map(q => [symLabel(q), q]));
+  const usable = [...seen].filter(([, q]) => chgPct(q) != null && !q.is_stale && !['stale', 'unavailable'].includes(q.freshness)).map(([sym, q]) => ({ sym, q, c: chgPct(q) }));
+  if (!usable.length) { box.replaceChildren(h('p', { class: 'dim', text: seen.size ? 'No current quotes to rank.' : 'Loading quotes…' })); return; }
+  const list = (title, rows, none) => [h('h3', { text: title }), rows.length ? h('ul', { class: 'ov-list' }, rows.slice(0, 3).map(r => h('li', {},
+    h('a', { href: '#/research', text: r.sym, onclick: e => { e.preventDefault(); openResearch(r.sym); } }), h('span', { class: 'num', text: money(r.q.price, r.q.currency) }), freshEl(r.q), chgEl(r.c)))) : h('p', { class: 'dim', text: none })];
+  box.replaceChildren(list('Up', usable.filter(r => r.c > 0).sort((a, b) => b.c - a.c), 'None are up.'), list('Down', usable.filter(r => r.c < 0).sort((a, b) => a.c - b.c), 'None are down.'),
+    h('p', { class: 'dim', text: `${usable.length} symbols ranked.` }));
+}
+const signedMoney = (v, cur) => { const r = Math.round(v * 100) / 100 || 0; return `${dir(r)[1]} ${cur ? cur + ' ' : ''}${nf(r)}`; };
+async function loadPaperSummary(box) {
+  try {
+    const p = await api('/portfolio'); if (!box.isConnected) return;
+    const pos = p.positions, known = pos.length && !p.incomplete && pos.every(x => x.unrealized_pnl != null) && new Set(pos.map(x => x.currency)).size === 1;
+    const pnl = known ? pos.reduce((a, x) => a + x.unrealized_pnl, 0) : null;
+    box.replaceChildren(h('p', { class: 'ov-equity' }, h('span', { text: 'Estimated value ' }), h('b', { text: p.equity_available ? money(p.equity_estimate, p.currency) : 'Not available' })),
+      p.equity_available ? '' : h('p', { class: 'dim', text: p.equity_reason }),
+      h('dl', { class: 'kv' }, h('dt', { text: 'Cash' }), h('dd', { text: nf(p.cash) }), h('dt', { text: 'Open positions' }), h('dd', { text: pos.length }),
+        h('dt', { text: 'Unrealized gain or loss' }), h('dd', { class: pnl == null ? '' : dir(Math.round(pnl * 100))[0], text: pnl == null ? (pos.length ? 'Not available' : '—') : signedMoney(pnl, pos[0].currency) }),
+        pos.length ? [h('dt', { text: 'Prices used' }), h('dd', { text: [...new Set(pos.map(x => (FRESH[x.quote_freshness] || FRESH.unavailable)[1]))].join(', ') })] : '',
+        h('dt', { text: 'Trades today' }), h('dd', { text: p.trades_today })));
+  } catch (e) { if (box.isConnected) box.replaceChildren(errBox(e, () => loadPaperSummary(box))); }
+}
+async function loadAlertSummary(box) {
+  try {
+    const d = await api('/alerts?history=3'); if (!box.isConnected) return;
+    if (!d.alerts.length && !d.history.length) { box.replaceChildren(empty('No alerts yet', 'Set one on a price, moving average, RSI or volume.', h('a', { class: 'btn sm', href: '#/alerts', text: 'Create an alert' }))); return; }
+    box.replaceChildren(h('p', { text: `${d.alerts.filter(a => a.enabled).length} of ${d.alerts.length} alerts are on. ${d.last_run ? `Last checked ${tsLocal(d.last_run.at)}.` : 'They have not been checked yet.'}` }),
+      h('h3', { text: 'Latest triggers' }), d.history.length ? h('ul', { class: 'ov-list ov-alerts' }, d.history.map(t => h('li', {}, h('b', { text: t.symbol }), h('span', { text: t.description }), h('span', { class: 'dim', text: `Bar of ${t.bar}` }))))
+        : h('p', { class: 'dim', text: 'None so far.' }));
+  } catch (e) { if (box.isConnected) box.replaceChildren(errBox(e, () => loadAlertSummary(box))); }
+}
 // Trading rows come from /api/v2/meta and the API row from measured responses; nothing here is a fixed claim.
 // renderSysStrip() replaces it in place whenever either changes.
 function workstationHealthKv() {
@@ -992,17 +1042,14 @@ function overviewHero() {
         h('div', { class: 'dim dim-xs', text: provenance(q) })
       ),
       h('div', { class: 'hero-stats' },
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Prev Close' }), h('div', { class: 'v', text: q.prev_close != null ? nf(q.prev_close, 2) : '—' })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Provider' }), h('div', { class: 'v', text: q.provider || '—' })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Freshness' }), h('div', { class: 'v', text: (q.freshness || 'unavailable').replace(/_/g, ' ') })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Data Age' }), h('div', { class: 'v', text: q.age_seconds != null ? age(q.age_seconds) : '—' })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Source Time' }), h('div', { class: 'v', text: q.source_ts ? tsLocal(q.source_ts).slice(0, 22) : '—' }))
+        [['Previous close', nf(q.prev_close)], ['Open', nf(q.open)], ['Day low', nf(q.low)], ['Day high', nf(q.high)], ['Volume', big(q.volume)]].map(([l, v]) =>
+          h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: l }), h('div', { class: 'v', text: v })))
       ),
       h('div', { class: 'row', style: 'gap:8px' },
-        h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Forecast Lab' }),
-        h('a', { class: 'btn sm', href: '#/evaluation', text: '☷ Model Evaluation' }),
-        h('a', { class: 'btn sm', href: '#/research', text: '⌕ Full Chart' }),
-        h('a', { class: 'btn sm', href: '#/portfolio', text: '⊞ Paper Order' })
+        h('a', { class: 'btn pri sm', href: '#/forecast', text: 'Forecast Lab' }),
+        h('a', { class: 'btn sm', href: '#/evaluation', text: 'Model Evaluation' }),
+        h('a', { class: 'btn sm', href: '#/research', text: 'Full chart' }),
+        h('a', { class: 'btn sm', href: '#/portfolio', text: 'Paper order' })
       )
     );
   }
@@ -1010,9 +1057,21 @@ function overviewHero() {
     h('div', { class: 'hero-main' }, h('span', { class: 'hero-sym', text: S.symbol }), h('div', { class: 'dim', text: 'Loading quote…' })));
   return h('div', { id: 'ov-hero', class: 'c12', hidden: true });
 }
+// Opens by itself when the quote is stale, missing or flagged. Redrawn with the hero when a quote arrives.
+function quoteDetails(wasOpen = false) {
+  const q = S.quote;
+  const needsLook = q && (q.price == null || q.is_stale || ['stale', 'unavailable'].includes(q.freshness) || (q.quality_flags || []).length > 0);
+  return h('details', { class: 'ov-quote', id: 'ov-quote', hidden: !q, open: !!needsLook || wasOpen }, h('summary', { text: `Quote details for ${q ? symLabel(q) || S.symbol : ''}` }), q && h('dl', { class: 'kv' },
+    h('dt', { text: 'Exchange and session' }), h('dd', { text: `${exchLabel(q.exchange)}, ${q.session || 'unknown'}` }),
+    h('dt', { text: 'Provider and feed' }), h('dd', { text: `${q.provider || '—'} (${q.data_type || 'unknown'})` }),
+    h('dt', { text: 'Observed' }), h('dd', { text: tsLocal(q.exchange_ts || q.provider_ts || q.source_ts) }),
+    h('dt', { text: 'Retrieved' }), h('dd', { text: tsLocal(q.retrieved_ts) + (q.from_cache ? `, cached ${age(q.cache_age_seconds)} ago` : '') }),
+    h('dt', { text: 'Quality flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : ((q.freshness === 'unavailable' || q.price == null) ? 'unavailable (no usable quote)' : ((q.freshness === 'stale' || q.is_stale) ? 'stale (fallback/expired quote)' : 'none reported')) })));
+}
 function refreshOverviewHero() {
   const old = document.getElementById('ov-hero');
   if (old && old.isConnected && cur() === 'overview') old.replaceWith(overviewHero());
+  const qd = document.getElementById('ov-quote'); if (qd) qd.replaceWith(quoteDetails(qd.open));
 }
 
 // The server-side DEFAULT watchlist (first 12 symbols; #/watchlists shows every list). Quote refreshes (header button,
@@ -1023,6 +1082,7 @@ async function loadWatchQuotes(reloadList) {
   try { if (reloadList !== false || !WL.data) await wlLoad(); w = wlDefault(); } catch (e) { if ($('#wl')) box.replaceChildren(wlErr(e, loadWatchQuotes)); return; }
   if (!$('#wl')) return;
   if (!w.symbols.length) {
+    rememberQuotes('watchlist', []);
     const quicks = ['AAPL', 'MSFT', 'NVDA', 'NSE:TCS'];
     const pillRow = h('div', { class: 'row', style: 'margin-top:10px;justify-content:center;gap:6px' },
       quicks.map(sym => h('button', {
@@ -1038,12 +1098,13 @@ async function loadWatchQuotes(reloadList) {
   const shown = w.symbols.slice(0, 12);
   try {
     const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(shown.join(','))); if (!$('#wl')) return;
+    rememberQuotes('watchlist', quotes);
     const rows = quotes.map((q, i) => Object.assign({}, q, { _sym: shown[i] }));
     box.replaceChildren(table([
       { h: 'Symbol', f: q => h('a', { href: '#/research', onclick: e => { e.preventDefault(); openResearch(q._sym); }, text: q._sym }) },
-      { h: 'Last', num: 1, f: q => nf(q.price, 2) }, { h: 'Chg', num: 1, f: q => { const c = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null; const [k, g] = dir(c || 0); return c == null ? '—' : h('span', { class: k }, g + ' ' + pct(c)); } },
-      { h: 'Freshness', f: q => badge(q) }, { h: 'Provider', f: q => q.provider || '—' }, { h: 'Source time', f: q => q.source_ts ? `${tsLocal(q.source_ts)} (${age(q.age_seconds)} old)` : (q.error ? h('span', { class: 'dn', text: q.error.slice(0, 90) }) : '—') },
-      { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q._sym, text: 'Remove', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, q._sym); } catch { /* redraw shows the real state */ } loadWatchQuotes(); } }) }], rows, { label: `Default watchlist (${w.name})` }),
+      { h: 'Last', num: 1, f: q => nf(q.price, 2) }, { h: 'Change', num: 1, f: q => chgEl(chgPct(q)) },
+      { h: 'Freshness', f: freshEl },
+      { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q._sym, title: 'Remove', text: '✕', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, q._sym); } catch { /* redraw shows the real state */ } loadWatchQuotes(); } }) }], rows, { label: `Default watchlist (${w.name})` }),
       w.symbols.length > shown.length ? h('p', { class: 'dim', style: 'margin-top:6px' }, `Showing the first ${shown.length} of ${w.symbols.length} symbols. `, h('a', { href: '#/watchlists', text: 'Open Watchlists' }), ' for all of them.') : '',
       legacyNote(w.id, loadWatchQuotes));
   } catch (e) { box.replaceChildren(errBox(e, () => loadWatchQuotes(false))); }
@@ -2538,7 +2599,7 @@ async function drawPortfolio(body) {
         { h: 'Symbol', f: x => x.symbol }, { h: 'Ccy', f: x => x.currency || '—' }, { h: 'Qty', num: 1, f: x => x.quantity },
         { h: 'Avg entry', num: 1, f: x => money(x.avg_entry, x.currency) }, { h: 'Price', num: 1, f: x => money(x.price, x.currency) },
         { h: 'Value', num: 1, f: x => money(x.market_value, x.currency) },
-        { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl > 0 ? 'up' : x.unrealized_pnl < 0 ? 'dn' : '', f: x => x.unrealized_pnl == null ? '—' : (x.unrealized_pnl > 0 ? '▲ ' : '▼ ') + money(x.unrealized_pnl, x.currency) },
+        { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl == null ? '' : dir(Math.round(x.unrealized_pnl * 100))[0], f: x => x.unrealized_pnl == null ? '—' : signedMoney(x.unrealized_pnl, x.currency) },
         { h: 'Quote', f: x => badge({ freshness: x.quote_freshness }) }], p.positions) : empty('No paper positions', 'Place a simulated order below.'), `Retrieved ${tsLocal(p.retrieved_ts)}. ${p.equity_note}`, null, 'c12'),
       panel('Simulated order', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target;
         try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); msg.replaceChildren(note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${r.quote_freshness}, source time ${tsLocal(r.quote_source_ts)}).`)); drawPortfolio(body); } catch (er) { msg.replaceChildren(errBox(er)); } } },
@@ -3356,7 +3417,7 @@ async function loadTape() {
   try {
     const syms = [...new Set([...TAPE_SYMBOLS, ...(S.symbol ? [S.symbol] : [])])].slice(0, 10);
     const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(syms.join(',')));
-    buildTickerTape(quotes.filter(q => q.price != null));
+    buildTickerTape(quotes.filter(q => q.price != null)); rememberQuotes('tape', quotes);
   } catch { /* non-critical, tape stays static */ }
 }
 // Rail footer: every value comes from /api/v2/meta or the current quote. Until /meta answers it says so,
@@ -3452,6 +3513,7 @@ document.addEventListener('keydown', e => {
     if (on) {
       nav.setAttribute('role', 'dialog'); nav.setAttribute('aria-modal', 'true');
       if (navClose) navClose.focus();
+      nav.querySelector('a[aria-current="page"]')?.scrollIntoView({ block: 'nearest' });   // the menu is taller than some phones
     } else {
       nav.removeAttribute('role'); nav.removeAttribute('aria-modal');
       if (restoreFocus && navBtn && navBtn.isConnected) navBtn.focus();
