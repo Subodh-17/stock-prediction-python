@@ -3,6 +3,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 
@@ -230,3 +231,22 @@ def test_restore_drill_names_what_differs_but_never_shows_values():
     from scripts.restore_drill import differences
     assert differences({"a": [1, {"b": "secret"}]}, {"a": [1, {"b": "other"}]}, "stores") == ["stores.a[1].b differs"]
     assert differences({"a": 1}, {}, "stores") == ["stores.a differs"] and differences([1], [1, 2], "x") == ["x differs"]
+
+
+# ------------------------------------------------------------------------------------------- every route needs sign-in
+PUBLIC = {"/static/<path:filename>", "/login", "/logout", "/api/health", "/api/ready",
+          "/api/v2/auth/status", "/api/v2/auth/login", "/api/v2/auth/logout"}
+
+
+def test_every_route_refuses_an_anonymous_visitor_unless_it_is_listed_as_public(auth):
+    """A new route is private until someone adds it to PUBLIC on purpose."""
+    checked = 0
+    for rule in webapp_module.app.url_map.iter_rules():
+        if rule.rule in PUBLIC:
+            continue
+        for method in rule.methods - {"HEAD", "OPTIONS"}:
+            r = auth.open(re.sub(r"<[^>]+>", "x", rule.rule), method=method, json=None if method == "GET" else {})
+            to_login = r.status_code == 302 and "/login" in r.headers["Location"]
+            assert r.status_code == 401 or to_login, (method, rule.rule, r.status_code)
+            checked += 1
+    assert checked > 90
