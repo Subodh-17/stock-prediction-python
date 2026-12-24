@@ -8,6 +8,7 @@ them for real.
 import os
 import sys
 import tempfile
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -22,6 +23,7 @@ config.TRADE_LOG_PATH = os.path.join(TMP_DIR, "trade_log.csv")
 config.PAPER_PORTFOLIO_PATH = os.path.join(TMP_DIR, "paper_portfolio.json")
 config.PAPER_STARTING_CASH = 100000
 
+import market_data
 import pipeline
 from trading.trade_executor import execute_trade_decision
 
@@ -48,9 +50,26 @@ assert result["final_ensemble"]["current_price"] > 0
 print("Test 1 (pipeline.run_pipeline end-to-end with mocked data fetch) passed:",
       result["final_ensemble"])
 
-outcome = execute_trade_decision(
-    ticker="SYNTH", final_ensemble=result["final_ensemble"], mode="paper", verbose=False,
-)
+
+class _OfflineIntegrationQuoteSvc:
+    def get_quote(self, sym, force=False):
+        return market_data.Quote(
+            provider="stub",
+            symbol=sym,
+            exchange="US/UNSPECIFIED",
+            price=float(result["final_ensemble"]["current_price"]),
+            currency="USD",
+            freshness="delayed",
+            data_type="delayed",
+            delay_seconds=900.0,
+            source_ts=datetime.now(timezone.utc).isoformat(),
+        )
+
+
+with patch("market_data.get_service", return_value=_OfflineIntegrationQuoteSvc()):
+    outcome = execute_trade_decision(
+        ticker="SYNTH", final_ensemble=result["final_ensemble"], mode="paper", verbose=False,
+    )
 action = outcome["signal"]["action"]
 assert action in ("BUY", "SELL", "HOLD")
 print("Test 2 (trade decision generated from real pipeline output) passed:", action)

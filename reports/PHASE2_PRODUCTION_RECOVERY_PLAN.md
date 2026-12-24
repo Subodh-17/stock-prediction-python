@@ -21,7 +21,7 @@ Because both public hosts return edge-level `404` responses, configuration edits
 
 ### Backend Service (`render.yaml`)
 - **Service type / name / plan:** `web`, `stock-prediction-python-api`, `free` (`region: oregon`, `PYTHON_VERSION: "3.11.9"`)
-- **Build command:** `pip install -r requirements.txt -r webapp/requirements.txt gunicorn`
+- **Build command:** `pip install -r requirements.txt -r webapp/requirements.txt gunicorn -c requirements-constraints-py311.txt`
 - **Start command:** `gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120` *(single worker required because `forecast_service.JOBS`, rate-limiter state, and quote pool are process-local)*
 - **Health check & Deploy trigger:** `healthCheckPath: /api/health` (returns `{status, service, commit}` via `RENDER_GIT_COMMIT`), `autoDeployTrigger: off` *(prevents accidental free-plan disk resets on non-release commits)*
 - **Required Env Vars:**
@@ -30,7 +30,7 @@ Because both public hosts return edge-level `404` responses, configuration edits
   - `ENABLE_LIVE_TRADING=false`
   - `DATA_SOURCE=auto` *(note: `wsgi.py` / config refuses startup if `DATA_SOURCE=fixture` in production)*
   - `WEBAPP_SECRET_KEY` (mandatory >=32-char secret in production; `generateValue: true`)
-  - `WEBAPP_ADMIN_PASSWORD_HASH` (required if mandatory UI auth is enabled)
+  - `WEBAPP_ADMIN_PASSWORD_HASH` (declared in `render.yaml` with `sync: false`; mandatory valid Werkzeug `scrypt`/`pbkdf2` hash in production unless `WEBAPP_AUTH_ENABLED=false` — validated at startup by `wsgi.check_production_auth()`, and no real credentials/hashes stored in Git)
   - `CORS_ALLOWED_ORIGINS=https://stockpredictionpython.vercel.app` (exact origin; no wildcards)
 
 ### Static Frontend (`vercel.json`)

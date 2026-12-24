@@ -12,9 +12,20 @@ Responses are always JSON. No endpoint ever returns a Python traceback.
 
 ## Authentication
 
-The prediction and backtest endpoints are **unauthenticated** — they are
-read-only analysis over public market data and carry the same trust model as
-the CLI (bind to `127.0.0.1`, single user).
+The prediction and backtest endpoints are unauthenticated in **local development**
+(`WEBAPP_AUTH_ENABLED=false`) — they are read-only analysis over public market
+data and carry the same trust model as the CLI (bind to `127.0.0.1`, single user).
+
+In **production** (`FLASK_ENV=production` or `RENDER=true`), authentication defaults
+to **enabled** (`WEBAPP_AUTH_ENABLED=true`):
+- Browser sessions authenticate via `POST /login` or `POST /api/v2/auth/login`
+  against `WEBAPP_ADMIN_PASSWORD_HASH` (a Werkzeug `scrypt` or `pbkdf2` hash
+  supplied via deployment secrets; validated on startup by `wsgi.py` and
+  fail-closed with `503 misconfigured` if missing or malformed).
+- Scripts/CLI callers can authenticate via `X-API-Key: <WEBAPP_API_KEY>` or
+  `Authorization: Bearer <WEBAPP_API_KEY>`.
+- All `/api/v2/*` routes except `/api/v2/auth/*` (and `/api/health`) reject
+  unauthenticated callers with `401 unauthorized`.
 
 **No `/api/*` endpoint can place a trade of any kind**, and `/api/v2` places
 **paper** orders only (`/api/v2/paper/order`). Live trading is reachable only

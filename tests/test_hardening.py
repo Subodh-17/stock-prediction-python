@@ -189,9 +189,20 @@ def test_broker_rejects_unknown_action_without_any_network_call(which):
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def isolated_trading(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import market_data
     monkeypatch.setattr(config, "TRADE_LOG_PATH", str(tmp_path / "trades.csv"))
     monkeypatch.setattr(config, "PAPER_PORTFOLIO_PATH", str(tmp_path / "portfolio.json"))
     monkeypatch.setattr(config, "PAPER_STARTING_CASH", 100_000.0)
+    class _StubSvc:
+        def get_quote(self, sym, force=False):
+            return market_data.Quote(
+                provider="stub", symbol=sym, exchange="US/UNSPECIFIED", price=100.0,
+                currency="USD", freshness="delayed", data_type="delayed", delay_seconds=900.0,
+                source_ts=datetime.now(timezone.utc).isoformat(),
+            )
+    monkeypatch.setattr(market_data, "_service", _StubSvc())
+    monkeypatch.setattr(market_data, "get_service", lambda: _StubSvc())
     return tmp_path
 
 

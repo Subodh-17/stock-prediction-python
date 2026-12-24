@@ -189,3 +189,119 @@ def test_render_generation_guard_drops_stale_rejection_and_target_sizes_pass(bro
         assert pg.console_errors == []
     finally:
         ctx.close()
+
+
+def test_p2_transient_status_failure_preserves_active_job_and_recovers(browser, base_url):
+    ctx, pg = _new_page(
+        browser, base_url,
+        gate_rules=[
+            {"substr": "/api/v2/jobs/job-blip", "tag": "poll-blip-1", "remaining": 1},
+            {"substr": "/api/v2/jobs/job-blip", "tag": "poll-blip-2", "remaining": 1},
+        ],
+    )
+    try:
+        pg.route("**/api/v2/forecast", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"id": "job-blip"})))
+        pg.route("**/api/v2/forecast/result?key=key-blip", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(_fc_payload(price=295.00, period_start="2026-08-01"))))
+
+        _seed_storage(pg, base_url)
+        pg.goto(base_url + "/#/forecast", wait_until="domcontentloaded")
+        wait_js(pg, "Boolean(document.getElementById('run'))")
+        pg.click("#run")
+
+        wait_js(pg, "window.__pendingCount('poll-blip-1') === 1", what="first poll entered")
+        _release(pg, "poll-blip-1", 502, {"error": "bad_gateway", "message": "temporary upstream"})
+
+        # A single transient status-check error must NOT wipe ws.activeJob and must retry automatically.
+        wait_js(pg, "window.__pendingCount('poll-blip-2') === 1", what="retried poll after 502")
+        saved = pg.evaluate("JSON.parse(sessionStorage.getItem('ws.activeJob'))")
+        assert saved and saved["id"] == "job-blip"
+
+        _release(pg, "poll-blip-2", 200, {"id": "job-blip", "status": "done", "result_key": "key-blip"})
+        wait_js(pg, "document.querySelector('main').innerText.includes('295.00')", what="recovered job completed")
+        assert pg.evaluate("sessionStorage.getItem('ws.activeJob')") is None
+        assert not pg.is_disabled("#run")
+        assert pg.is_disabled("#cancel")
+        assert pg.console_errors == []
+    finally:
+        ctx.close()
+
+
+def test_p2_stale_run_failure_does_not_clear_newer_active_job(browser, base_url):
+    ctx, pg = _new_page(
+        browser, base_url,
+        gate_rules=[
+            {"substr": "/api/v2/forecast", "tag": "post-stale-1", "remaining": 1},
+            {"substr": "/api/v2/jobs/job-new-2", "tag": "poll-new-2", "remaining": 1},
+        ],
+    )
+    try:
+        pg.route("**/api/v2/forecast", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"id": "job-new-2"})))
+        pg.route("**/api/v2/jobs/job-new-2", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"id": "job-new-2", "status": "done", "result_key": "key-new-2"})))
+        pg.route("**/api/v2/forecast/result?key=key-new-2", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(_fc_payload(price=312.00, period_start="2026-09-01"))))
+
+        _seed_storage(pg, base_url)
+        pg.goto(base_url + "/#/forecast", wait_until="domcontentloaded")
+        wait_js(pg, "Boolean(document.getElementById('run'))")
+
+        pg.click("#run")
+        wait_js(pg, "window.__pendingCount('post-stale-1') === 1")
+        pg.click('.rail nav a[href="#/alerts"]')
+        wait_js(pg, "Boolean(document.getElementById('al-freq'))")
+        pg.click('.rail nav a[href="#/forecast"]')
+        wait_js(pg, "Boolean(document.getElementById('run')) && !document.getElementById('run').disabled")
+
+        pg.click("#run")
+        wait_js(pg, "window.__pendingCount('poll-new-2') === 1")
+        _release(pg, "post-stale-1", 500, {"error": "stale_failure"})
+        wait_js(pg, "window.__pendingCount('post-stale-1') === 0")
+        pg.evaluate("() => new Promise(r => setTimeout(r, 0))")
+
+        active = pg.evaluate("JSON.parse(sessionStorage.getItem('ws.activeJob'))")
+        assert active and active["id"] == "job-new-2"
+        assert pg.is_disabled("#run")
+        assert not pg.is_disabled("#cancel")
+
+        _release(pg, "poll-new-2", 200, {"id": "job-new-2", "status": "done", "result_key": "key-new-2"})
+        wait_js(pg, "document.querySelector('main').innerText.includes('312.00')")
+        assert pg.evaluate("sessionStorage.getItem('ws.activeJob')") is None
+        assert not pg.is_disabled("#run")
+        assert pg.console_errors == []
+    finally:
+        ctx.close()
+
+
+def test_p2_resume_after_15m_claims_finished_job_and_reload_keeps_run_enabled(browser, base_url):
+    ctx, pg = _new_page(browser, base_url)
+    try:
+        pg.route("**/api/v2/jobs/job-aged-done", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"id": "job-aged-done", "status": "done", "result_key": "key-aged-done"})))
+        pg.route("**/api/v2/forecast/result?key=key-aged-done", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(_fc_payload(price=298.50, period_start="2026-08-15"))))
+        pg.route("**/api/v2/forecast/result?key=old-fkey", lambda r: r.fulfill(status=404, content_type="application/json", body=json.dumps({"error": "not_found"})))
+
+        _seed_storage(pg, base_url, fkey="old-fkey")
+        # Active job older than 15 minutes must still be checked once and claimed if already finished.
+        pg.evaluate("""() => {
+            sessionStorage.setItem('ws.activeJob', JSON.stringify({
+                id: 'job-aged-done',
+                symbol: 'AAPL',
+                t0: Date.now() - (20 * 60 * 1000),
+            }));
+        }""")
+        pg.goto(base_url + "/#/forecast", wait_until="domcontentloaded")
+        wait_js(pg, "document.querySelector('main').innerText.includes('298.50')", what="finished >15m job claimed on reload")
+        assert pg.evaluate("sessionStorage.getItem('ws.activeJob')") is None
+        assert not pg.is_disabled("#run")
+        assert pg.is_disabled("#cancel")
+
+        # Reload with an active job that fails persistently (502 x 4) AND a stale ws.fkey -> #run must NOT stay permanently disabled
+        pg.route("**/api/v2/jobs/job-persistent-err", lambda r: r.fulfill(status=502, content_type="application/json", body=json.dumps({"error": "upstream", "message": "down"})))
+        pg.evaluate("""() => {
+            sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: 'AAPL', key: 'old-fkey' }));
+            sessionStorage.setItem('ws.activeJob', JSON.stringify({ id: 'job-persistent-err', symbol: 'AAPL', t0: Date.now() }));
+        }""")
+        pg.reload(wait_until="domcontentloaded")
+        wait_js(pg, "Boolean(document.getElementById('run')) && !document.getElementById('run').disabled", what="run button re-enabled after persistent failure on reload")
+        assert pg.evaluate("JSON.parse(sessionStorage.getItem('ws.activeJob')).id") == "job-persistent-err"
+        unexpected_errors = [e for e in pg.console_errors if "502 (Bad Gateway)" not in e]
+        assert unexpected_errors == []
+    finally:
+        ctx.close()

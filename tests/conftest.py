@@ -26,6 +26,9 @@ def _isolated_live_order_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RESEARCH_PATH", str(tmp_path / "research.json"))          # Sprint 6
     for name in ("WATCHLIST_LEGACY_PATH", "SCREENER_PRESETS_LEGACY_PATH", "ALERTS_LEGACY_PATH", "RESEARCH_LEGACY_PATH"):
         monkeypatch.setattr(config, name, "")
+    from data_sources import upstox_source
+    monkeypatch.setattr(upstox_source, "INSTRUMENT_CACHE_PATH", str(tmp_path / "upstox_instruments_cache.json"))
+    monkeypatch.setattr(upstox_source, "TOKEN_CACHE_PATH", str(tmp_path / "upstox_token_cache.json"))
 
 
 @pytest.fixture(autouse=True)

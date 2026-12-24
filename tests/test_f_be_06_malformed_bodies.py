@@ -1,4 +1,5 @@
 """Regression tests for F-BE-06: malformed/non-object JSON bodies and scalar type safety on /api/v2/*."""
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -24,10 +25,11 @@ def v2_env(tmp_path, monkeypatch):
 
     class StubSvc:
         def get_quote(self, sym, force=False):
+            now_ts = datetime.now(timezone.utc).isoformat()
             return SimpleNamespace(
                 price=150.0,
                 freshness="live",
-                source_ts="2026-12-01T00:00:00Z",
+                source_ts=now_ts,
                 provider="stub",
                 error=None,
                 quality_flags=[],
@@ -36,7 +38,7 @@ def v2_env(tmp_path, monkeypatch):
                 to_dict=lambda: {
                     "price": 150.0,
                     "freshness": "live",
-                    "source_ts": "2026-12-01T00:00:00Z",
+                    "source_ts": now_ts,
                     "provider": "stub",
                 },
             )

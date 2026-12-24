@@ -198,8 +198,9 @@ def test_api_daily_trade_cap_is_exact_under_concurrent_orders(api, paths, monkey
     assert statuses.count("FILLED") == 1 and statuses.count("BLOCKED") == 1
 
 
-def test_executor_paper_daily_trade_cap_is_exact_under_concurrency(paths, monkeypatch):
+def test_executor_paper_daily_trade_cap_is_exact_under_concurrency(paths, offline_market, monkeypatch):
     """C5 through trade_executor (classic /trade route and CLI paper path)."""
+    offline_market.quote_provider._raw["price"] = 100.0
     from trading.trade_executor import execute_trade_decision
     portfolio, log = paths
     monkeypatch.setattr(config, "MAX_TRADES_PER_DAY", 1)
@@ -450,7 +451,8 @@ def test_successful_api_order_response_shape_is_unchanged(api, paths):
     assert set(j["result"]) == {"status", "broker_order_id", "message"} and j["price_used"] == price
 
 
-def test_executor_paper_fill_with_failed_audit_log_reports_executed(paths, monkeypatch):
+def test_executor_paper_fill_with_failed_audit_log_reports_executed(paths, offline_market, monkeypatch):
+    offline_market.quote_provider._raw["price"] = 100.0
     from trading.trade_executor import execute_trade_decision
     real = trade_log.log_trade
     monkeypatch.setattr(trade_log, "log_trade",
