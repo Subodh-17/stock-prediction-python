@@ -1,6 +1,7 @@
 """V25 browser tests: forecast recovery after a failed request, dashboard panels, and Cosmic Market Insights."""
 import json
 import os
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -100,3 +101,91 @@ def test_cosmic_page_keeps_the_disclaimer_when_the_server_fails(page):
     page.goto(page.base + "/#/cosmic")
     _main_has(page, "Planet positions are unavailable.", "the failure is explained")
     assert page.is_visible("#cz-disclaimer") and page.locator(".cz-wheel").count() == 0
+
+
+# ------------------------------------------------------------------------------------------------------------- dashboard
+def _quote(symbol, price, prev=100.0, freshness="delayed", **extra):
+    return {"symbol": symbol, "exchange": "US/UNSPECIFIED", "currency": "USD", "price": price, "prev_close": prev, "low": 90.0, "high": 110.0,
+            "freshness": freshness, "is_stale": freshness == "stale", "provider": "test", "source_ts": "2026-01-05T15:00:00+00:00", **extra}
+
+
+def _dashboard(pg, watch, portfolio=None, alerts=None):
+    """Route every dashboard source. `watch` holds the quotes of the default watchlist; the tape is empty."""
+    def quotes(r):
+        asked = parse_qs(urlparse(r.request.url).query)["symbols"][0].split(",")
+        found = {q["symbol"]: q for q in watch}
+        _json(200, {"quotes": [found.get(s) or (_quote(s, 105.0) if s.startswith("^") else _quote(s, None, freshness="unavailable")) for s in asked]})(r)
+    pg.route("**/api/v2/quotes?*", quotes)
+    pg.route("**/api/v2/watchlists", _json(200, {"default_id": "w", "revision": 1, "limits": {}, "watchlists": [
+        {"id": "w", "name": "Main", "symbols": [q["symbol"] for q in watch], "count": len(watch), "revision": 1, "is_default": True}]}))
+    pg.route("**/api/v2/portfolio", portfolio or _json(200, {"cash": 1000.0, "currency": "USD", "equity_available": True, "equity_estimate": 1000.0,
+                                                            "incomplete": False, "positions": [], "trades_today": 0}))
+    pg.route("**/api/v2/alerts?*", alerts or _json(200, {"alerts": [], "history": [], "last_run": None}))
+    pg.goto(pg.base + "/#/overview")
+
+
+def _panel(pg, title):
+    return pg.locator("section.pan", has=pg.locator("h2", has_text=title))
+
+
+def test_movers_rank_only_current_quotes_and_say_what_they_cover(page):
+    _dashboard(page, [_quote("UPA", 101.0), _quote("UPB", 109.0), _quote("DOWN", 95.0), _quote("FLAT", 100.0), _quote("OLD", 150.0, freshness="stale")])
+    _main_has(page, "4 symbols ranked.", "movers")
+    movers = _panel(page, "Gainers and losers")
+    assert movers.locator("li a").all_inner_texts() == ["UPB", "UPA", "DOWN"]
+    assert "Not the whole market" in movers.inner_text() and "Delayed" in movers.locator("li").first.inner_text()
+
+
+def test_index_band_shows_level_change_range_and_freshness(page):
+    _dashboard(page, [_quote("UPA", 101.0)])
+    page.wait_for_selector(".ov-index")
+    assert page.locator(".ov-index").count() == 6
+    first = page.locator(".ov-index").first
+    assert all(t in first.inner_text() for t in ("S&P 500", "105.00", "+5.00%", "Delayed"))
+    assert first.locator(".ov-range").get_attribute("aria-label") == "Day range 90.00 to 110.00"
+    assert first.locator(".ov-range i").get_attribute("style") == "left:75.0%"
+
+
+def test_a_position_at_break_even_shows_neither_gain_nor_loss(page):
+    body = {"cash": 900.0, "currency": "USD", "equity_available": True, "equity_estimate": 1000.0, "incomplete": False, "trades_today": 1, "starting_cash_config": 1000.0,
+            "retrieved_ts": "2026-01-05T15:00:00+00:00", "live_account": {"connected_via_this_ui": False, "message": ""}, "positions": [
+                {"symbol": "UPA", "quantity": 1, "currency": "USD", "avg_entry": 100.0, "price": 100.0, "market_value": 100.0, "unrealized_pnl": -0.0000001, "quote_freshness": "delayed"}]}
+    _dashboard(page, [_quote("UPA", 100.0)], portfolio=_json(200, body))
+    _main_has(page, "Unrealized gain or loss", "portfolio summary")
+    assert "■ USD 0.00" in _panel(page, "Paper portfolio").inner_text()
+    page.goto(page.base + "/#/portfolio")
+    _main_has(page, "■ USD 0.00", "the positions table")
+    assert "▼" not in page.inner_text("main table")
+
+
+def test_an_unpriced_position_is_never_summed(page):
+    body = {"cash": 900.0, "currency": None, "equity_available": False, "equity_estimate": None, "equity_reason": "No usable quote for UPA.", "incomplete": True, "trades_today": 1,
+            "positions": [{"symbol": "UPA", "currency": "USD", "unrealized_pnl": None, "quote_freshness": "unavailable"}]}
+    _dashboard(page, [_quote("UPA", 100.0)], portfolio=_json(200, body))
+    _main_has(page, "No usable quote for UPA.", "the reason")
+    assert _panel(page, "Paper portfolio").inner_text().count("Not available") == 2
+
+
+def test_one_failing_panel_does_not_hide_the_others_and_can_be_retried(page):
+    calls = []
+
+    def alerts(r):
+        calls.append(1)
+        _json(*((503, {"error": "storage", "message": "Alerts file is busy."}) if len(calls) == 1 else (200, {"history": [
+            {"symbol": "UPA", "description": "Price above 100", "bar": "2026-01-02"}], "last_run": None, "alerts": [{"enabled": True}, {"enabled": False}]})))(r)
+    _dashboard(page, [_quote("UPA", 101.0)], alerts=alerts)
+    _main_has(page, "Alerts file is busy.", "the failed panel")
+    assert "Estimated value" in page.inner_text("main") and page.locator(".ov-index").count() == 6
+    _panel(page, "Alerts").locator("button", has_text="Retry").click()
+    _main_has(page, "1 of 2 alerts are on.", "the retried panel")
+    assert "Price above 100" in _panel(page, "Alerts").inner_text()
+
+
+@pytest.mark.parametrize("freshness, is_open", [("stale", True), ("delayed", False)])
+def test_quote_details_open_by_themselves_only_when_something_is_wrong(page, freshness, is_open):
+    page.route("**/api/v2/quote?*", _json(200, _quote("AAPL", 101.0, freshness=freshness)))
+    _dashboard(page, [_quote("AAPL", 101.0, freshness=freshness)])
+    page.fill("#sym", "AAPL")
+    page.press("#sym", "Enter")
+    page.wait_for_selector(".ov-quote", state="attached")
+    page.wait_for_function("open => document.querySelector('.ov-quote').open === open", arg=is_open)
