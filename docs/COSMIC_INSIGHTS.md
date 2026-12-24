@@ -38,4 +38,5 @@ A disk snapshot made by you or your host is outside the app's control.
 ## What the chart leaves out
 
 Without a birth time, time zone and coordinates the page shows no ascendant, and it says which details are missing. A
-missing time also makes the Moon's position approximate. A clock time that was skipped by daylight saving is refused.
+missing time can also leave two possible signs for the Moon, and both are shown. A clock time
+that was skipped by daylight saving is refused.
