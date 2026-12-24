@@ -197,3 +197,15 @@ def test_importing_wsgi_in_production_refuses_an_unsafe_setup(monkeypatch, env, 
     monkeypatch.delitem(sys.modules, "wsgi", raising=False)
     with pytest.raises(RuntimeError, match=message):
         importlib.import_module("wsgi")
+
+
+# ---------------------------------------------------------------------------------- release archives hold no user data
+def test_a_release_archive_never_contains_saved_user_data():
+    from scripts import package_release
+    stores = [line.strip() for line in open(os.path.join(ROOT, ".gitignore"), encoding="utf-8")
+              if line.startswith(".") and line.strip().endswith(".json") and "*" not in line]
+    assert ".cosmic_profile.json" in stores and ".watchlists.json" in stores
+    for name in stores:
+        assert package_release.excluded(name) and package_release.excluded(name + ".bak"), name
+    assert package_release.excluded("backups/workstation-backup.json")
+    assert not package_release.excluded("cosmic/profile.py")
