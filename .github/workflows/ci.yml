@@ -51,6 +51,8 @@ jobs:
             tests/test_v24_health_commit.py \
             tests/test_v24_shell_parity.py \
             tests/test_v24_vercel_headers.py \
+            tests/test_v25_platform_hardening.py \
+            tests/test_v25_cosmic.py \
             tests/test_s2_ui_integrity.py \
             tests/test_v19_static_analysis.py
 
@@ -86,6 +88,7 @@ jobs:
           pytest -p no:cacheprovider -rfEs \
             tests/test_v24_render_race.py \
             tests/test_phase2_ui_contracts.py \
+            tests/test_v25_ui_e2e.py \
             tests/test_ux1_shell_e2e.py::test_stage22c_landmarks_topbar_pills_and_portfolio_ux \
             tests/test_ux1_shell_e2e.py::test_stage22d_screener_alerts_backtest_settings_ai_and_health_ergonomics \
             | tee "$RUNNER_TEMP/browser.txt"

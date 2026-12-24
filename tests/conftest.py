@@ -24,6 +24,7 @@ def _isolated_live_order_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SCREENER_PRESETS_PATH", str(tmp_path / "screener_presets.json"))
     monkeypatch.setattr(config, "ALERTS_PATH", str(tmp_path / "alerts.json"))
     monkeypatch.setattr(config, "RESEARCH_PATH", str(tmp_path / "research.json"))          # Sprint 6
+    monkeypatch.setattr(config, "COSMIC_PROFILE_PATH", str(tmp_path / "cosmic_profile.json"))
     for name in ("WATCHLIST_LEGACY_PATH", "SCREENER_PRESETS_LEGACY_PATH", "ALERTS_LEGACY_PATH", "RESEARCH_LEGACY_PATH"):
         monkeypatch.setattr(config, name, "")
     from data_sources import upstox_source

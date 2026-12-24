@@ -90,7 +90,7 @@ def smoke_test_server(py):
             except Exception:
                 time.sleep(1)
         if ok:
-            for path in ("/", "/api/health", "/api/v2/meta", "/api/v2/health", "/api/v2/ai/status", "/static/ws.js", "/static/ws.css"):
+            for path in ("/", "/api/health", "/api/v2/meta", "/api/v2/health", "/api/v2/ai/status", "/static/ws.js", "/static/ws.css", "/static/cosmic.js", "/static/cosmic.css"):
                 try:
                     results[path] = urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10).status
                 except Exception as e:

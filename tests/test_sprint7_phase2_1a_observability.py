@@ -223,6 +223,7 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
         "public/static/theme-init.js": b"ti",
         "webapp/static/ws.js": b"js",
         "webapp/static/ws.css": b"css",
+        **{f"{d}/static/cosmic.{e}": b"cz" for d in ("public", "webapp") for e in ("js", "css")},
     }
 
     def run_check(host_responses, *extra_args):
@@ -241,6 +242,8 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
         "/static/ws.js": (200, b"js"),
         "/static/ws.css": (200, b"css"),
         "/static/theme-init.js": (200, b"ti"),
+        "/static/cosmic.js": (200, b"cz"),
+        "/static/cosmic.css": (200, b"cz"),
         "/api/health": (200, b'{"status":"ok","service":"stock-prediction-ensemble"}'),
         "/api/v2/auth/status": (200, b'{"auth_enabled":true,"authenticated":false,"csrf_token":"tok123"}'),
         "/api/v2/meta": (401, b'{"error":"unauthorized","message":"Authentication required."}'),

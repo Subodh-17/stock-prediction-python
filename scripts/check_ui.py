@@ -19,6 +19,8 @@ def check(path, label=""):
 html = check("/", "Main page (workstation)")
 check("/static/ws.css", "ws.css")
 check("/static/ws.js", "ws.js")
+check("/static/cosmic.js", "cosmic.js")
+check("/static/cosmic.css", "cosmic.css")
 check("/api/v2/health", "API health")
 check("/api/v2/meta", "API meta")
 

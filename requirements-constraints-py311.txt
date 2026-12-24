@@ -17,6 +17,7 @@ absl-py==2.5.0
 annotated-types==0.8.0
 anthropic==1.6.0
 anyio==4.14.2
+astronomy-engine==2.1.19
 astunparse==1.6.3
 beautifulsoup4==4.15.0
 blinker==1.9.0

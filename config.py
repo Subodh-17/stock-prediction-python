@@ -529,6 +529,8 @@ FUNDAMENTALS_CONCURRENCY = max(1, min(6, int(_env_float("FUNDAMENTALS_CONCURRENC
 # Research notes / theses / snapshots: one JSON document (json_store), in WORKSTATION_DATA_DIR like the other stores.
 RESEARCH_PATH = _data_file("RESEARCH_PATH", ".research.json")
 RESEARCH_LEGACY_PATH = _legacy_file("RESEARCH_PATH", ".research.json")
+# Cosmic Market Insights: the optional birth profile. Sensitive, so it has no .bak copy and is never in the backup file.
+COSMIC_PROFILE_PATH = _data_file("COSMIC_PROFILE_PATH", ".cosmic_profile.json")
 RESEARCH_MAX_BYTES = int(_env_float("RESEARCH_MAX_BYTES", 1_000_000))          # whole document, serialised
 RESEARCH_MAX_NOTES = int(_env_float("RESEARCH_MAX_NOTES", 1000))
 RESEARCH_MAX_NOTES_PER_SYMBOL = int(_env_float("RESEARCH_MAX_NOTES_PER_SYMBOL", 200))
