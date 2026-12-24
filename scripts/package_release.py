@@ -14,12 +14,16 @@ FIXED_DATETIME = (2026, 1, 1, 0, 0, 0)
 
 EXCLUDE_DIRS = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".git", ".venv", "venv", "env",
-    "node_modules", "outputs", "checkpoints", ".ipynb_checkpoints", "htmlcov"
+    "node_modules", "outputs", "checkpoints", ".ipynb_checkpoints", "htmlcov", "backups"
 }
 
 EXCLUDE_GLOBS = [
     "*.pyc", "*.pyo", "*.zip", "*.log", ".env", ".env.*", "*.sqlite", "*.sqlite3", "*.db",
-    "*.keras", "*.h5", "*.pkl", ".upstox_instruments_cache_*.json", ".paper_portfolio.json",
+    "*.keras", "*.h5", "*.pkl", ".upstox_instruments_cache_*.json",
+    # Saved user data and broker tokens: never part of a release (each may have .bak, .lock or .corrupt-* siblings).
+    ".paper_portfolio.json*", ".cosmic_profile.json*", ".watchlists.json*", ".screener_presets.json*", ".alerts.json*",
+    ".research.json*", ".live_order_ledger.json*", ".ai_monthly_spend.json*", ".upstox_token_cache.json*",
+    ".groww_token_cache.json*",
     ".coverage", "*.swp", ".DS_Store", "Thumbs.db",
     "*.manifest.json", "*.sha256", "*.sha512", "*.md5", "*.sig", "*.tar", "*.tar.gz", "*.tgz"
 ]
