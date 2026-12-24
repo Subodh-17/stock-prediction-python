@@ -300,6 +300,37 @@ resp = client.get("/this-route-does-not-exist")
 check(resp.status_code == 404, "Unknown route -> 404")
 check(b"Traceback" not in resp.data, "404 page does not leak a Python traceback")
 
+# ---------------------------------------------------------------------------
+# Test 10: /api/health returns status, service and validated commit
+# ---------------------------------------------------------------------------
+resp = client.get("/api/health")
+check(resp.status_code == 200, "GET /api/health -> 200")
+h_json = resp.get_json()
+check(isinstance(h_json, dict) and h_json.get("status") == "ok" and "commit" in h_json,
+      "/api/health reports status=ok and commit field")
+
+# ---------------------------------------------------------------------------
+# Test 11: /api/backtest rejects malformed non-string model / weighting_mode (400)
+# ---------------------------------------------------------------------------
+with patch.object(config, "is_forecasting_enabled", return_value=True):
+    csrf_hdr = {"X-CSRF-Token": _csrf(client)}
+    resp = client.post("/api/backtest", json={"ticker": "AAPL", "model": ["lr"]}, headers=csrf_hdr)
+    check(resp.status_code == 400 and resp.get_json()["error"] == "invalid_model",
+          "POST /api/backtest rejects list model with 400 invalid_model")
+    resp = client.post("/api/backtest", json={"ticker": "AAPL", "weighting_mode": {"w": 1}}, headers=csrf_hdr)
+    check(resp.status_code == 400 and resp.get_json()["error"] == "invalid_weighting_mode",
+          "POST /api/backtest rejects dict weighting_mode with 400 invalid_weighting_mode")
+
+# ---------------------------------------------------------------------------
+# Test 12: /api/v2/portfolio and /api/v2/risk handle empty & valid cash safely
+# ---------------------------------------------------------------------------
+resp = client.get("/api/v2/portfolio")
+check(resp.status_code == 200 and "equity_available" in resp.get_json(),
+      "GET /api/v2/portfolio exposes equity_available contract")
+resp = client.get("/api/v2/risk")
+check(resp.status_code == 200 and "equity_available" in resp.get_json(),
+      "GET /api/v2/risk exposes equity_available contract")
+
 print(f"\n========================================")
 print(f"ALL {n_pass} WEBAPP TESTS PASSED")
 print(f"========================================")

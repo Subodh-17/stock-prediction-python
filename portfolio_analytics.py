@@ -101,6 +101,34 @@ def _r(x, nd=6):
     return None if x is None or not isinstance(x, (int, float)) or not math.isfinite(x) else round(float(x), nd)
 
 
+def is_usable_quote(q_dict: Optional[dict]) -> bool:
+    """True when a serialized quote dict carries a finite positive price that is neither stale nor unavailable."""
+    if not isinstance(q_dict, dict):
+        return False
+    px = q_dict.get("price")
+    return (
+        px is not None
+        and not isinstance(px, bool)
+        and isinstance(px, (int, float))
+        and math.isfinite(px)
+        and px > 0
+        and q_dict.get("freshness") not in ("unavailable", "stale")
+    )
+
+
+def resolve_symbol_currency(symbol: str, q_dict: Optional[dict] = None, inst=None) -> Optional[str]:
+    """Resolve a symbol's trading currency from quote metadata, instrument hint, or US market fallback."""
+    cur = q_dict.get("currency") if isinstance(q_dict, dict) else None
+    if cur:
+        return cur
+    if inst is None:
+        try:
+            inst = market_data.resolve_instrument(symbol)
+        except market_data.InvalidSymbol:
+            return None
+    return inst.currency_hint or ("USD" if _market(inst) == "US" else None)
+
+
 # --------------------------------------------------------------------------------------------------------- holdings
 def holdings_snapshot(state: dict, svc) -> dict:
     """Positions valued at their latest usable quote. Exact: quantities, average cost, cost basis (from the paper state).
@@ -121,11 +149,11 @@ def holdings_snapshot(state: dict, svc) -> dict:
         try:
             inst = market_data.resolve_instrument(sym)
             exch, mkt, tz = inst.exchange, _market(inst), inst.timezone
-            currency = q.get("currency") or inst.currency_hint or ("USD" if mkt == "US" else None)
+            currency = resolve_symbol_currency(sym, q, inst=inst)
         except market_data.InvalidSymbol:
             inst, exch, mkt, tz, currency = None, None, None, None, None
         avg = float(state["avg_price"].get(sym, 0.0)) or None
-        usable = q.get("price") is not None and q.get("freshness") not in ("unavailable", "stale") and q["price"] > 0
+        usable = is_usable_quote(q)
         px = float(q["price"]) if usable else None
         prev = q.get("prev_close") if usable and q.get("prev_close") and q["prev_close"] > 0 else None
         mv = qty * px if px is not None else None

@@ -1398,12 +1398,14 @@ def api_backtest():
     epochs, err = _validate_epochs(data.get("epochs"))
     if err:
         return err
-    model = data.get("model") or "ensemble"
-    if model not in _VALID_API_MODELS:
+    raw_model = data.get("model")
+    model = "ensemble" if (raw_model is None or raw_model == "") else raw_model
+    if not isinstance(model, str) or model not in _VALID_API_MODELS:
         return jsonify({"error": "invalid_model",
                          "message": f"'model' must be one of {sorted(_VALID_API_MODELS)}."}), 400
-    weighting_mode = data.get("weighting_mode") or "auto"
-    if weighting_mode not in ("auto", "fixed", "dynamic"):
+    raw_mode = data.get("weighting_mode")
+    weighting_mode = "auto" if (raw_mode is None or raw_mode == "") else raw_mode
+    if not isinstance(weighting_mode, str) or weighting_mode not in ("auto", "fixed", "dynamic"):
         return jsonify({"error": "invalid_weighting_mode",
                          "message": "'weighting_mode' must be one of ['auto', 'fixed', 'dynamic']."}), 400
     dynamic_weights = str(data.get("dynamic_weights", "")).lower() in ("1", "true", "on", "yes")

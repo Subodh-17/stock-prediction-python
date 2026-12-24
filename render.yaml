@@ -9,7 +9,9 @@ services:
     # the quote pool live in process memory, so a second worker would not see the first one's jobs.
     startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
     healthCheckPath: /api/health
-    autoDeploy: true
+    # Manual/controlled release trigger only: on the free plan every deploy wipes local disk state, so
+    # accidental pushes (docs/CI) must never auto-deploy without an explicit backup & release gate.
+    autoDeployTrigger: off
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.9"

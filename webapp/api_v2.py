@@ -1081,7 +1081,7 @@ def forecast_submit():
 def job_status(job_id):
     job = forecast_service.get_job(job_id)
     if not job:
-        return _err("not_found", "Unknown job.", 404)
+        return _err("not_found", "Job was not found — if the server restarted or the job expired, run it again.", 404)
     return jsonify(_job_json(job))
 
 
@@ -1635,11 +1635,14 @@ def _broker():
     return PaperBroker()
 
 
-def _portfolio_snapshot():
+def _portfolio_snapshot_context():
+    """Return (broker, positions, meta) enforcing single-currency and usable-quote equity rules (V24-N2)."""
+    import portfolio_analytics
     from trading.brokers.paper_broker import PaperBroker
     b = PaperBroker.read_only()
     svc = market_data.get_service()
-    positions, equity = [], b.get_available_capital()
+    cash = float(b.get_available_capital())
+    positions = []
     for sym, qty in b.state["holdings"].items():
         if qty <= 0:
             continue
@@ -1647,26 +1650,69 @@ def _portfolio_snapshot():
             q = svc.get_quote(sym).to_dict()
         except Exception as e:
             q = {"price": None, "freshness": "unavailable", "source_ts": None, "provider": "unknown", "error": str(e)}
-        px = q["price"] if q.get("price") and q["freshness"] != "unavailable" else None
+        usable = portfolio_analytics.is_usable_quote(q)
+        px = float(q["price"]) if usable else None
+        ccy = portfolio_analytics.resolve_symbol_currency(sym, q)
         avg = b.get_avg_entry_price(sym)
         val = qty * px if px is not None else None
-        if val is not None:
-            equity += val
-        positions.append({"symbol": sym, "quantity": qty, "avg_entry": avg, "price": px, "market_value": val,
-                          "unrealized_pnl": (px - avg) * qty if px and avg else None,
+        positions.append({"symbol": sym, "currency": ccy, "quantity": qty, "avg_entry": avg, "price": px,
+                          "market_value": val, "unrealized_pnl": (px - avg) * qty if px and avg else None,
                           "quote_freshness": q["freshness"], "quote_source_ts": q.get("source_ts"),
                           "quote_provider": q.get("provider")})
-    return b, positions, equity
+
+    if not positions:
+        meta = {"currency": None, "equity": cash, "equity_available": True, "incomplete": False,
+                "equity_reason": None,
+                "cash_currency_note": "Paper cash is unitless until a position is opened."}
+        return b, positions, meta
+
+    priced = [p for p in positions if p["market_value"] is not None]
+    unpriced = [p["symbol"] for p in positions if p["market_value"] is None]
+    held_ccys = sorted({p["currency"] for p in positions if p["currency"]})
+    unknown_priced = [p["symbol"] for p in priced if not p["currency"]]
+
+    if len(held_ccys) > 1:
+        meta = {"currency": None, "equity": None, "equity_available": False, "incomplete": False,
+                "equity_reason": ("Holdings are in more than one currency (" + ", ".join(held_ccys)
+                                  + ") and this workstation does not convert currencies, so they cannot be added up."),
+                "cash_currency_note": "Paper cash has no currency of its own; equity is unavailable for mixed-currency holdings."}
+    elif not priced:
+        meta = {"currency": held_ccys[0] if len(held_ccys) == 1 else None, "equity": None,
+                "equity_available": False, "incomplete": True,
+                "equity_reason": "No usable quote for held position(s): " + ", ".join(unpriced[:10]) + ".",
+                "cash_currency_note": "Paper cash has no currency of its own; all holdings lack usable quotes."}
+    elif unknown_priced:
+        meta = {"currency": None, "equity": None, "equity_available": False, "incomplete": False,
+                "equity_reason": "The quote provider did not report a currency for: " + ", ".join(unknown_priced[:10]) + ".",
+                "cash_currency_note": "Paper cash has no currency of its own."}
+    else:
+        ccy = held_ccys[0]
+        eq = cash + sum(p["market_value"] for p in priced)
+        reason = (f"Partial equity in {ccy}: excluded unpriced/stale holding(s): {', '.join(unpriced[:10])}."
+                  if unpriced else None)
+        meta = {"currency": ccy, "equity": eq, "equity_available": True, "incomplete": bool(unpriced),
+                "equity_reason": reason,
+                "cash_currency_note": f"Paper cash has no currency of its own; counted in {ccy} alongside holdings."}
+    return b, positions, meta
+
+
+def _portfolio_snapshot():
+    b, positions, meta = _portfolio_snapshot_context()
+    return b, positions, meta["equity"]
 
 
 @bp.get("/portfolio")
 def portfolio():
-    b, positions, equity = _portfolio_snapshot()
+    b, positions, meta = _portfolio_snapshot_context()
+    equity = meta["equity"]
     from trading.trade_log import count_trades_today
     return jsonify({"kind": "PAPER (simulated) -- not a real account", "cash": b.get_available_capital(),
                     "starting_cash_config": config.PAPER_STARTING_CASH, "positions": positions,
-                    "equity_estimate": equity,
-                    "equity_note": "Positions with no usable quote are excluded from equity.",
+                    "currency": meta["currency"], "equity_estimate": equity,
+                    "equity_available": meta["equity_available"], "incomplete": meta["incomplete"],
+                    "equity_reason": meta["equity_reason"],
+                    "cash_currency_note": meta["cash_currency_note"],
+                    "equity_note": meta["equity_reason"] or "Positions with no usable quote or mixed currencies are never summed.",
                     "trades_today": count_trades_today(), "retrieved_ts": market_data.datetime.now(market_data.timezone.utc).isoformat(),
                     "live_account": {"connected_via_this_ui": False,
                                      "message": "Real broker balances are not displayed here. Live orders use the separate, gated classic flow."}})
@@ -1766,11 +1812,25 @@ def paper_order():
     if q.price is None or q.freshness in ("unavailable", "stale") or "served_cached_during_outage" in q.quality_flags:
         return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
                     f"{q.error or ''}", 409)
+    import portfolio_analytics
+    target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict(), inst=inst)
     b = _broker()
     audit_warning = None
     # Admission is one critical section (the quote was fetched above, outside it): daily-cap check, risk
     # validation against the CURRENT cash/holdings, fill and audit row cannot interleave with another order.
     with b.transaction():
+        if side == "BUY":
+            held_ccys = sorted({
+                ccy for sym, qheld in b.state["holdings"].items() if qheld > 0
+                for ccy in (portfolio_analytics.resolve_symbol_currency(sym),) if ccy
+            })
+            if len(held_ccys) > 1 or (held_ccys and (not target_ccy or target_ccy != held_ccys[0])):
+                msg = (f"Cannot buy {inst.yahoo_symbol} ({target_ccy or 'unknown currency'}) while holding "
+                       f"{', '.join(held_ccys)} positions without FX conversion.")
+                trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
+                                    predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
+                                    quantity=qty, order_value=qty * q.price, status="BLOCKED", message=msg)
+                return _err("mixed_currency" if target_ccy else "unknown_currency", msg, 409)
         try:
             risk_manager.check_daily_trade_limit()
             held = b.get_position(inst.yahoo_symbol)
@@ -1793,8 +1853,8 @@ def paper_order():
                        security.redact(f"{type(e).__name__}: {e}"))
             audit_warning = (f"The order result is {res['status']}, but it could not be written to the audit log "
                              f"({type(e).__name__}). Today's trade count may be understated.")
-    out = {"simulated": True, "result": res, "price_used": q.price, "quote_freshness": q.freshness,
-           "quote_source_ts": q.source_ts, "quote_provider": q.provider}
+    out = {"simulated": True, "currency": target_ccy, "result": res, "price_used": q.price,
+           "quote_freshness": q.freshness, "quote_source_ts": q.source_ts, "quote_provider": q.provider}
     if audit_warning:
         out["audit_log_warning"] = audit_warning
     return jsonify(out)
@@ -1804,10 +1864,12 @@ def paper_order():
 def risk():
     import numpy as np
     from trading.trade_log import count_trades_today
-    b, positions, equity = _portfolio_snapshot()
+    b, positions, meta = _portfolio_snapshot_context()
+    equity = meta["equity"]
     svc = market_data.get_service()
+    weights_valid = equity is not None and equity > 0
     for p in positions:
-        p["weight_pct"] = (p["market_value"] / equity * 100) if p["market_value"] and equity else None
+        p["weight_pct"] = (p["market_value"] / equity * 100) if weights_valid and p["market_value"] is not None else None
         try:
             bars = svc.get_history(p["symbol"], "1y")["bars"]
             c = np.array([x["c"] for x in bars])
@@ -1817,9 +1879,14 @@ def risk():
             p["max_drawdown_1y_pct"] = float(dd * 100)
         except Exception:  # noqa: BLE001 - risk page must still render
             p["vol_annualized_pct"] = p["max_drawdown_1y_pct"] = None
-    return jsonify({"equity_estimate": equity, "cash": b.get_available_capital(),
-                    "cash_weight_pct": (b.get_available_capital() / equity * 100) if equity else None,
-                    "largest_position_pct": max([p["weight_pct"] or 0 for p in positions], default=0),
+    weights = [p["weight_pct"] for p in positions if p["weight_pct"] is not None]
+    largest = max(weights) if (weights_valid and weights) else None
+    cash_val = b.get_available_capital()
+    return jsonify({"currency": meta["currency"], "equity_estimate": equity,
+                    "equity_available": meta["equity_available"], "incomplete": meta["incomplete"],
+                    "equity_reason": meta["equity_reason"], "cash": cash_val,
+                    "cash_weight_pct": (cash_val / equity * 100) if weights_valid else None,
+                    "largest_position_pct": largest,
                     "positions": positions,
                     "limits": {"max_position_pct_of_capital": config.MAX_POSITION_PCT * 100,
                                "max_order_value": config.MAX_ORDER_VALUE, "max_trades_per_day": config.MAX_TRADES_PER_DAY,
@@ -1832,24 +1899,41 @@ def risk():
 
 @bp.get("/risk/size")
 def risk_size():
+    import portfolio_analytics
     from trading import risk_manager
     raw, _ = _symbol()
     try:
         risk_pct, stop_pct = float(request.args["risk_pct"]), float(request.args["stop_pct"])
     except (KeyError, ValueError):
         raise _Bad("risk_pct and stop_pct (percent numbers) are required")
-    if not (0 < risk_pct <= 10 and 0 < stop_pct <= 50):
+    if not (math.isfinite(risk_pct) and math.isfinite(stop_pct)) or not (0 < risk_pct <= 10 and 0 < stop_pct <= 50):
         raise _Bad("risk_pct must be in (0,10] and stop_pct in (0,50]")
     q = market_data.get_service().get_quote(raw)
-    if q.price is None or q.price <= 0:
-        return _err("no_quote", f"No positive quote available ({q.price}): {q.error or ''}", 409)
-    b, _, equity = _portfolio_snapshot()
+    if not portfolio_analytics.is_usable_quote(q.to_dict()):
+        return _err("no_quote", f"No positive usable quote available ({q.price}, {q.freshness}): {q.error or ''}", 409)
+    target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict())
+    if not target_ccy:
+        return _err("unknown_currency", f"Currency could not be determined for {raw}.", 409)
+    b, positions, equity = _portfolio_snapshot()
+    held_ccys = sorted({
+        ccy for p in positions
+        for ccy in (p.get("currency") or portfolio_analytics.resolve_symbol_currency(p["symbol"]),) if ccy
+    })
+    if len(held_ccys) > 1:
+        return _err("mixed_currency", f"Holdings are in more than one currency ({', '.join(held_ccys)}) and cannot be sized together without FX conversion.", 409)
+    if held_ccys and held_ccys[0] != target_ccy:
+        return _err("mixed_currency", f"Cannot size {raw} ({target_ccy}) against existing {held_ccys[0]} holdings without FX conversion.", 409)
+    if equity is None:
+        return _err("equity_unavailable", "Portfolio equity is unavailable for position sizing.", 409)
     denom = q.price * stop_pct / 100
     by_risk = int(max(0.0, equity) * risk_pct / 100 // denom) if denom > 0 else 0
     cap = risk_manager.compute_order_quantity(max(0.0, b.get_available_capital()), q.price)
-    return jsonify({"price": q.price, "quote_freshness": q.freshness, "equity": equity,
-                    "quantity_by_risk": by_risk, "quantity_cap_by_limits": cap, "suggested_quantity": max(0, min(by_risk, cap)),
-                    "formula": "floor(equity * risk% / (price * stop%)), then capped by MAX_POSITION_PCT / MAX_ORDER_VALUE / cash"})
+    out = {"currency": target_ccy, "price": q.price, "quote_freshness": q.freshness, "equity": equity,
+           "quantity_by_risk": by_risk, "quantity_cap_by_limits": cap, "suggested_quantity": max(0, min(by_risk, cap)),
+           "formula": "floor(equity * risk% / (price * stop%)), then capped by MAX_POSITION_PCT / MAX_ORDER_VALUE / cash"}
+    if not positions:
+        out["cash_currency_note"] = f"Paper cash is unitless; sizing assumes cash is denominated in {target_ccy}."
+    return jsonify(out)
 
 
 # ---------------------------------------------------------------- settings (read-only)

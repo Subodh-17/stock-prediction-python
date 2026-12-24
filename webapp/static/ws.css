@@ -52,7 +52,9 @@
 
 /* ─── Reset & Base ──────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-top: 68px; }
 html, body { height: 100%; margin: 0; }
+input[type="checkbox"] { min-width: 18px; min-height: 18px; accent-color: var(--acc); cursor: pointer; }
 body {
   background: var(--bg);
   color: var(--tx);
@@ -312,9 +314,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px 8px;
+  gap: 2px 6px;
   align-items: center;
-  padding: 5px 14px;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--glass);
   backdrop-filter: blur(20px);
@@ -327,7 +329,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top form { display: flex; gap: 5px; align-items: center; }
 .top .inp, .top .btn:not(.sm) { min-height: 26px; padding-top: 2px; padding-bottom: 2px; }
 .top .inp { width: 116px; }
-.top .pill { padding: 2px 6px; }
+.top .pill { padding: 1px 7px; min-height: 24px; line-height: 20px; }
 .top .quote { gap: 4px 7px; font-size: 12px; }
 .top-right .mu { font-size: var(--fs-xs); }
 .top .quote .px { font-size: 16px; }
@@ -395,7 +397,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: var(--acc-hover);
   border-color: var(--acc-hover);
   color: var(--acc-tx);
-  box-shadow: var(--acc-glow);
 }
 .btn:focus-visible, .btn.pri:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -413,10 +414,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ─── Quick Symbol Pills ────────────────────────────────────────────────── */
 .pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   background: var(--raise);
   border: 1px solid var(--line2);
   border-radius: 12px;
-  padding: 2px 9px;
+  padding: 1px 9px;
+  line-height: 20px;
   font: 600 var(--fs-xs) var(--num);
   letter-spacing: .04em;
   cursor: pointer;
@@ -1081,6 +1086,9 @@ body.drawer-open { overflow: hidden; }
 .ticker-tape:has(:focus-visible) .ticker-viewport { overflow-x: auto; scrollbar-width: none; }
 .ticker-tape:has(:focus-visible) .tick-dup { display: none; }
 @media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+@media (prefers-reduced-motion: reduce) {
   .ticker-scroll { animation: none; }
   .ticker-viewport { overflow-x: auto; scrollbar-width: thin; }
   .tick-dup, .tape-toggle { display: none; }
@@ -1123,6 +1131,7 @@ kbd {
 @media (max-width: 860px) {
   .rail nav a::after { display: none; }
   .kbd-hint, .kbd-btn { display: none; }
+  .pill, .top .pill { min-height: 36px; padding: 4px 12px; }
 }
 .ticker-tape::after { right: 34px; }
 @media (prefers-reduced-motion: reduce) { .ticker-tape::after { right: 0; } }

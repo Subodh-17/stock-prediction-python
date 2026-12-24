@@ -445,7 +445,8 @@ def test_api_fill_with_failed_audit_log_is_reported_filled_with_a_warning(api, p
 def test_successful_api_order_response_shape_is_unchanged(api, paths):
     client, price = api
     j = post(client(), "/api/v2/paper/order", {"symbol": "AAPL", "side": "BUY", "quantity": 1, "confirm": True}).get_json()
-    assert set(j) == {"simulated", "result", "price_used", "quote_freshness", "quote_source_ts", "quote_provider"}
+    assert set(j) == {"simulated", "currency", "result", "price_used", "quote_freshness", "quote_source_ts", "quote_provider"}
+    assert j["currency"] == "USD"
     assert set(j["result"]) == {"status", "broker_order_id", "message"} and j["price_used"] == price
 
 
