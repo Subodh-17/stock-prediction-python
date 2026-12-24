@@ -136,7 +136,7 @@ function renderRailAuth() {
       h('button', { type: 'button', class: 'btn sm', text: 'Sign Out', onclick: async e => {
         e.target.disabled = true;
         clearTimeout(S.timers.q); S.nextRefresh = 0; abortQuoteFetch();
-        ++_forecastRestoreSeq; _forecastRestoredKey = null; clearActiveJob();
+        ++_forecastRestoreSeq; ++_forecastRunSeq; _forecastRestoredKey = null; clearActiveJob();
         try { await api('/auth/logout', {}); } catch { /* clear local state anyway */ }
         S.auth = { auth_enabled: true, authenticated: false, user: null };
         S.meta = null; META_STATE.status = 'loading'; META_STATE.error = null;
@@ -713,7 +713,7 @@ setInterval(() => { const el = $('#age'); if (!el) return;
   el.textContent = t == null ? '' : `updated ${age(t)} ago` + (S.nextRefresh ? ` · next in ${Math.max(0, Math.round((S.nextRefresh - Date.now()) / 1000))}s` : ' · auto-refresh off'); }, 1000);
 function setSymbol(sym) {
   S.symbol = sym.trim().toUpperCase(); store.set('ws.symbol', S.symbol); abortQuoteFetch();
-  ++_forecastRestoreSeq; _forecastRestoredKey = null; clearActiveJob();
+  ++_forecastRestoreSeq; ++_forecastRunSeq; _forecastRestoredKey = null; clearActiveJob();
   S.hist = null; S.quote = null; S.retrieved = 0; S.forecast = null; S.fkey = null; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } S.forecastExpired = null;
   $('#sym').value = S.symbol; renderStrip(); loadQuote(); render();
 }
@@ -2011,7 +2011,13 @@ function setActiveJob(job) {
   S.activeJob = job || null;
   try { if (job) sessionStorage.setItem('ws.activeJob', JSON.stringify(job)); else sessionStorage.removeItem('ws.activeJob'); } catch { /* ignore */ }
 }
-function clearActiveJob() { setActiveJob(null); }
+function clearActiveJob(expectedId) {
+  if (expectedId) {
+    const curJob = getActiveJob();
+    if (!curJob || curJob.id !== expectedId) return;
+  }
+  setActiveJob(null);
+}
 
 VIEWS.forecast = async root => {
   const fcState = forecastFeatureState(), fcBlocked = fcState !== 'enabled';
@@ -2042,17 +2048,13 @@ VIEWS.forecast = async root => {
   async function trackJob(jobId, reqSym, runSeq, startedAt) {
     runBtn.disabled = true; cancelBtn.disabled = false;
     cancelBtn.onclick = () => api(`/jobs/${jobId}/cancel`, {}).then(r => status.append(note('warn', r.note)));
-    const pr = await poll(jobId, status, startedAt);
-    if (pr && pr.status === '__detached__') return;
-    if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
-    const j = await api(`/jobs/${jobId}`).catch(er => {
-      if (er && er.status === 404) { const le = new Error('Job was lost (server restarted or expired) — run it again.'); le.status = 404; throw le; }
-      throw er;
-    });
-    clearActiveJob();
+    const j = await poll(jobId, status, startedAt);
+    if (j && j.status === '__detached__') return;
+    if (runSeq !== _forecastRunSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
+    clearActiveJob(jobId);
     if (j.status !== 'done') throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.'));
     const resultPayload = await api(`/forecast/result?key=${encodeURIComponent(j.result_key)}`);
-    if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut()) return;
+    if (runSeq !== _forecastRunSeq || S.symbol !== reqSym || isSignedOut()) return;
     S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; _forecastRestoredKey = j.result_key; status.replaceChildren();
     try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey })); } catch { /* private mode */ }
     if (cur() === 'forecast') { if (out.isConnected) renderForecast(out, S.forecast); else render(); } else if (FORECAST_VIEWS.has(cur())) render();
@@ -2061,51 +2063,67 @@ VIEWS.forecast = async root => {
   async function resumeIfActive() {
     const aj = getActiveJob();
     if (!aj || aj.symbol !== S.symbol || fcBlocked || isSignedOut()) return;
-    const reqSym = S.symbol; const runSeq = ++_forecastRestoreSeq;
+    const reqSym = S.symbol; const runSeq = ++_forecastRunSeq; ++_forecastRestoreSeq;
     status.replaceChildren(loading('Resuming active forecast job…'));
     try {
       await trackJob(aj.id, reqSym, runSeq, aj.t0 || Date.now());
     } catch (e) {
-      clearActiveJob();
-      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
+      if (e && e.status === 404) clearActiveJob(aj.id);
+      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
     } finally {
-      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
+      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
     }
   }
   resumeIfActive();
 
   async function run() {
-    const reqSym = S.symbol; const runSeq = ++_forecastRestoreSeq, t0 = Date.now(); _forecastRestoredKey = null;
+    const reqSym = S.symbol; const runSeq = ++_forecastRunSeq, t0 = Date.now(); ++_forecastRestoreSeq; _forecastRestoredKey = null;
+    let activeJobId = null;
     prefs.fperiod = $('#fp').value; prefs.epochs = Number($('#fe').value) || 15; store.set('ws.prefs', prefs);
     runBtn.disabled = true; out.replaceChildren(); status.replaceChildren(loading('Submitting…'));
     try {
       const job = await api('/forecast', { symbol: reqSym, period: prefs.fperiod, epochs: prefs.epochs, walk_forward: $('#fw').checked });
-      if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut()) return;
+      if (runSeq !== _forecastRunSeq || S.symbol !== reqSym || isSignedOut()) return;
+      activeJobId = job.id;
       setActiveJob({ id: job.id, symbol: reqSym, t0 });
       if (!status.isConnected) return;
       await trackJob(job.id, reqSym, runSeq, t0);
     } catch (e) {
-      clearActiveJob();
-      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
+      if (activeJobId && e && e.status === 404) clearActiveJob(activeJobId);
+      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
     } finally {
-      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
+      if (runSeq === _forecastRunSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
     }
   }
 };
 async function poll(id, box, t0Start) {
   const t0 = t0Start || Date.now(), maxWaitMs = 15 * 60 * 1000;
+  let consecutiveErrs = 0;
   for (;;) {
     if (!box.isConnected) return { status: '__detached__' };
-    if (Date.now() - t0 > maxWaitMs) throw new Error('Timed out waiting for background job.');
     let j;
-    try { j = await api(`/jobs/${id}`); }
-    catch (er) {
-      if (er && er.status === 404) { const le = new Error('Job was lost (server restarted or expired) — run it again.'); le.status = 404; throw le; }
-      throw er;
+    try {
+      j = await api(`/jobs/${id}`);
+      consecutiveErrs = 0;
+    } catch (er) {
+      if (er && er.status === 404) {
+        const le = new Error('Job was lost (server restarted or expired) — run it again.');
+        le.status = 404;
+        throw le;
+      }
+      if (er && (er.status === 401 || er.status === 403)) throw er;
+      consecutiveErrs += 1;
+      if (consecutiveErrs >= 4) throw er;
+      if (!box.isConnected) return { status: '__detached__' };
+      box.replaceChildren(h('div', {}, h('span', { class: 'spin' }),
+        `Connection hiccup (${er && er.message ? er.message : 'retry'}) — retrying (${consecutiveErrs}/3)… · ${Math.round((Date.now() - t0) / 1000)}s`));
+      await new Promise(r => setTimeout(r, 500 * consecutiveErrs));
+      continue;
     }
     if (!box.isConnected) return { status: '__detached__' };
     box.replaceChildren(h('div', {}, h('span', { class: 'spin' }), `${j.status}: ${j.stage} · ${Math.round((Date.now() - t0) / 1000)}s`));
     if (['done', 'failed', 'cancelled', 'timeout'].includes(j.status)) return j;
+    if (Date.now() - t0 > maxWaitMs) throw new Error('Timed out waiting for background job.');
     await new Promise(r => setTimeout(r, 1500));
   }
 }
@@ -3490,10 +3508,12 @@ window.addEventListener('ws-theme-changed', () => {
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !isSignedOut() && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
 $('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape();
-let _forecastRestoreSeq = 0, _forecastRestoredKey = null;
+let _forecastRestoreSeq = 0, _forecastRunSeq = 0, _forecastRestoredKey = null;
 const FORECAST_VIEWS = new Set(['overview', 'research', 'forecast', 'evaluation', 'backtest', 'ai']);
 async function restoreSavedForecast() {   // restore this tab's last forecast after reload or sign-in while signed in.
   if (isSignedOut() || !S.symbol) return;
+  const curAj = getActiveJob();
+  if (curAj && curAj.symbol === S.symbol) return;
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem('ws.fkey') || 'null'); } catch { return; }
   if (!saved || !(saved.symbol === S.symbol && saved.key)) return;
@@ -3501,12 +3521,14 @@ async function restoreSavedForecast() {   // restore this tab's last forecast af
   const reqSym = S.symbol, reqKey = saved.key, mySeq = ++_forecastRestoreSeq;
   try {
     const fc = await api(`/forecast/result?key=${encodeURIComponent(reqKey)}`);
-    if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
+    const nowAj = getActiveJob();
+    if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym || (nowAj && nowAj.symbol === reqSym)) return;
     S.forecast = fc; S.fkey = reqKey; _forecastRestoredKey = reqKey;
     // Redraw only views that read S.forecast or S.fkey: redrawing any other view wipes a form already in use (V24-N1).
     if (FORECAST_VIEWS.has(cur())) render();
   } catch (e) {
-    if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym) return;
+    const nowAj = getActiveJob();
+    if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym || (nowAj && nowAj.symbol === reqSym)) return;
     if (e && e.status === 404) {
       S.forecastExpired = { symbol: reqSym };
       try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ }

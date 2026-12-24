@@ -234,6 +234,68 @@ def classify_freshness(*, price, source_ts, data_type: str, delay_seconds: Optio
             "realtime_eligible": False, "flags": flags}
 
 
+_EXECUTABLE_FRESHNESS = {FRESHNESS_LIVE, FRESHNESS_DELAYED, FRESHNESS_EOD}
+
+
+def validate_quote_for_buy(q: Optional[Quote], *, now: Optional[datetime] = None) -> Optional[str]:
+    """Return None if *q* satisfies unified BUY freshness/timestamp policy, else a rejection message.
+
+    Rejects:
+      - unavailable quotes or invalid/non-positive prices
+      - outage-fallback cached quotes (served_cached_during_outage)
+      - stale quotes (is_stale or freshness == 'stale')
+      - unknown / unverified freshness (anything other than live / delayed / end_of_day)
+      - missing or invalid/future source timestamps
+      - quotes whose age now exceeds config.LIVE_MAX_AGE_SECONDS / DELAYED_STALE_AFTER_SECONDS / EOD limit
+    """
+    if q is None:
+        return "No usable quote (unavailable); a BUY order requires a current verified quote."
+    px = _num(getattr(q, "price", None))
+    freshness = getattr(q, "freshness", None)
+    if px is None or px <= 0 or freshness == FRESHNESS_UNAVAILABLE:
+        err = f" {q.error}" if getattr(q, "error", None) else ""
+        return f"No usable quote ({freshness or 'unavailable'}); a BUY order requires a current price.{err}"
+    flags = getattr(q, "quality_flags", None) or ()
+    if "served_cached_during_outage" in flags:
+        err = f" {q.error}" if getattr(q, "error", None) else ""
+        return f"No usable quote (cached during outage); a BUY order requires a live/delayed quote.{err}"
+    if getattr(q, "is_stale", False) or freshness == FRESHNESS_STALE:
+        return "No usable quote (stale); a BUY order requires a fresh quote within configured age limits."
+    if freshness not in _EXECUTABLE_FRESHNESS:
+        return f"No usable quote (unknown/unverified freshness: {freshness!r}); a BUY order cannot proceed."
+    raw_ts = getattr(q, "source_ts", None)
+    if raw_ts is None or (isinstance(raw_ts, str) and not raw_ts.strip()):
+        return "No usable quote (missing source timestamp); a BUY order cannot verify quote age."
+    parsed_ts = _parse_ts(raw_ts)
+    if parsed_ts is None:
+        return "No usable quote (invalid source timestamp); a BUY order cannot verify quote age."
+    check_now = now or datetime.now(timezone.utc)
+    age = (check_now - parsed_ts).total_seconds()
+    if age < -60:
+        return "No usable quote (source timestamp is in the future); a BUY order cannot verify quote age."
+
+    raw_dtype = getattr(q, "data_type", "unknown")
+    if raw_dtype in ("realtime", "delayed", "eod"):
+        eff_type = raw_dtype
+    else:
+        eff_type = {FRESHNESS_LIVE: "realtime", FRESHNESS_DELAYED: "delayed", FRESHNESS_EOD: "eod"}[freshness]
+    supplies_rt = bool(getattr(q, "provider_entitled_realtime", False)
+                       or (eff_type == "realtime" and freshness == FRESHNESS_LIVE))
+    cls = classify_freshness(
+        price=px,
+        source_ts=parsed_ts,
+        data_type=eff_type,
+        delay_seconds=getattr(q, "delay_seconds", None),
+        supplies_realtime=supplies_rt,
+        session=getattr(q, "session", None),
+        now=check_now,
+    )
+    if cls["is_stale"] or cls["freshness"] not in _EXECUTABLE_FRESHNESS:
+        return (f"No usable quote ({cls['freshness']}: age {int(max(age, 0))}s exceeds configured freshness "
+                f"threshold); a BUY order requires a fresh quote.")
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Caching, request coalescing, retries
 # ---------------------------------------------------------------------------
@@ -636,7 +698,7 @@ class YahooProvider(QuoteProvider):
             "low": _num(info.get("regularMarketDayLow") or info.get("dayLow")),
             "prev_close": _num(info.get("regularMarketPreviousClose") or info.get("previousClose")),
             "volume": _num(info.get("regularMarketVolume") or info.get("volume")),
-            "currency": cur or inst.currency_hint,
+            "currency": cur,
             "source_ts": iso_ts, "exchange_ts": iso_ts, "provider_ts": iso_ts,
             "session": session,
             "data_type": "delayed" if (delay or 0) > 0 else "unknown",
@@ -737,7 +799,7 @@ class YahooProvider(QuoteProvider):
                     "price": px, "open": _num(h.iloc[0]["Open"]),
                     "high": _num(h["High"].max()), "low": _num(h["Low"].min()), "prev_close": m_prev,
                     "volume": _num(h["Volume"].sum()),
-                    "currency": _meta_str(meta, "currency") or inst.currency_hint,
+                    "currency": _meta_str(meta, "currency"),
                     "source_ts": iso_ts, "exchange_ts": iso_ts, "provider_ts": iso_ts,
                     "session": get_exchange_session(inst),
                     "data_type": "delayed" if (eff_delay or 0) > 0 else "unknown",
@@ -764,7 +826,7 @@ class YahooProvider(QuoteProvider):
                     "price": px, "open": _num(last["Open"]),
                     "high": _num(last["High"]), "low": _num(last["Low"]),
                     "prev_close": prev, "volume": _num(last["Volume"]),
-                    "currency": _meta_str(meta, "currency") or inst.currency_hint,
+                    "currency": _meta_str(meta, "currency"),
                     "source_ts": iso_ts, "exchange_ts": iso_ts, "provider_ts": iso_ts,
                     "session": "closed",
                     "data_type": "eod", "delay_seconds": None,
@@ -786,7 +848,8 @@ class YahooProvider(QuoteProvider):
                         f_high = _num(_fast_attr(fast, "day_high"))
                         f_low = _num(_fast_attr(fast, "day_low"))
                         f_vol = _num(_fast_attr(fast, "last_volume"))
-                        f_cur = _fast_attr(fast, "currency") or inst.currency_hint
+                        f_cur = _fast_attr(fast, "currency")
+                        f_cur = f_cur.strip() if isinstance(f_cur, str) and f_cur.strip() else None
                         f_tz = _fast_attr(fast, "timezone") or inst.timezone
                         meta = _read_chart_metadata(t)
                         fast_ts_val = _fast_attr(fast, "last_trade_time") or meta.get("regularMarketTime") or ts
@@ -979,8 +1042,12 @@ class MarketDataService:
         o, h, l, px = (_num(raw.get(k)) for k in ("open", "high", "low", "price"))
         if None not in (o, h, l, px) and (h < max(o, px, l) - 1e-9 or l > min(o, px, h) + 1e-9):
             flags.append("invalid_ohlc_relationship")
+        raw_cur = raw.get("currency")
+        cur = raw_cur.strip() if isinstance(raw_cur, str) and raw_cur.strip() else None
+        if cur is None:
+            flags.append("currency_omitted_by_provider")
         return Quote(
-            provider=p.name, symbol=inst.symbol, exchange=inst.exchange, currency=raw.get("currency") or inst.currency_hint,
+            provider=p.name, symbol=inst.symbol, exchange=inst.exchange, currency=cur,
             price=_num(raw.get("price")), open=o, high=h, low=l, prev_close=_num(raw.get("prev_close")),
             volume=_num(raw.get("volume")), source_ts=src.isoformat() if src else None,
             provider_ts=prov_ts.isoformat() if prov_ts else None,

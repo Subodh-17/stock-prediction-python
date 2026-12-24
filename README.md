@@ -74,18 +74,17 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 
 ## Setup
 
-Python 3.11 (CI) or 3.12 (the Linux dependency lock). From the repository root:
+Python 3.11 (CI and Render deployment runtime). From the repository root:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate                 # Windows: .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt -r webapp/requirements.txt
-pip install -r requirements-dev.txt       # to run the tests
+pip install -r requirements.txt -r webapp/requirements.txt -c requirements-constraints-py311.txt
+pip install -r requirements-dev.txt -c requirements-constraints-py311.txt   # to run the tests
 cp .env.example .env                      # Windows: Copy-Item .env.example .env
 ```
 
-`requirements-lock.txt` / `requirements-dev-lock.txt` pin the verified Linux set;
-`requirements-lock-windows-py311-legacy.txt` is an older Windows lock. See `docs/V18_CHANGES.md` for details.
+`requirements-constraints-py311.txt` pins the verified Python 3.11 runtime/CI constraint set used by both Render (`render.yaml`) and GitHub Actions (`.github/workflows/ci.yml`). `requirements-lock.txt` / `requirements-dev-lock.txt` remain for CPython 3.12 / Linux (`numpy==2.5.4`, which requires Python >=3.12); `requirements-lock-windows-py311-legacy.txt` is the legacy V16 Windows snapshot.
 
 ## Configuration
 
@@ -117,6 +116,8 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
 | `SCREENER_CUSTOM_UNIVERSE` | empty | Optional operator-defined universe (comma-separated symbols, capped at `SCREENER_MAX_SYMBOLS`) |
 | `WEBAPP_SECRET_KEY` | random per process | Required (32+ chars) in production; `wsgi.py` refuses to start otherwise |
+| `WEBAPP_AUTH_ENABLED` | `false` locally / `true` in production | Enforces session/API-key auth across UI and `/api/*` when active |
+| `WEBAPP_ADMIN_PASSWORD_HASH` | empty | Werkzeug `scrypt`/`pbkdf2` password hash (Render `sync: false`); required in production when auth is enabled (`wsgi.py` refuses missing or malformed hashes) |
 
 Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, `.watchlists.json`,
 `.screener_presets.json`, `.alerts.json`, broker token caches, `outputs/`, `checkpoints/`) are git-ignored and must never be

@@ -144,3 +144,114 @@ def test_render_blueprint_does_not_trust_every_vercel_app():
     m = re.search(r"key:\s*CORS_ALLOWED_ORIGINS\s*\n\s*value:\s*\"?([^\"\n]+)", text)
     assert m, "CORS_ALLOWED_ORIGINS missing from render.yaml"
     assert "*.vercel.app" not in m.group(1)
+
+
+# --------------------------------------------------------------------------- 4. production admin password hash (P2-4)
+
+def test_render_blueprint_declares_admin_password_hash_sync_false():
+    text = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    m = re.search(r"-\s*key:\s*WEBAPP_ADMIN_PASSWORD_HASH\s*\n\s*sync:\s*false", text)
+    assert m, "render.yaml must declare WEBAPP_ADMIN_PASSWORD_HASH with sync: false (never commit secrets or hashes)"
+    assert not re.search(r"key:\s*WEBAPP_ADMIN_PASSWORD_HASH\s*\n\s*value:", text)
+
+
+@pytest.mark.parametrize("env", [
+    {"FLASK_ENV": "production", "WEBAPP_SECRET_KEY": "x" * 32},
+    {"RENDER": "true", "WEBAPP_SECRET_KEY": "x" * 32, "WEBAPP_ADMIN_PASSWORD_HASH": ""},
+    {"FLASK_ENV": "production", "WEBAPP_SECRET_KEY": "x" * 32, "WEBAPP_ADMIN_PASSWORD_HASH": "   "},
+])
+def test_production_refuses_to_start_when_admin_password_missing(env):
+    import wsgi
+    with pytest.raises(RuntimeError, match="WEBAPP_ADMIN_PASSWORD_HASH"):
+        wsgi.check_production_auth(env)
+
+
+@pytest.mark.parametrize("bad_hash", [
+    "plaintext-password",
+    "scrypt$onlytwo",
+    "pbkdf2:sha256$$digest",
+    "pbkdf2:sha256$salt$",
+    "md5$salt$hash",
+    " pbkdf2:sha256:600000$salt$hash",
+])
+@pytest.mark.parametrize("is_prod", [False, True])
+def test_startup_refuses_malformed_admin_password_hash(bad_hash, is_prod):
+    import wsgi
+    env = {"WEBAPP_ADMIN_PASSWORD_HASH": bad_hash}
+    if is_prod:
+        env.update({"FLASK_ENV": "production", "WEBAPP_SECRET_KEY": "x" * 32})
+    with pytest.raises(RuntimeError, match="malformed"):
+        wsgi.check_production_auth(env)
+
+
+def test_production_auth_check_accepts_valid_werkzeug_hashes_and_explicit_opt_out():
+    import wsgi
+    from werkzeug.security import generate_password_hash
+    for method in ("scrypt", "pbkdf2:sha256"):
+        h = generate_password_hash("probe-not-a-real-secret", method=method)
+        wsgi.check_production_auth({
+            "FLASK_ENV": "production",
+            "WEBAPP_SECRET_KEY": "x" * 32,
+            "WEBAPP_ADMIN_PASSWORD_HASH": h,
+        })
+    # Local dev without hash and explicit production opt-out remain valid
+    wsgi.check_production_auth({})
+    wsgi.check_production_auth({"FLASK_ENV": "production", "WEBAPP_AUTH_ENABLED": "false"})
+
+
+def test_login_endpoints_fail_closed_503_when_admin_password_hash_malformed(monkeypatch):
+    import config
+    from webapp.app import app
+
+    monkeypatch.setattr(config, "WEBAPP_AUTH_ENABLED", True)
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "not-a-valid-werkzeug-hash")
+    monkeypatch.setattr(config, "WEBAPP_ADMIN_PASSWORD", "")
+
+    c = app.test_client()
+    tok = c.get("/api/v2/auth/status").get_json()["csrf_token"]
+    with c.session_transaction() as sess:
+        sess["csrf_token"] = tok
+
+    r_api = c.post(
+        "/api/v2/auth/login",
+        json={"username": "admin", "password": "any"},
+        headers={"X-CSRF-Token": tok},
+    )
+    assert r_api.status_code == 503
+    assert r_api.get_json()["error"] == "misconfigured"
+
+    r_html = c.post(
+        "/login",
+        data={"username": "admin", "password": "any", "csrf_token": tok},
+    )
+    assert r_html.status_code == 503
+    assert b"malformed" in r_html.data or b"fail-closed" in r_html.data
+
+
+# --------------------------------------------------------------------------- 5. dependency reproducibility (Py 3.11)
+
+def test_python311_constraints_resolve_and_are_wired_in_ci_and_render():
+    constraints_path = ROOT / "requirements-constraints-py311.txt"
+    assert constraints_path.exists(), "requirements-constraints-py311.txt must exist for Python 3.11 deploys and CI"
+    ctext = constraints_path.read_text(encoding="utf-8")
+    active_pins = [ln.strip() for ln in ctext.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    for expected in (
+        "numpy==2.4.6",
+        "pandas==3.0.5",
+        "scipy==1.17.1",
+        "scikit-learn==1.9.1",
+        "tensorflow_cpu==2.21.0",
+        "gunicorn==25.1.0",
+        "Flask==3.1.3",
+        "Werkzeug==3.1.8",
+    ):
+        assert expected in active_pins, f"Missing expected Python 3.11 pin: {expected}"
+    assert not any(p.startswith("numpy==2.5.") for p in active_pins), (
+        "numpy 2.5+ requires Python >= 3.12 and breaks Render/CI Python 3.11"
+    )
+
+    render_text = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "-c requirements-constraints-py311.txt" in render_text
+
+    ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci_text.count("-c requirements-constraints-py311.txt") >= 3

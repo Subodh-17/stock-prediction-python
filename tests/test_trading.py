@@ -234,6 +234,17 @@ assert logged[-1]["status"] == "ERROR"
 print("Test 23b (trade_executor: NaN prediction blocked cleanly + logged, not an uncaught crash) passed")
 
 # BUY signal, paper mode -> should execute against the paper broker
+from datetime import datetime, timezone
+import market_data
+class _TradingStubQuoteSvc:
+    def get_quote(self, sym, force=False):
+        return market_data.Quote(
+            provider="stub", symbol=sym, exchange="US/UNSPECIFIED", price=200.0,
+            currency="USD", freshness="delayed", data_type="delayed", delay_seconds=900.0,
+            source_ts=datetime.now(timezone.utc).isoformat(),
+        )
+_orig_md_get_service = market_data.get_service
+market_data.get_service = lambda: _TradingStubQuoteSvc()
 config.PAPER_STARTING_CASH = 100000
 buy_ensemble = {"predicted_pct_change": 2.0, "final_predicted_price": 204.0, "current_price": 200.0}
 outcome = execute_trade_decision("TESTX", buy_ensemble, mode="paper", verbose=False)
@@ -345,6 +356,7 @@ with patch("trading.trade_executor._get_broker", return_value=broken_broker2):
     print("Test 33 (trade_executor: place_order() crash still produces an audit log entry, "
           "guaranteeing no trade attempt goes unrecorded) passed")
 
+market_data.get_service = _orig_md_get_service
 config.ENABLE_LIVE_TRADING = False
 
 shutil.rmtree(TMP_DIR, ignore_errors=True)

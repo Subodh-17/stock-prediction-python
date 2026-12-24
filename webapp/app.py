@@ -191,6 +191,26 @@ def _has_valid_api_key() -> bool:
     return False
 
 
+def _admin_auth_state() -> tuple[bool, str]:
+    """Return (configured_ok, error_message) for admin password verification."""
+    pwd_hash = getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", "")
+    plain = getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", "")
+    if pwd_hash:
+        if not config.is_valid_password_hash(pwd_hash):
+            log.error("WEBAPP_ADMIN_PASSWORD_HASH is malformed; refusing login (fail-closed 503).")
+            return False, (
+                "Authentication is misconfigured: WEBAPP_ADMIN_PASSWORD_HASH is malformed. "
+                "Server access is locked (fail-closed)."
+            )
+        return True, ""
+    if plain:
+        return True, ""
+    return False, (
+        "Authentication is enabled, but no administrator password or password hash "
+        "has been configured. Server access is locked (fail-closed)."
+    )
+
+
 def _verify_admin_password(candidate_password: str) -> bool:
     pwd_hash = getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", "")
     if pwd_hash:
@@ -729,14 +749,8 @@ def login():
     next_url = request.form.get("next") or request.args.get("next") or url_for("index")
 
     configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
-    has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))
-    has_plain = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", ""))
-
-    if not (has_hash or has_plain):
-        error_msg = (
-            "Authentication is enabled, but no administrator password or password hash "
-            "has been configured. Server access is locked (fail-closed)."
-        )
+    auth_ok, error_msg = _admin_auth_state()
+    if not auth_ok:
         if request.is_json:
             return jsonify({"error": "misconfigured", "message": error_msg}), 503
         return render_template("login.html", error=error_msg, default_user=username, next_url=next_url), 503

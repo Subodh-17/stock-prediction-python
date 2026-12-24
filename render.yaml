@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     region: oregon
-    buildCommand: pip install -r requirements.txt -r webapp/requirements.txt gunicorn
+    buildCommand: pip install -r requirements.txt -r webapp/requirements.txt gunicorn -c requirements-constraints-py311.txt
     # ONE worker process, several threads: background jobs (forecast_service.JOBS), the rate limiter and
     # the quote pool live in process memory, so a second worker would not see the first one's jobs.
     startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
@@ -27,6 +27,10 @@ services:
       # wsgi.py refuses to start in production without it.
       - key: WEBAPP_SECRET_KEY
         generateValue: true
+      # Mandatory admin password hash when authentication is enabled (production default);
+      # set a Werkzeug scrypt/pbkdf2 hash in Render Dashboard. Never commit secrets or hashes to Git.
+      - key: WEBAPP_ADMIN_PASSWORD_HASH
+        sync: false
       # Exact origins only. The Vercel frontend reaches the API same-origin via its /api rewrite.
       - key: CORS_ALLOWED_ORIGINS
         value: "https://stockpredictionpython.vercel.app"

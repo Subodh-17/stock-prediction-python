@@ -53,7 +53,7 @@ print("Test 4 (upstox candle parsing) passed:\n", df)
 # ---------------------------------------------------------------------------
 # upstox_source: instrument resolution with a mocked instrument file download
 # ---------------------------------------------------------------------------
-import gzip, json as jsonlib
+import gzip, json as jsonlib, shutil, tempfile
 
 fake_instruments = [
     {"trading_symbol": "RELIANCE", "instrument_key": "NSE_EQ|INE002A01018", "instrument_type": "EQ"},
@@ -62,21 +62,25 @@ fake_instruments = [
 ]
 fake_gz = gzip.compress(jsonlib.dumps(fake_instruments).encode())
 
-with patch("data_sources.upstox_source.requests.get") as mock_get, \
-     patch("os.path.exists", return_value=False):
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = fake_gz
-    mock_get.return_value = mock_resp
-    key = upstox_source._resolve_instrument_key("RELIANCE", "NSE")
-    assert key == "NSE_EQ|INE002A01018", key
-    print("Test 5 (upstox instrument resolution, mocked download) passed:", key)
+_upstox_tmp_dir = tempfile.mkdtemp(prefix="test_upstox_cache_")
+try:
+    with patch.object(upstox_source, "INSTRUMENT_CACHE_PATH", os.path.join(_upstox_tmp_dir, ".upstox_instruments_cache.json")), \
+         patch("data_sources.upstox_source.requests.get") as mock_get:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = fake_gz
+        mock_get.return_value = mock_resp
+        key = upstox_source._resolve_instrument_key("RELIANCE", "NSE")
+        assert key == "NSE_EQ|INE002A01018", key
+        print("Test 5 (upstox instrument resolution, mocked download) passed:", key)
 
-    try:
-        upstox_source._resolve_instrument_key("NOTASTOCK", "NSE")
-        raise AssertionError("Should have raised DataSourceError for unknown symbol")
-    except DataSourceError:
-        print("Test 6 (upstox unknown symbol -> DataSourceError) passed")
+        try:
+            upstox_source._resolve_instrument_key("NOTASTOCK", "NSE")
+            raise AssertionError("Should have raised DataSourceError for unknown symbol")
+        except DataSourceError:
+            print("Test 6 (upstox unknown symbol -> DataSourceError) passed")
+finally:
+    shutil.rmtree(_upstox_tmp_dir, ignore_errors=True)
 
 # ---------------------------------------------------------------------------
 # groww_source: checksum generation matches the documented algorithm exactly

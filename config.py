@@ -427,6 +427,17 @@ def is_auth_enabled_in_env(env=None) -> bool:
     return bool(WEBAPP_AUTH_ENABLED) or is_production(e)
 
 
+def is_valid_password_hash(pwhash: str) -> bool:
+    """Return True if *pwhash* matches a supported Werkzeug password hash (<method>$<salt>$<digest>)."""
+    if not isinstance(pwhash, str) or not pwhash or pwhash.strip() != pwhash:
+        return False
+    parts = pwhash.split("$")
+    if len(parts) != 3 or not all(parts):
+        return False
+    method_base = parts[0].split(":", 1)[0]
+    return method_base in ("scrypt", "pbkdf2")
+
+
 def is_forecasting_enabled(env=None) -> bool:
     e = os.environ if env is None else env
     explicit = (e.get("FORECASTING_ENABLED") or "").strip().lower()

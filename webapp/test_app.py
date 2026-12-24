@@ -181,7 +181,18 @@ config.LIVE_ORDER_LEDGER_PATH = "/tmp/webapp_test_live_order_ledger.json"
 if os.path.exists(config.PAPER_PORTFOLIO_PATH):
     os.remove(config.PAPER_PORTFOLIO_PATH)
 
-resp = client.post("/trade", data={"mode": "paper", "csrf_token": _csrf(client)}, follow_redirects=True)
+from datetime import datetime, timezone
+import market_data
+class _ClassicStubQuoteSvc:
+    def get_quote(self, sym, force=False):
+        return market_data.Quote(
+            provider="stub", symbol=sym, exchange="US/UNSPECIFIED",
+            price=float(_PRECOMPUTED_RESULT["final_ensemble"]["current_price"]),
+            currency="USD", freshness="delayed", data_type="delayed", delay_seconds=900.0,
+            source_ts=datetime.now(timezone.utc).isoformat(),
+        )
+with patch("market_data.get_service", return_value=_ClassicStubQuoteSvc()):
+    resp = client.post("/trade", data={"mode": "paper", "csrf_token": _csrf(client)}, follow_redirects=True)
 check(resp.status_code == 200, "POST /trade (paper) -> 200")
 check(b"Trade Result" in resp.data, "Paper trade shows the trade result page")
 

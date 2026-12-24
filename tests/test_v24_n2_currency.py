@@ -1,8 +1,10 @@
 """V24-N2 & N4 regression tests: mixed-currency portfolios, stale/missing equity, sizing, paper orders, and formatting."""
 import json
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
 import market_data
 import research_workspace
@@ -21,7 +23,8 @@ def _setup_isolated(monkeypatch, tmp_path, state):
     api_v2._hits.clear()
 
 
-def _q(sym, price, currency=None, freshness="delayed", exchange="US/UNSPECIFIED"):
+def _q(sym, price, currency=None, freshness="delayed", exchange="US/UNSPECIFIED", source_ts="AUTO", quality_flags=None):
+    ts = datetime.now(timezone.utc).isoformat() if source_ts == "AUTO" else source_ts
     return market_data.Quote(
         provider="stub",
         symbol=sym,
@@ -29,7 +32,10 @@ def _q(sym, price, currency=None, freshness="delayed", exchange="US/UNSPECIFIED"
         price=price,
         currency=currency,
         freshness=freshness,
-        source_ts="2026-12-24T10:00:00Z",
+        source_ts=ts,
+        data_type="delayed" if freshness == "delayed" else ("realtime" if freshness == "live" else "unknown"),
+        delay_seconds=900.0 if freshness == "delayed" else None,
+        quality_flags=list(quality_flags or ()),
     )
 
 
@@ -227,3 +233,178 @@ def test_n4_research_workspace_price_formatting_no_scientific_notation():
     res = research_workspace.technical_from_bars(bars)
     rng_item = next(x for x in res["descriptions"] if x["id"] == "range")
     assert "e-" not in rng_item["text"] and "0.0005" in rng_item["text"]
+
+
+# --------------------------------------------------------------------- BUY guard: currency comes from quotes, not suffixes
+def _guard_client(monkeypatch, tmp_path, holdings, quotes):
+    """`quotes`: yahoo symbol -> (price, currency). A symbol that is absent has no quote (provider outage)."""
+    _setup_isolated(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": holdings,
+                                            "avg_price": {s: 50.0 for s in holdings}})
+
+    class _Svc:
+        def get_quote(self, sym, force=False):
+            y = market_data.resolve_instrument(sym).yahoo_symbol
+            price, cur = quotes.get(y, (None, None))
+            return _q(y, price, cur, freshness="delayed" if price else "unavailable")
+
+    monkeypatch.setattr(market_data, "get_service", lambda: _Svc())
+    c = webapp_app.app.test_client()
+    hdr = {"X-CSRF-Token": c.get("/api/v2/auth/status").get_json()["csrf_token"]}
+
+    def buy(sym):
+        r = c.post("/api/v2/paper/order", json={"symbol": sym, "side": "BUY", "quantity": 1, "confirm": True}, headers=hdr)
+        return r.status_code, r.get_json().get("error")
+
+    return c, buy
+
+
+def test_n2_pence_quoted_lse_shares_can_be_bought_again(monkeypatch, tmp_path):
+    c, buy = _guard_client(monkeypatch, tmp_path, {}, {"VOD.L": (75.0, "GBp"), "BP.L": (420.0, "GBp"), "AAPL": (200.0, "USD")})
+    assert [buy("VOD.L"), buy("VOD.L"), buy("BP.L")] == [(200, None)] * 3
+    assert buy("AAPL") == (409, "mixed_currency")
+    assert c.get("/api/v2/portfolio").get_json()["currency"] == "GBp"
+
+
+@pytest.mark.parametrize("held, price, ccy", [("NESN.SW", 90.0, "CHF"), ("005930.KS", 700.0, "KRW"), ("BTC-INR", 500.0, "INR")])
+def test_n2_unlisted_suffix_is_never_assumed_to_be_usd(monkeypatch, tmp_path, held, price, ccy):
+    c, buy = _guard_client(monkeypatch, tmp_path, {held: 5}, {held: (price, ccy), "AAPL": (200.0, "USD")})
+    assert buy("AAPL") == (409, "mixed_currency")
+    assert buy(held) == (200, None)
+    assert c.get("/api/v2/portfolio").get_json()["positions"][0]["quantity"] == 6
+
+
+def test_n2_buy_is_refused_while_a_held_currency_cannot_be_confirmed(monkeypatch, tmp_path):
+    c, buy = _guard_client(monkeypatch, tmp_path, {"NESN.SW": 5}, {"AAPL": (200.0, "USD")})
+    assert buy("AAPL") == (409, "unknown_currency")
+    assert c.get("/api/v2/portfolio").get_json()["positions"][0]["currency"] is None
+
+
+def test_n2_missing_quote_does_not_block_a_plain_us_holding_or_invent_a_second_lse_currency(monkeypatch, tmp_path):
+    _, buy = _guard_client(monkeypatch, tmp_path, {"AAPL": 5}, {"MSFT": (400.0, "USD")})
+    assert buy("MSFT") == (200, None)
+    c, _ = _guard_client(monkeypatch, tmp_path, {"VOD.L": 1, "BP.L": 1}, {"VOD.L": (75.0, "GBp")})
+    j = c.get("/api/v2/portfolio").get_json()
+    assert (j["currency"], j["equity_available"], j["incomplete"]) == ("GBp", True, True)
+
+
+def test_n2_holding_added_by_a_concurrent_order_is_not_ignored(monkeypatch, tmp_path):
+    """The held quotes are fetched before the lock, so a position that appears in between must fail closed."""
+    import contextlib
+    from trading.brokers.paper_broker import PaperBroker
+    _, buy = _guard_client(monkeypatch, tmp_path, {}, {"AAPL": (200.0, "USD"), "NESN.SW": (90.0, "CHF")})
+    real = PaperBroker.transaction
+
+    @contextlib.contextmanager
+    def racing(self):
+        with real(self):
+            self.state["holdings"]["NESN.SW"] = 1
+            yield self
+
+    monkeypatch.setattr(PaperBroker, "transaction", racing)
+    assert buy("AAPL") == (409, "unknown_currency")
+
+
+def test_n2_cli_execute_trade_decision_enforces_currency(monkeypatch, tmp_path):
+    """CLI / executor path (trade.py -> execute_trade_decision) enforces the same BUY currency rules."""
+    from trading.brokers.paper_broker import PaperBroker
+    from trading.trade_executor import execute_trade_decision
+
+    quotes = {
+        "AAPL": (200.0, "USD", "NASDAQ"),
+        "MSFT": (300.0, "USD", "NASDAQ"),
+        "TCS.NS": (4000.0, "INR", "NSE"),
+        "VOD.L": (75.0, "GBp", "LSE"),
+    }
+
+    class _Svc:
+        def get_quote(self, sym, force=False):
+            px, ccy, ex = quotes[sym]
+            return _q(sym, px, ccy, exchange=ex)
+
+    monkeypatch.setattr(market_data, "_service", _Svc())
+    monkeypatch.setattr(market_data, "get_service", lambda: _Svc())
+
+    # 1. Holding USD (AAPL): buying INR (TCS.NS) or LSE (VOD.L) is blocked; buying USD (MSFT) succeeds.
+    _setup_isolated(monkeypatch, tmp_path, {
+        "cash": 50000.0, "holdings": {"AAPL": 10}, "avg_price": {"AAPL": 180.0},
+    })
+    buy_signal = {"final_predicted_price": 4400.0, "current_price": 4000.0, "predicted_pct_change": 10.0}
+    res_inr = execute_trade_decision("TCS.NS", final_ensemble=buy_signal, mode="paper", auto_confirm=True, verbose=False)
+    assert res_inr["executed"] is False and "without FX conversion" in res_inr["reason"]
+    assert PaperBroker.read_only().state["holdings"] == {"AAPL": 10}
+
+    lse_buy = {"final_predicted_price": 82.0, "current_price": 75.0, "predicted_pct_change": 9.33}
+    res_lse = execute_trade_decision("VOD.L", final_ensemble=lse_buy, mode="paper", auto_confirm=True, verbose=False)
+    assert res_lse["executed"] is False and "without FX conversion" in res_lse["reason"]
+
+    msft_buy = {"final_predicted_price": 330.0, "current_price": 300.0, "predicted_pct_change": 10.0}
+    res_usd = execute_trade_decision("MSFT", final_ensemble=msft_buy, mode="paper", auto_confirm=True, verbose=False)
+    assert res_usd["executed"] is True
+    assert PaperBroker.read_only().state["holdings"]["MSFT"] > 0
+
+    # 2. Same-currency LSE add-on (VOD.L GBp while holding only VOD.L GBp) is allowed.
+    _setup_isolated(monkeypatch, tmp_path, {
+        "cash": 50000.0, "holdings": {"VOD.L": 5}, "avg_price": {"VOD.L": 70.0},
+    })
+    res_lse_same = execute_trade_decision("VOD.L", final_ensemble=lse_buy, mode="paper", auto_confirm=True, verbose=False)
+    assert res_lse_same["executed"] is True
+
+    # 3. Existing mixed portfolio still allows SELL unwind via execute_trade_decision.
+    _setup_isolated(monkeypatch, tmp_path, {
+        "cash": 5000.0, "holdings": {"AAPL": 10, "TCS.NS": 5}, "avg_price": {"AAPL": 180.0, "TCS.NS": 4000.0},
+    })
+    sell_signal = {"final_predicted_price": 180.0, "current_price": 200.0, "predicted_pct_change": -10.0}
+    res_sell = execute_trade_decision("AAPL", final_ensemble=sell_signal, mode="paper", auto_confirm=True, verbose=False)
+    assert res_sell["executed"] is True
+
+
+def test_n2_classic_trade_route_enforces_currency_and_allows_same_currency(monkeypatch, tmp_path):
+    """Classic POST /trade enforces the same BUY currency restrictions and permits same-currency BUYs."""
+    from trading.brokers.paper_broker import PaperBroker
+
+    quotes = {
+        "AAPL": (200.0, "USD", "NASDAQ"),
+        "TCS.NS": (4000.0, "INR", "NSE"),
+        "INFY.NS": (1500.0, "INR", "NSE"),
+    }
+
+    class _Svc:
+        def get_quote(self, sym, force=False):
+            px, ccy, ex = quotes[sym]
+            return _q(sym, px, ccy, exchange=ex)
+
+    monkeypatch.setattr(market_data, "_service", _Svc())
+    monkeypatch.setattr(market_data, "get_service", lambda: _Svc())
+    _setup_isolated(monkeypatch, tmp_path, {
+        "cash": 100000.0, "holdings": {"TCS.NS": 5}, "avg_price": {"TCS.NS": 4000.0},
+    })
+
+    c = webapp_app.app.test_client()
+    tok = c.get("/api/v2/auth/status").get_json()["csrf_token"]
+
+    def _post_classic(sym, price):
+        rid = f"n2-classic-{sym}"
+        with webapp_app._RESULTS_LOCK:
+            webapp_app._RESULTS_CACHE[rid] = {
+                "ticker": sym,
+                "final_ensemble": {
+                    "final_predicted_price": price * 1.1,
+                    "current_price": price,
+                    "predicted_pct_change": 10.0,
+                },
+            }
+        with c.session_transaction() as sess:
+            sess["result_id"] = rid
+            sess["csrf_token"] = tok
+        return c.post("/trade", data={"mode": "paper", "csrf_token": tok})
+
+    r_blocked = _post_classic("AAPL", 200.0)
+    assert r_blocked.status_code == 200
+    assert b"NOT EXECUTED" in r_blocked.data
+    assert b"without FX conversion" in r_blocked.data
+    assert PaperBroker.read_only().state["holdings"] == {"TCS.NS": 5}
+
+    r_ok = _post_classic("INFY.NS", 1500.0)
+    assert r_ok.status_code == 200
+    assert b"EXECUTED" in r_ok.data
+    assert PaperBroker.read_only().state["holdings"].get("INFY.NS", 0) > 0

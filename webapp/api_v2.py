@@ -1808,29 +1808,44 @@ def paper_order():
     qty = _strict_int(body.get("quantity"), "quantity")
     if side not in ("BUY", "SELL") or qty <= 0 or body.get("confirm") is not True:
         raise _Bad("side must be BUY or SELL, quantity positive, and confirm must be true")
-    q = market_data.get_service().get_quote(raw, force=True)
-    if q.price is None or q.freshness in ("unavailable", "stale") or "served_cached_during_outage" in q.quality_flags:
-        return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
-                    f"{q.error or ''}", 409)
     import portfolio_analytics
-    target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict(), inst=inst)
+    svc = market_data.get_service()
+    held_quotes = {}      # currencies of the other holdings: fetched outside the lock, and before the fill price so it stays fresh
+    if side == "BUY":
+        from trading.brokers.paper_broker import PaperBroker
+        held_quotes = portfolio_analytics.fetch_held_quote_currencies(
+            PaperBroker.read_only().state["holdings"], inst.yahoo_symbol, svc=svc, target_symbol=raw,
+        )
+    q = svc.get_quote(raw, force=True)
+    if side == "BUY":
+        quote_err = market_data.validate_quote_for_buy(q)
+        if quote_err is not None:
+            px_log = q.price if isinstance(q.price, (int, float)) else 0.0
+            trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
+                                predicted_pct_change=0.0, current_price=px_log, predicted_price=px_log,
+                                quantity=qty, order_value=qty * px_log, status="BLOCKED", message=quote_err)
+            return _err("no_fresh_quote", quote_err, 409)
+        target_ccy = portfolio_analytics.verified_quote_currency(q)
+    else:
+        if q.price is None or q.price <= 0 or q.freshness in ("unavailable", "stale") or "served_cached_during_outage" in q.quality_flags:
+            return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
+                        f"{q.error or ''}", 409)
+        target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict(), inst=inst)
     b = _broker()
     audit_warning = None
-    # Admission is one critical section (the quote was fetched above, outside it): daily-cap check, risk
+    # Admission is one critical section (the quotes were fetched above, outside it): daily-cap check, risk
     # validation against the CURRENT cash/holdings, fill and audit row cannot interleave with another order.
     with b.transaction():
         if side == "BUY":
-            held_ccys = sorted({
-                ccy for sym, qheld in b.state["holdings"].items() if qheld > 0
-                for ccy in (portfolio_analytics.resolve_symbol_currency(sym),) if ccy
-            })
-            if len(held_ccys) > 1 or (held_ccys and (not target_ccy or target_ccy != held_ccys[0])):
-                msg = (f"Cannot buy {inst.yahoo_symbol} ({target_ccy or 'unknown currency'}) while holding "
-                       f"{', '.join(held_ccys)} positions without FX conversion.")
+            conflict = portfolio_analytics.paper_buy_currency_conflict(
+                raw, inst.yahoo_symbol, target_ccy, b.state["holdings"], held_quotes,
+            )
+            if conflict is not None:
+                code, msg = conflict
                 trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
                                     predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
                                     quantity=qty, order_value=qty * q.price, status="BLOCKED", message=msg)
-                return _err("mixed_currency" if target_ccy else "unknown_currency", msg, 409)
+                return _err(code, msg, 409)
         try:
             risk_manager.check_daily_trade_limit()
             held = b.get_position(inst.yahoo_symbol)
@@ -1987,11 +2002,9 @@ def api_auth_login():
     password = _opt_str(body, "password", "")
 
     configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
-    has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))
-    has_plain = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", ""))
-
-    if not (has_hash or has_plain):
-        return _err("misconfigured", "Server authentication is enabled but no password is configured.", 503)
+    auth_ok, auth_err = webapp_app._admin_auth_state()
+    if not auth_ok:
+        return _err("misconfigured", auth_err, 503)
 
     if username == configured_user and webapp_app._verify_admin_password(password):
         session.clear()
