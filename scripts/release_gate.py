@@ -78,9 +78,8 @@ def smoke_test_server(py):
     port, tmp = free_port(), os.path.join(ROOT, "outputs", "_smoke")
     os.makedirs(tmp, exist_ok=True)
     env = {**os.environ, "WEBAPP_PORT": str(port), "WARMUP_ON_START": "false", "TF_CPP_MIN_LOG_LEVEL": "3",
-           "PYTHONUTF8": "1",
+           "PYTHONUTF8": "1", "ENABLE_LIVE_TRADING": "false",
            "PAPER_PORTFOLIO_PATH": os.path.join(tmp, "paper.json"), "TRADE_LOG_PATH": os.path.join(tmp, "log.csv")}
-    env.pop("ENABLE_LIVE_TRADING", None)
     proc = subprocess.Popen([py, os.path.join(ROOT, "webapp", "app.py")], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     results, ok = {}, False
     try:
@@ -91,7 +90,7 @@ def smoke_test_server(py):
             except Exception:
                 time.sleep(1)
         if ok:
-            for path in ("/", "/api/v2/meta", "/api/v2/health", "/api/v2/ai/status", "/static/ws.js", "/static/ws.css"):
+            for path in ("/", "/api/health", "/api/v2/meta", "/api/v2/health", "/api/v2/ai/status", "/static/ws.js", "/static/ws.css"):
                 try:
                     results[path] = urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10).status
                 except Exception as e:

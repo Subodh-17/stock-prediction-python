@@ -67,6 +67,8 @@ def main(argv=None) -> int:
     ap.add_argument("--render", default=RENDER)
     ap.add_argument("--require-auth", action="store_true",
                     help="fail if /api/v2/auth/status reports auth_enabled=false")
+    ap.add_argument("--require-commit", action="store_true",
+                    help="fail if /api/health commit does not match git rev-parse --ref")
     a = ap.parse_args(argv)
     sha = subprocess.run(["git", "rev-parse", a.ref], check=True, capture_output=True, text=True).stdout.strip()
     hosts = {"vercel": a.vercel.rstrip("/"), "render": a.render.rstrip("/")}
@@ -83,10 +85,14 @@ def main(argv=None) -> int:
     for host in hosts:
         h_status, h_body = _get(hosts[host] + "/api/health")
         h_json = _json_dict(h_body)
-        h_ok = h_status == 200 and h_json is not None and h_json.get("status") == "ok"
+        h_commit = (h_json or {}).get("commit")
+        commit_ok = (not a.require_commit) or (isinstance(h_commit, str) and h_commit == sha)
+        h_ok = h_status == 200 and h_json is not None and h_json.get("status") == "ok" and commit_ok
         ok &= h_ok
-        rows.append({"host": host, "path": "/api/health", "http": h_status, "expected": "200 + ok",
-                     "served": "ok" if h_ok else "-", "match": h_ok})
+        served_health = (f"ok ({h_commit[:12]})" if isinstance(h_commit, str) else "ok") if h_ok else (f"commit={h_commit}" if h_commit and not commit_ok else "-")
+        rows.append({"host": host, "path": "/api/health", "http": h_status,
+                     "expected": f"200 + {sha[:12]}" if a.require_commit else "200 + ok",
+                     "served": served_health, "match": h_ok})
 
         a_status, a_body = _get(hosts[host] + "/api/v2/auth/status")
         a_json = _json_dict(a_body)

@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "phase2/**", "v24/**", "fix/**"]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 env:
   ENABLE_LIVE_TRADING: "false"
@@ -12,8 +15,7 @@ env:
 
 jobs:
   security:
-    # Fast release gate. Files are listed explicitly: if any of them is deleted or renamed, pytest exits non-zero
-    # ("file or directory not found") instead of silently running fewer tests.
+    # Fast release gate (required status check on main). Files are listed explicitly so deletions fail loudly.
     name: Security, CSRF and route tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -30,8 +32,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r webapp/requirements.txt pytest
+          pip check
 
-      - name: Run security and route tests
+      - name: Run security, hardening and route tests
         run: |
           pytest -p no:cacheprovider -rfEs \
             tests/test_csrf_contract.py \
@@ -42,7 +45,45 @@ jobs:
             tests/test_v19_routes.py \
             tests/test_v19_session.py \
             tests/test_hardening.py \
-            tests/test_v17_webapp.py
+            tests/test_v17_webapp.py \
+            tests/test_v24_n2_currency.py \
+            tests/test_v24_fuzz_post.py \
+            tests/test_v24_health_commit.py \
+            tests/test_v24_shell_parity.py \
+            tests/test_v24_vercel_headers.py \
+            tests/test_s2_ui_integrity.py \
+            tests/test_v19_static_analysis.py
+
+      - name: Run classic webapp functional test script
+        run: python webapp/test_app.py
+
+  browser-smoke:
+    name: Deterministic browser smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies & Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r webapp/requirements.txt pytest "playwright==1.63.0"
+          python -m playwright install chromium --with-deps
+
+      - name: Run deterministic browser smoke checks
+        env:
+          STOCK_E2E: "1"
+        run: |
+          pytest -p no:cacheprovider -rfEs \
+            tests/test_v24_render_race.py \
+            tests/test_phase2_ui_contracts.py \
+            tests/test_ux1_shell_e2e.py -k "stage22d or stage22c"
 
   full:
     # The complete suite. Nothing is deselected; a failure anywhere fails CI.

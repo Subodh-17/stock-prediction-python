@@ -22,7 +22,7 @@
     if (stopped) return;
     if (Date.now() - t0 > limitMs) return stop('Gave up waiting: this job exceeded the time limit. Try again, or use the Forecast Lab.');
     try {
-      const r = await fetchT(`/api/v2/jobs/${id}`, {}, 15000); if (!r.ok) return stop(`Status unavailable (${r.status}). The job may have expired.`);
+      const r = await fetchT(`/api/v2/jobs/${id}`, {}, 15000); if (!r.ok) return stop(r.status === 404 ? 'Job was lost (server restarted or expired) — run again from the workstation.' : `Status unavailable (${r.status}).`);
       const j = await r.json();
       if (j.status === 'done' || j.status === 'failed' || j.status === 'cancelled') { stop('Finished. Loading…'); location.href = `/predict/claim/${id}`; return; }
       if (j.status === 'timeout') return stop('The job is taking longer than the allowed time and was reported as timed out.');

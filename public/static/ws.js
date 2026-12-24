@@ -136,7 +136,7 @@ function renderRailAuth() {
       h('button', { type: 'button', class: 'btn sm', text: 'Sign Out', onclick: async e => {
         e.target.disabled = true;
         clearTimeout(S.timers.q); S.nextRefresh = 0; abortQuoteFetch();
-        ++_forecastRestoreSeq; _forecastRestoredKey = null;
+        ++_forecastRestoreSeq; _forecastRestoredKey = null; clearActiveJob();
         try { await api('/auth/logout', {}); } catch { /* clear local state anyway */ }
         S.auth = { auth_enabled: true, authenticated: false, user: null };
         S.meta = null; META_STATE.status = 'loading'; META_STATE.error = null;
@@ -713,7 +713,7 @@ setInterval(() => { const el = $('#age'); if (!el) return;
   el.textContent = t == null ? '' : `updated ${age(t)} ago` + (S.nextRefresh ? ` · next in ${Math.max(0, Math.round((S.nextRefresh - Date.now()) / 1000))}s` : ' · auto-refresh off'); }, 1000);
 function setSymbol(sym) {
   S.symbol = sym.trim().toUpperCase(); store.set('ws.symbol', S.symbol); abortQuoteFetch();
-  ++_forecastRestoreSeq; _forecastRestoredKey = null;
+  ++_forecastRestoreSeq; _forecastRestoredKey = null; clearActiveJob();
   S.hist = null; S.quote = null; S.retrieved = 0; S.forecast = null; S.fkey = null; try { sessionStorage.removeItem('ws.fkey'); } catch { /* ignore */ } S.forecastExpired = null;
   $('#sym').value = S.symbol; renderStrip(); loadQuote(); render();
 }
@@ -949,7 +949,7 @@ VIEWS.overview = async root => {
     h('dt', { text: 'Freshness Badge' }), h('dd', { text: (q.freshness || 'unavailable').replace(/_/g, ' ') }),
     h('dt', { text: 'Quote Age' }), h('dd', { text: q.age_seconds != null ? age(q.age_seconds) : '—' }),
     h('dt', { text: 'Cache State' }), h('dd', { text: q.from_cache ? `Cached (${age(q.cache_age_seconds)} ago)` : 'Direct upstream' }),
-    h('dt', { text: 'Quality Flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : 'verified (no flags)' })
+    h('dt', { text: 'Quality Flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : ((q.freshness === 'unavailable' || q.price == null) ? 'unavailable (no usable quote)' : ((q.freshness === 'stale' || q.is_stale) ? 'stale (fallback/expired quote)' : 'none reported')) })
   ) : empty('No telemetry', 'Select an instrument to view feed status.'), null, null, 'c6');
 
   const modelHealthTile = panel('Workstation & Model Health', workstationHealthKv(),
@@ -1408,7 +1408,7 @@ async function runScan(body, onProgress, ctl) {
     if (onProgress) onProgress(j);
     await sleep(600);
     if (ctl.dead) return null;
-    j = await api(`/jobs/${enc(j.id)}`);
+    try { j = await api(`/jobs/${enc(j.id)}`); } catch (er) { if (er && er.status === 404) { const le = new Error('Job was lost (server restarted or expired) — run it again.'); le.status = 404; throw le; } throw er; }
   }
   if (onProgress) onProgress(j);
   if (j.status === 'failed' || j.status === 'timeout') { const e = new Error(j.error || 'The scan did not finish in time.'); e.status = j.http_status; throw e; }
@@ -1819,7 +1819,8 @@ async function downloadFrom(path, fallbackName) {   // same-origin GET -> in-mem
 }
 async function pollJob(id, onProgress, ctl) {
   for (;;) {
-    const j = await api(`/jobs/${enc(id)}`);
+    let j;
+    try { j = await api(`/jobs/${enc(id)}`); } catch (er) { if (er && er.status === 404) { const le = new Error('Job was lost (server restarted or expired) — run it again.'); le.status = 404; throw le; } throw er; }
     if (onProgress) onProgress(j);
     if (['done', 'failed', 'cancelled', 'timeout'].includes(j.status)) return j;
     await sleep(600);
@@ -1998,6 +1999,20 @@ VIEWS.alerts = async root => {
   if (evaluable && stale && (!S.alAutoAt || Date.now() - S.alAutoAt > 15 * 60 * 1000)) { S.alAutoAt = Date.now(); evaluate(true); }
 };
 
+function getActiveJob() {
+  if (S.activeJob && S.activeJob.id) return S.activeJob;
+  try {
+    const raw = JSON.parse(sessionStorage.getItem('ws.activeJob') || 'null');
+    if (raw && raw.id && raw.symbol) { S.activeJob = raw; return raw; }
+  } catch { /* ignore */ }
+  return null;
+}
+function setActiveJob(job) {
+  S.activeJob = job || null;
+  try { if (job) sessionStorage.setItem('ws.activeJob', JSON.stringify(job)); else sessionStorage.removeItem('ws.activeJob'); } catch { /* ignore */ }
+}
+function clearActiveJob() { setActiveJob(null); }
+
 VIEWS.forecast = async root => {
   const fcState = forecastFeatureState(), fcBlocked = fcState !== 'enabled';
   root.append(h('h1', { text: 'Forecast Lab' }), h('p', { class: 'sub', text: 'Experimental next-trading-day model comparisons against naive baselines on held-out days. Empirical benchmark testing has not demonstrated superiority over naive persistence baselines.' }));
@@ -2010,44 +2025,85 @@ VIEWS.forecast = async root => {
   }
   if (!S.symbol) { root.append(needSymbol()); return; }
   const out = h('div', {}), status = h('div', {});
+  const runBtn = h('button', { class: 'btn pri', id: 'run', type: 'submit', disabled: fcBlocked, text: fcState === 'disabled' ? 'Local Model Lab Only' : (fcState === 'unknown' ? 'Capabilities Unavailable' : 'Run Experimental Model') });
+  const cancelBtn = h('button', { class: 'btn', id: 'cancel', type: 'button', text: 'Cancel', disabled: true });
   const form = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); if (!fcBlocked) run(); } },
     h('div', { class: 'fld' }, h('label', { for: 'fp', text: 'History for training' }), h('select', { class: 'sel', id: 'fp' }, ['1y', '2y', '5y'].map(p => h('option', { value: p, selected: p === prefs.fperiod, text: p })))),
     h('div', { class: 'fld' }, h('label', { for: 'fe', text: 'LSTM epochs (if training)' }), h('input', { class: 'inp', id: 'fe', type: 'number', min: 1, max: 200, value: prefs.epochs, style: 'width:90px' })),
     h('label', { class: 'row', style: 'align-items:center;gap:4px' }, h('input', { type: 'checkbox', id: 'fw' }), 'Also run walk-forward (slower)'),
-    h('button', { class: 'btn pri', id: 'run', type: 'submit', disabled: fcBlocked, text: fcState === 'disabled' ? 'Local Model Lab Only' : (fcState === 'unknown' ? 'Capabilities Unavailable' : 'Run Experimental Model') }), h('button', { class: 'btn', id: 'cancel', type: 'button', text: 'Cancel', disabled: true }));
+    runBtn, cancelBtn);
   const classic = $('#classic-form'); const classicBox = (fcState === 'enabled' && classic) ? h('details', {}, h('summary', { text: 'Classic full report (server-rendered; includes CSV/PDF export and the gated trade flow)' }), classic.content.cloneNode(true)) : '';
   root.append(bento(panel(`Run for ${S.symbol}`, [form, status], 'Experimental diagnostic only — not validated predictive guidance.', null, 'c12')), out, classicBox);
   const tk = $('input[name=ticker]', root); if (tk) tk.value = S.symbol; const ct = $('input[name=csrf_token]', root); if (ct && CSRF()) ct.value = CSRF();
   if (S.forecast) renderForecast(out, S.forecast);
   else if (S.forecastExpired && S.forecastExpired.symbol === S.symbol)   // say so instead of silently dropping it
     out.append(note('warn', `Your previous ${S.symbol} forecast is no longer held by the server (results are kept in memory and are lost when the server restarts or the cache rotates). Run it again to recompute; nothing is shown from the old run.`));
+
+  async function trackJob(jobId, reqSym, runSeq, startedAt) {
+    runBtn.disabled = true; cancelBtn.disabled = false;
+    cancelBtn.onclick = () => api(`/jobs/${jobId}/cancel`, {}).then(r => status.append(note('warn', r.note)));
+    const pr = await poll(jobId, status, startedAt);
+    if (pr && pr.status === '__detached__') return;
+    if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
+    const j = await api(`/jobs/${jobId}`).catch(er => {
+      if (er && er.status === 404) { const le = new Error('Job was lost (server restarted or expired) — run it again.'); le.status = 404; throw le; }
+      throw er;
+    });
+    clearActiveJob();
+    if (j.status !== 'done') throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.'));
+    const resultPayload = await api(`/forecast/result?key=${encodeURIComponent(j.result_key)}`);
+    if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut()) return;
+    S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; _forecastRestoredKey = j.result_key; status.replaceChildren();
+    try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey })); } catch { /* private mode */ }
+    if (cur() === 'forecast') { if (out.isConnected) renderForecast(out, S.forecast); else render(); } else if (FORECAST_VIEWS.has(cur())) render();
+  }
+
+  async function resumeIfActive() {
+    const aj = getActiveJob();
+    if (!aj || aj.symbol !== S.symbol || fcBlocked || isSignedOut()) return;
+    const reqSym = S.symbol; const runSeq = ++_forecastRestoreSeq;
+    status.replaceChildren(loading('Resuming active forecast job…'));
+    try {
+      await trackJob(aj.id, reqSym, runSeq, aj.t0 || Date.now());
+    } catch (e) {
+      clearActiveJob();
+      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
+    } finally {
+      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
+    }
+  }
+  resumeIfActive();
+
   async function run() {
-    const reqSym = S.symbol, runSeq = ++_forecastRestoreSeq; _forecastRestoredKey = null;
+    const reqSym = S.symbol; const runSeq = ++_forecastRestoreSeq, t0 = Date.now(); _forecastRestoredKey = null;
     prefs.fperiod = $('#fp').value; prefs.epochs = Number($('#fe').value) || 15; store.set('ws.prefs', prefs);
-    $('#run').disabled = true; out.replaceChildren(); status.replaceChildren(loading('Submitting…'));
+    runBtn.disabled = true; out.replaceChildren(); status.replaceChildren(loading('Submitting…'));
     try {
       const job = await api('/forecast', { symbol: reqSym, period: prefs.fperiod, epochs: prefs.epochs, walk_forward: $('#fw').checked });
-      if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
-      $('#cancel').disabled = false; $('#cancel').onclick = () => api(`/jobs/${job.id}/cancel`, {}).then(r => status.append(note('warn', r.note)));
-      await poll(job.id, status);
-      if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
-      const j = await api(`/jobs/${job.id}`); if (j.status !== 'done') throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.'));
-      const resultPayload = await api(`/forecast/result?key=${encodeURIComponent(j.result_key)}`);
       if (runSeq !== _forecastRestoreSeq || S.symbol !== reqSym || isSignedOut()) return;
-      S.fkey = j.result_key; S.forecastExpired = null; S.forecast = resultPayload; _forecastRestoredKey = j.result_key; status.replaceChildren();
-      try { sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey })); } catch { /* private mode */ }
-      if (cur() === 'forecast') { if (out.isConnected) renderForecast(out, S.forecast); else render(); } else if (FORECAST_VIEWS.has(cur())) render();
-    } catch (e) { if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e)); }
-    finally { if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { const r = $('#run'); if (r) r.disabled = false; const c = $('#cancel'); if (c) c.disabled = true; } }
+      setActiveJob({ id: job.id, symbol: reqSym, t0 });
+      if (!status.isConnected) return;
+      await trackJob(job.id, reqSym, runSeq, t0);
+    } catch (e) {
+      clearActiveJob();
+      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) status.replaceChildren(errBox(e));
+    } finally {
+      if (runSeq === _forecastRestoreSeq && S.symbol === reqSym && !isSignedOut() && status.isConnected) { runBtn.disabled = fcBlocked; cancelBtn.disabled = true; }
+    }
   }
 };
-async function poll(id, box) {
-  const t0 = Date.now(), maxWaitMs = 15 * 60 * 1000;
+async function poll(id, box, t0Start) {
+  const t0 = t0Start || Date.now(), maxWaitMs = 15 * 60 * 1000;
   for (;;) {
-    if (!box.isConnected) return { status: 'cancelled' };
+    if (!box.isConnected) return { status: '__detached__' };
     if (Date.now() - t0 > maxWaitMs) throw new Error('Timed out waiting for background job.');
-    const j = await api(`/jobs/${id}`);
-    if (!box.isConnected) return { status: 'cancelled' };
+    let j;
+    try { j = await api(`/jobs/${id}`); }
+    catch (er) {
+      if (er && er.status === 404) { const le = new Error('Job was lost (server restarted or expired) — run it again.'); le.status = 404; throw le; }
+      throw er;
+    }
+    if (!box.isConnected) return { status: '__detached__' };
     box.replaceChildren(h('div', {}, h('span', { class: 'spin' }), `${j.status}: ${j.stage} · ${Math.round((Date.now() - t0) / 1000)}s`));
     if (['done', 'failed', 'cancelled', 'timeout'].includes(j.status)) return j;
     await new Promise(r => setTimeout(r, 1500));
@@ -2408,7 +2464,15 @@ function renderResearch(r) {
     h('details', {}, h('summary', { text: 'Fact pack sent to the model' }), h('pre', { class: 'num fact-pack-pre', text: JSON.stringify(r.fact_pack, null, 1) })), h('div', { class: 'dim', text: r.disclaimer })];
 }
 
-function equityMissingNote(positions) {
+function equityMissingNote(positions, payload) {
+  if (payload && payload.equity_reason) {
+    const isMix = payload.equity_available === false;
+    return {
+      syms: (positions || []).filter(x => x.market_value == null).map(x => x.symbol).join(', '),
+      suffix: isMix ? '' : ' (incomplete)',
+      banner: note('warn', h('b', { text: isMix ? 'Equity total unavailable: ' : 'Incomplete equity total: ' }), payload.equity_reason),
+    };
+  }
   const missing = (positions || []).filter(x => x.market_value == null);
   if (!missing.length) return null;
   const syms = missing.map(x => x.symbol).join(', ');
@@ -2425,10 +2489,12 @@ VIEWS.portfolio = async root => {
 async function drawPortfolio(body) {
   body.replaceChildren(loading());
   try {
-    const p = await api('/portfolio'); body.replaceChildren();
+    const p = await api('/portfolio');
+    if (!body.isConnected) return;
+    body.replaceChildren();
     S.portfolioSyms = (p.positions || []).map(x => x.symbol);
     updateTopPills();
-    const eqInfo = equityMissingNote(p.positions);
+    const eqInfo = equityMissingNote(p.positions, p);
     const msg = h('div', {}), resetConfirm = h('div', { id: 'paper-reset-confirm' }), resetMsg = msgLine();
     const openResetConfirm = cashVal => {
       const yes = h('button', { class: 'btn sm rft-logout-btn', type: 'button', text: 'Confirm reset', onclick: async () => {
@@ -2446,14 +2512,18 @@ async function drawPortfolio(body) {
       rawCsvBtn = h('button', { class: 'btn sm', type: 'button', text: '⤓ Raw CSV (export only)', onclick: async () => { rawCsvBtn.disabled = true; try { await downloadFrom('/portfolio/trade-log.csv?raw=1', 'trade-log-raw.csv'); pMsg.ok('Byte-exact raw CSV downloaded (export-only archival copy; not auto-restorable via Restore).'); } catch (er) { pMsg.err(er.message); } finally { rawCsvBtn.disabled = false; } } });
     body.append(bento(
       h('div', { class: 'c12 grid g3' },
-        metric('Paper cash', nf(p.cash)),
-        metric('Paper equity (marked)' + (eqInfo ? eqInfo.suffix : ''), nf(p.equity_estimate), eqInfo ? 'wn' : '', p.equity_note),
+        metric('Paper cash', p.currency ? money(p.cash, p.currency) : nf(p.cash), '', p.cash_currency_note || ''),
+        metric('Paper equity (marked)' + (eqInfo ? eqInfo.suffix : ''), p.equity_estimate == null ? '—' : (p.currency ? money(p.equity_estimate, p.currency) : nf(p.equity_estimate)), eqInfo ? 'wn' : '', p.equity_note),
         metric('Trades today', p.trades_today)),
       eqInfo ? h('div', { class: 'c12' }, eqInfo.banner) : '',
-      panel('Paper positions', p.positions.length ? table([{ h: 'Symbol', f: x => x.symbol }, { h: 'Qty', num: 1, f: x => x.quantity }, { h: 'Avg entry', num: 1, f: x => nf(x.avg_entry) }, { h: 'Price', num: 1, f: x => nf(x.price) }, { h: 'Value', num: 1, f: x => nf(x.market_value) },
-        { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl > 0 ? 'up' : x.unrealized_pnl < 0 ? 'dn' : '', f: x => x.unrealized_pnl == null ? '—' : (x.unrealized_pnl > 0 ? '▲ ' : '▼ ') + nf(x.unrealized_pnl) }, { h: 'Quote', f: x => badge({ freshness: x.quote_freshness }) }], p.positions) : empty('No paper positions', 'Place a simulated order below.'), `Retrieved ${tsLocal(p.retrieved_ts)}. ${p.equity_note}`, null, 'c12'),
+      panel('Paper positions', p.positions.length ? table([
+        { h: 'Symbol', f: x => x.symbol }, { h: 'Ccy', f: x => x.currency || '—' }, { h: 'Qty', num: 1, f: x => x.quantity },
+        { h: 'Avg entry', num: 1, f: x => money(x.avg_entry, x.currency) }, { h: 'Price', num: 1, f: x => money(x.price, x.currency) },
+        { h: 'Value', num: 1, f: x => money(x.market_value, x.currency) },
+        { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl > 0 ? 'up' : x.unrealized_pnl < 0 ? 'dn' : '', f: x => x.unrealized_pnl == null ? '—' : (x.unrealized_pnl > 0 ? '▲ ' : '▼ ') + money(x.unrealized_pnl, x.currency) },
+        { h: 'Quote', f: x => badge({ freshness: x.quote_freshness }) }], p.positions) : empty('No paper positions', 'Place a simulated order below.'), `Retrieved ${tsLocal(p.retrieved_ts)}. ${p.equity_note}`, null, 'c12'),
       panel('Simulated order', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target;
-        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); msg.replaceChildren(note('ok', `${r.result.message} Price ${nf(r.price_used)} from ${r.quote_provider} (${r.quote_freshness}, source time ${tsLocal(r.quote_source_ts)}).`)); drawPortfolio(body); } catch (er) { msg.replaceChildren(errBox(er)); } } },
+        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); msg.replaceChildren(note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${r.quote_freshness}, source time ${tsLocal(r.quote_source_ts)}).`)); drawPortfolio(body); } catch (er) { msg.replaceChildren(errBox(er)); } } },
         h('div', { class: 'fld' }, h('label', { for: 'osym', text: 'Symbol' }), h('input', { class: 'inp', id: 'osym', name: 'sym', value: S.symbol, required: true })),
         h('div', { class: 'fld' }, h('label', { for: 'oside', text: 'Side' }), h('select', { class: 'sel', id: 'oside', name: 'side' }, h('option', { value: 'BUY', text: 'Buy' }), h('option', { value: 'SELL', text: 'Sell' }))),
         h('div', { class: 'fld' }, h('label', { for: 'oqty', text: 'Quantity (whole shares)' }), h('input', { class: 'inp', id: 'oqty', name: 'qty', type: 'number', min: 1, step: 1, required: true, style: 'width:110px' })),
@@ -3039,22 +3109,28 @@ VIEWS.risk = async root => {
   root.append(h('h1', { text: 'Risk & Exposure' }), h('p', { class: 'sub' }, 'Exposure of the paper portfolio, the limits every order must pass, and a position-size calculator. Portfolio-level volatility, drawdown, concentration and benchmark comparison: ', h('a', { href: '#/intelligence', text: 'Portfolio Intelligence' }), '.'));
   const body = h('div', {}); root.append(body); body.append(loading());
   try {
-    const r = await api('/risk'); body.replaceChildren();
+    const r = await api('/risk');
+    if (!body.isConnected) return;
+    body.replaceChildren();
     S.portfolioSyms = (r.positions || []).map(x => x.symbol);
     updateTopPills();
-    const eqInfo = equityMissingNote(r.positions);
+    const eqInfo = equityMissingNote(r.positions, r);
     const res = h('div', {});
     body.append(bento(
       h('div', { class: 'c12 grid g3' },
-        metric('Equity (paper)' + (eqInfo ? eqInfo.suffix : ''), nf(r.equity_estimate), eqInfo ? 'wn' : '', eqInfo ? `Excludes unpriced holdings: ${eqInfo.syms}` : ''),
+        metric('Equity (paper)' + (eqInfo ? eqInfo.suffix : ''), r.equity_estimate == null ? '—' : (r.currency ? money(r.equity_estimate, r.currency) : nf(r.equity_estimate)), eqInfo ? 'wn' : '', r.equity_reason || (eqInfo ? `Excludes unpriced holdings: ${eqInfo.syms}` : '')),
         metric('Cash weight', r.cash_weight_pct == null ? '—' : nf(r.cash_weight_pct, 1) + '%'),
-        metric('Largest position', nf(r.largest_position_pct, 1) + '%')),
+        metric('Largest position', r.largest_position_pct == null ? '—' : nf(r.largest_position_pct, 1) + '%')),
       eqInfo ? h('div', { class: 'c12' }, eqInfo.banner) : '',
-      panel('Exposure by position', r.positions.length ? table([{ h: 'Symbol', f: p => p.symbol }, { h: 'Weight', f: p => h('div', { style: 'min-width:120px' }, h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, p.weight_pct || 0)}%` })), nf(p.weight_pct, 1) + '%') }, { h: 'Vol (ann.)', num: 1, f: p => p.vol_annualized_pct == null ? 'n/a' : nf(p.vol_annualized_pct, 1) + '%' }, { h: 'Max DD 1y', num: 1, f: p => p.max_drawdown_1y_pct == null ? 'n/a' : nf(p.max_drawdown_1y_pct, 1) + '%' }], r.positions) : empty('No exposure', 'The paper portfolio is all cash.'), r.note, null, 'c7'),
+      panel('Exposure by position', r.positions.length ? table([
+        { h: 'Symbol', f: p => p.symbol }, { h: 'Ccy', f: p => p.currency || '—' },
+        { h: 'Weight', f: p => p.weight_pct == null ? '—' : h('div', { style: 'min-width:120px' }, h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, p.weight_pct)}%` })), nf(p.weight_pct, 1) + '%') },
+        { h: 'Vol (ann.)', num: 1, f: p => p.vol_annualized_pct == null ? 'n/a' : nf(p.vol_annualized_pct, 1) + '%' },
+        { h: 'Max DD 1y', num: 1, f: p => p.max_drawdown_1y_pct == null ? 'n/a' : nf(p.max_drawdown_1y_pct, 1) + '%' }], r.positions) : empty('No exposure', 'The paper portfolio is all cash.'), r.note, null, 'c7'),
       panel('Active limits', h('dl', { class: 'kv' }, Object.entries(r.limits).flatMap(([k, v]) => [h('dt', { text: k.replace(/_/g, ' ') }), h('dd', { text: v == null ? 'disabled' : String(v) })]), h('dt', { text: 'trades today' }), h('dd', { text: r.trades_today })), 'Configured in .env; enforced server-side on every order.', null, 'c5'),
       panel('Position-size calculator', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target;
         const calcSize = async () => { try { const z = await api(`/risk/size?symbol=${encodeURIComponent(f.sym.value)}&risk_pct=${f.rp.value}&stop_pct=${f.sp.value}`);
-          res.replaceChildren(note('ok', `Suggested quantity ${z.suggested_quantity} at ${nf(z.price)} (quote ${z.quote_freshness}). By risk: ${z.quantity_by_risk}; cap from limits/cash: ${z.quantity_cap_by_limits}.`), h('div', { class: 'dim', text: z.formula })); } catch (er) { res.replaceChildren(errBox(er, calcSize)); } };
+          res.replaceChildren(note('ok', `Suggested quantity ${z.suggested_quantity} at ${money(z.price, z.currency)} (quote ${z.quote_freshness}). By risk: ${z.quantity_by_risk}; cap from limits/cash: ${z.quantity_cap_by_limits}.`), z.cash_currency_note ? h('div', { class: 'dim', text: z.cash_currency_note }) : null, h('div', { class: 'dim', text: z.formula })); } catch (er) { res.replaceChildren(errBox(er, calcSize)); } };
         calcSize(); } },
         h('div', { class: 'fld' }, h('label', { for: 'rs', text: 'Symbol' }), h('input', { class: 'inp', id: 'rs', name: 'sym', value: S.symbol, required: true })), h('div', { class: 'fld' }, h('label', { for: 'rp', text: 'Risk per trade, % of equity' }), h('input', { class: 'inp', id: 'rp', name: 'rp', value: 1, style: 'width:90px' })),
         h('div', { class: 'fld' }, h('label', { for: 'sp', text: 'Stop distance, %' }), h('input', { class: 'inp', id: 'sp', name: 'sp', value: 5, style: 'width:90px' })), h('button', { class: 'btn', type: 'submit', text: 'Calculate' })), res], null, null, 'c12')
@@ -3293,7 +3369,9 @@ function updateRailFooter(q) {
 const cur = () => (location.hash.replace(/^#\//, '') || 'overview').split('?')[0];
 // Section names come from the navigation itself, so titles and shortcuts never drift from the visible labels.
 const navLabel = name => { const a = document.querySelector(`.rail nav a[href="#/${name}"]`); return a ? a.textContent.replace(/\s+/g, ' ').trim().replace(/^\S+\s/, '') : name; };
+let _renderGen = 0;
 function render() {
+  const gen = ++_renderGen;
   renderFeatureNav();
   const name = VIEWS[cur()] ? cur() : 'overview';
   let active = null;
@@ -3304,8 +3382,9 @@ function render() {
   const mobCur = document.getElementById('mob-cur-sec');
   if (mobCur) mobCur.textContent = navLabel(name);
   if (active && nav && nav.scrollWidth > nav.clientWidth + 1 && !nav.classList.contains('open')) nav.scrollLeft = Math.max(0, active.offsetLeft - nav.offsetLeft - 12);
-  view.replaceChildren(); document.title = `${navLabel(name)}${S.symbol ? ' · ' + S.symbol : ''} · Quant Workstation`;
-  VIEWS[name](view).catch(e => view.append(errBox(e, () => render())));
+  view.replaceChildren(); view.dataset.renderGen = String(gen);
+  document.title = `${navLabel(name)}${S.symbol ? ' · ' + S.symbol : ''} · Quant Workstation`;
+  VIEWS[name](view).catch(e => { if (gen === _renderGen) view.append(errBox(e, () => render())); });
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); view.focus({ preventScroll: true }); });
 
