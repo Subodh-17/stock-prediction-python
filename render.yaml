@@ -11,7 +11,7 @@ services:
     healthCheckPath: /api/health
     # Manual/controlled release trigger only: on the free plan every deploy wipes local disk state, so
     # accidental pushes (docs/CI) must never auto-deploy without an explicit backup & release gate.
-    autoDeployTrigger: off
+    autoDeployTrigger: 'off'
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.9"

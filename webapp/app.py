@@ -29,7 +29,6 @@ Then open http://127.0.0.1:5000
 """
 
 import base64
-import io
 import json
 import os
 import re
@@ -44,7 +43,8 @@ from urllib.parse import urlparse
 import datetime
 from flask import g, Flask, render_template, request, redirect, url_for, session, Response, jsonify
 from werkzeug.exceptions import HTTPException
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -60,11 +60,12 @@ from data_sources.base import DataSourceError
 from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
-from trading import order_ledger, trade_log
+from trading import order_ledger
 from webapp.cosmic_api import bp as cosmic_bp
 from webapp.api_v2 import bp as api_v2_bp, safe_request_json, CSRF_BODY_TOKEN_MAX_BYTES
 import forecast_service
 import perf
+import portfolio_backup
 import workstation_backup
 
 log = logging_utils.get_logger("webapp")
@@ -95,12 +96,10 @@ app.permanent_session_lifetime = datetime.timedelta(seconds=int(getattr(config, 
 # later trips it and forces proper extension/size/traversal handling.
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("WEBAPP_MAX_CONTENT_LENGTH_BYTES", 256 * 1024))
 
-try:
-    from werkzeug.middleware.proxy_fix import ProxyFix
-    if config.is_production():
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
-except Exception:
-    pass
+if config.is_production():
+    # Only the last WEBAPP_PROXY_HOPS addresses of X-Forwarded-For were written by the host's own proxies; anything before
+    # them is whatever the client sent. X-Forwarded-Prefix is not trusted: neither Render nor Vercel sets it.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=config.WEBAPP_PROXY_HOPS, x_proto=1, x_host=1)
 
 
 @app.after_request
@@ -313,66 +312,73 @@ def _throttle_expensive_legacy():
     return None
 
 
-def is_origin_allowed(origin: str, host: str) -> bool:
+def _effective_port(scheme: str, port):
+    if port is not None:
+        return port
+    return 443 if scheme == "https" else 80
+
+
+def _origin_parts(value: str):
+    """(scheme, host, port) with the default port filled in, or None unless `value` is exactly scheme://host[:port]."""
+    try:
+        u = urlparse(value.strip())
+        port = u.port
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower().rstrip(".")
+    if (u.scheme not in ("http", "https") or not host or u.username is not None or u.password is not None
+            or u.path not in ("", "/") or u.params or u.query or u.fragment):
+        return None
+    return u.scheme, host, _effective_port(u.scheme, port)
+
+
+def _cors_origin_match(origin: str, host: str, scheme: str = None) -> str:
+    """'exact', 'wildcard' (a bare "*", never given credentials) or '' for *origin*. It must have the scheme, host and port
+    of the request itself or of an entry in CORS_ALLOWED_ORIGINS; an entry without a scheme means https."""
     if not origin:
-        return True
-    try:
-        parsed = urlparse(origin.strip())
-        origin_port = parsed.port
-    except ValueError:
-        return False
-    if (
-        parsed.scheme not in ("http", "https")
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path not in ("", "/")
-        or parsed.params
-        or parsed.query
-        or parsed.fragment
-    ):
-        return False
-    origin_host = (parsed.hostname or "").lower().rstrip(".")
-    try:
-        target_parsed = urlparse("http://" + (host or "").strip())
-        target_port = target_parsed.port
-    except ValueError:
-        return False
-    target_host = (target_parsed.hostname or "").lower().rstrip(".")
-    if not origin_host or not target_host:
-        return False
-    if origin_host == target_host and (origin_port is None or target_port is None or origin_port == target_port):
-        return True
-    allowed = os.getenv("CORS_ALLOWED_ORIGINS", "")
-    if allowed:
-        for pattern in allowed.split(","):
-            p = pattern.strip()
-            if not p:
-                continue
-            if p == "*":
-                return True
-            p_clean = p.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower().rstrip(".")
-            if not p_clean:
-                continue
-            if origin_host == p_clean:
-                return True
-            # Subdomain wildcards are an explicit opt-in ("https://*.example.com"). There is deliberately no
-            # implicit vercel.app rule: one used to trust EVERY *.vercel.app site (anyone can deploy there)
-            # as soon as any configured origin merely contained "vercel.app". The Vercel frontend calls this
-            # API same-origin through its /api rewrite, so it never depends on CORS. tests/test_s1_deploy_consistency.py
-            if p_clean.startswith("*.") and (origin_host.endswith(p_clean[1:]) or origin_host == p_clean[2:]):
-                return True
-    return False
+        return "exact"
+    got = _origin_parts(origin)
+    if got is None:
+        return ""
+    if got == _origin_parts(f"{scheme or got[0]}://{(host or '').strip()}"):
+        return "exact"
+    star = False
+    for entry in os.getenv("CORS_ALLOWED_ORIGINS", "").split(","):
+        entry = entry.strip()
+        if entry == "*":
+            star = True
+            continue
+        want = _origin_parts(entry if "://" in entry else f"https://{entry}")
+        if want is None:
+            continue
+        if got == want:
+            return "exact"
+        # Subdomain wildcards are an explicit opt-in ("https://*.example.com"). No implicit vercel.app rule.
+        if want[1].startswith("*.") and (got[0], got[2]) == (want[0], want[2]) and (
+                got[1].endswith(want[1][1:]) or got[1] == want[1][2:]):
+            return "exact"
+    return "wildcard" if star else ""
+
+
+def is_origin_allowed(origin: str, host: str, scheme: str = None) -> bool:
+    return bool(_cors_origin_match(origin, host, scheme))
+
+
+def site_scheme() -> str:
+    """Production is reached over https only (the host redirects http), whatever the proxy headers say."""
+    return "https" if config.is_production() else request.scheme
 
 
 @app.before_request
 def _handle_cors_preflight():
     if request.method == "OPTIONS":
         origin = request.headers.get("Origin")
-        if origin and is_origin_allowed(origin, request.host):
+        match = _cors_origin_match(origin, request.host, site_scheme()) if origin else ""
+        if match:
             res = Response(status=204)
-            res.headers["Access-Control-Allow-Origin"] = origin
-            res.headers["Access-Control-Allow-Credentials"] = "true"
+            res.headers["Access-Control-Allow-Origin"] = origin if match == "exact" else "*"
+            if match == "exact":
+                res.headers["Access-Control-Allow-Credentials"] = "true"
             res.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token, X-CSRFToken, Authorization"
             res.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             res.headers["Access-Control-Max-Age"] = "86400"
@@ -381,10 +387,13 @@ def _handle_cors_preflight():
 
 @app.after_request
 def _add_cors_headers(response):
+    response.vary.add("Origin")
     origin = request.headers.get("Origin")
-    if origin and is_origin_allowed(origin, request.host):
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
+    match = _cors_origin_match(origin, request.host, site_scheme()) if origin else ""
+    if match:
+        response.headers["Access-Control-Allow-Origin"] = origin if match == "exact" else "*"
+        if match == "exact":
+            response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token, X-CSRFToken, Authorization"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
     return response
@@ -396,7 +405,7 @@ def _enforce_csrf():
         return None
     # Cross-origin protection: reject mismatching Origin on state-changing requests
     origin = request.headers.get("Origin")
-    if origin and not is_origin_allowed(origin, request.host):
+    if origin and not is_origin_allowed(origin, request.host, site_scheme()):
         if request.path.startswith("/api/") or request.is_json:
             return jsonify({"error": "csrf", "message": "Cross-origin request refused."}), 403
         return render_template("error.html", message="Cross-origin request refused."), 403
@@ -774,8 +783,8 @@ def login():
             next_url=request.args.get("next", ""),
         )
 
-    from webapp.api_v2 import check_rate
-    rate_resp = check_rate("auth:login")
+    from webapp.api_v2 import check_login_rate, remember_device
+    rate_resp = check_login_rate()
     if rate_resp:
         return rate_resp
 
@@ -798,8 +807,8 @@ def login():
         session["csrf_token"] = secrets.token_hex(32)
 
         if request.is_json:
-            return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": session["csrf_token"]})
-        return redirect(_local_target(next_url))
+            return remember_device(jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": session["csrf_token"]}))
+        return remember_device(redirect(_local_target(next_url)))
 
     error_msg = "Invalid username or password."
     if request.is_json:
@@ -1011,7 +1020,7 @@ def export_pdf():
         return redirect(url_for("index"))
     try:
         pdf_bytes = export_utils.build_pdf(cached)
-    except Exception as e:
+    except Exception:
         log.exception("PDF export failed")
         return render_template("error.html", message="Could not generate the PDF report."), 500
     filename = f"{cached['ticker']}_prediction.pdf"
@@ -1131,7 +1140,7 @@ def trade_execute():
     if claim_as == "cancelled":
         return render_template("trade_result.html", outcome={
             "executed": False,
-            "reason": f"Confirmation phrase did not match exactly -- order cancelled.",
+            "reason": "Confirmation phrase did not match exactly -- order cancelled.",
         }, ticker=intent["ticker"], mode="live")
 
     bound = _bound_result(rec)
@@ -1297,16 +1306,22 @@ def api_health():
 def api_ready():
     """Can this server do its job right now? /api/health only says the process answers. Public, so it returns yes/no per
     check and never a path or a reason. Not used as the host's health check: a restart cannot repair a damaged file."""
-    directory = os.path.dirname(os.path.abspath(config.WATCHLIST_PATH))
-    try:
-        os.makedirs(directory, exist_ok=True)
-        with tempfile.TemporaryFile(dir=directory) as f:
-            f.write(b"x")
-        writable = True
-    except OSError:
-        writable = False
+    dirs = sorted({os.path.dirname(os.path.abspath(p)) for p in (
+        config.WATCHLIST_PATH, config.SCREENER_PRESETS_PATH, config.ALERTS_PATH, config.RESEARCH_PATH, config.COSMIC_PROFILE_PATH,
+        config.PAPER_PORTFOLIO_PATH, config.TRADE_LOG_PATH, config.LIVE_ORDER_LEDGER_PATH, config.AI_MONTHLY_SPEND_PATH)})
+    writable = True
+    for directory in dirs:
+        try:
+            os.makedirs(directory, exist_ok=True)
+            with tempfile.TemporaryFile(dir=directory) as f:
+                f.write(b"x")
+        except OSError:
+            writable = False
+            break
+    ws_readable = all(s["readable"] for s in workstation_backup.storage_status()["stores"].values())
+    tr_readable = portfolio_backup.trading_readable()
     checks = {"storage_writable": writable,
-              "saved_data_readable": all(s["readable"] for s in workstation_backup.storage_status()["stores"].values()),
+              "saved_data_readable": ws_readable and tr_readable,
               "sign_in_configured": not _is_auth_enabled() or _admin_auth_state()[0]}
     ready = all(checks.values())
     return jsonify({"status": "ready" if ready else "not_ready", "checks": checks}), 200 if ready else 503

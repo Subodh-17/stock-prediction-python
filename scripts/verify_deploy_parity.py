@@ -1,8 +1,8 @@
 """
 verify_deploy_parity.py -- check that production serves a given release (read-only; GET requests only).
 
-Why: Render deploys `main` from GitHub automatically, but the Vercel project for the static frontend is NOT connected to
-the repository (no Vercel check or deployment record exists on any commit), so a push does not update it. A release is
+Why: the frontend (Vercel) and the API (Render) are deployed separately, so one can be updated without the other. On
+2026-12-25 neither was hosted and both addresses below answered 404: replace them when the new hosts exist. A release is
 live only when BOTH hosts serve the release commit's files. Deployed bytes are compared with the Git blobs of that commit
 (LF line endings), not with the working tree (which may be checked out with CRLF).
 
@@ -33,6 +33,7 @@ FILES = (
     ("vercel", "/static/cosmic.css", "public/static/cosmic.css"),
     ("render", "/static/ws.js", "webapp/static/ws.js"),
     ("render", "/static/ws.css", "webapp/static/ws.css"),
+    ("render", "/static/theme-init.js", "webapp/static/theme-init.js"),
     ("render", "/static/cosmic.js", "webapp/static/cosmic.js"),
     ("render", "/static/cosmic.css", "webapp/static/cosmic.css"),
 )

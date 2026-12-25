@@ -289,6 +289,7 @@ function mount(box, height) {
   return { c, tip, fit };
 }
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const ink = c => c.replace(/^var\((.+)\)$/, (_, n) => css(n));   // chart options name a colour as 'var(--acc)' so a redraw follows the theme
 function niceTicks(lo, hi, n = 5) {
   if (!(hi > lo)) { hi = lo + 1; }
   const step0 = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(step0))), r = step0 / mag;
@@ -330,22 +331,22 @@ function lineChart(box, o) {   // o: {labels, series:[{name,color,data,dash,widt
     const y = axes(x, w, ht, L, R, T, B, lo, hi, o.labels, yf), xs = i => L + (w - L - R) * (n <= 1 ? .5 : i / (n - 1));
     if (o.zero != null) { x.strokeStyle = css('--line2'); x.setLineDash([4, 3]); x.beginPath(); x.moveTo(L, y(o.zero)); x.lineTo(w - R, y(o.zero)); x.stroke(); x.setLineDash([]); }
     for (const s of o.series) {
-      x.strokeStyle = s.color; x.lineWidth = s.width || 1.6; x.setLineDash(s.dash || []); x.beginPath(); let pen = false;
+      x.strokeStyle = ink(s.color); x.lineWidth = s.width || 1.6; x.setLineDash(s.dash || []); x.beginPath(); let pen = false;
       s.data.forEach((v, i) => { if (v == null || !isFinite(v)) { pen = false; return; } pen ? x.lineTo(xs(i), y(v)) : x.moveTo(xs(i), y(v)); pen = true; }); x.stroke(); x.setLineDash([]);
-      if (s.area) { x.lineTo(xs(n - 1), y(o.zero ?? lo)); x.lineTo(xs(0), y(o.zero ?? lo)); x.closePath(); x.globalAlpha = .18; x.fillStyle = s.color; x.fill(); x.globalAlpha = 1; }
+      if (s.area) { x.lineTo(xs(n - 1), y(o.zero ?? lo)); x.lineTo(xs(0), y(o.zero ?? lo)); x.closePath(); x.globalAlpha = .18; x.fillStyle = ink(s.color); x.fill(); x.globalAlpha = 1; }
     }
     for (const r of ranges) {   // shaded band + whisker with end caps, so the interval reads without colour
       const cx = xs(r.i), half = Math.max(5, Math.min(12, (w - L - R) / Math.max(n, 1) * .35)), yt = y(r.hi), yb = y(r.lo);
-      x.globalAlpha = .16; x.fillStyle = r.color; x.fillRect(cx - half, yt, half * 2, yb - yt); x.globalAlpha = 1;
-      x.strokeStyle = r.color; x.lineWidth = 1.5; x.setLineDash([]); x.beginPath();
+      x.globalAlpha = .16; x.fillStyle = ink(r.color); x.fillRect(cx - half, yt, half * 2, yb - yt); x.globalAlpha = 1;
+      x.strokeStyle = ink(r.color); x.lineWidth = 1.5; x.setLineDash([]); x.beginPath();
       x.moveTo(cx, yt); x.lineTo(cx, yb); x.moveTo(cx - half, yt); x.lineTo(cx + half, yt); x.moveTo(cx - half, yb); x.lineTo(cx + half, yb); x.stroke();
     }
-    for (const mk of o.markers || []) { x.fillStyle = mk.color; x.font = '12px ' + css('--sans'); x.textAlign = 'center'; x.fillText(mk.glyph, xs(mk.i), y(mk.y) + (mk.glyph === '▲' ? 14 : -6)); }
+    for (const mk of o.markers || []) { x.fillStyle = ink(mk.color); x.font = '12px ' + css('--sans'); x.textAlign = 'center'; x.fillText(mk.glyph, xs(mk.i), y(mk.y) + (mk.glyph === '▲' ? 14 : -6)); }
     const rangeAt = i => ranges.filter(r => r.i === i).map(r => `${r.name}: ${yf(r.lo)} – ${yf(r.hi)}`);
     hover(m, o.labels, i => [o.labels[i], ...o.series.map(s => `${s.name}: ${s.data[i] == null ? '—' : yf(s.data[i])}`), ...rangeAt(i)].join('\n'),
       px => { const i = Math.round((px - L) / (w - L - R) * (n - 1)); return i >= 0 && i < n ? i : null; });
   };
-  draw(); new ResizeObserver(draw).observe(box);
+  draw(); m.c.redraw = draw; new ResizeObserver(draw).observe(box);
   box.prepend(h('div', { class: 'legend' },
     o.series.map(s => h('span', {}, h('i', { class: 'sw', style: `border-color:${s.color};${s.dash ? 'border-top-style:dashed' : ''}` }), s.name)),
     ranges.map(r => h('span', {}, h('i', { class: 'sw sw-range', style: `border-color:${r.color};background:${r.color}` }), r.name))));
@@ -363,7 +364,7 @@ function histChart(box, values, o = {}) {
     const bwp = (w - 50) / nb; bins.forEach((c, i) => { x.fillStyle = css('--info'); x.fillRect(40 + i * bwp + 1, y(c), bwp - 2, y(0) - y(c)); });
     if (lo < 0 && hi > 0) { const zx = 40 + (0 - lo) / (hi - lo) * (w - 50); x.strokeStyle = css('--acc'); x.beginPath(); x.moveTo(zx, 8); x.lineTo(zx, ht - 24); x.stroke(); }
     hover(m, [], i => `${nf(lo + i * bw, 2)} to ${nf(lo + (i + 1) * bw, 2)}\ncount ${bins[i]}`, px => { const i = Math.floor((px - 40) / bwp); return i >= 0 && i < nb ? i : null; }); };
-  draw(); new ResizeObserver(draw).observe(box);
+  draw(); m.c.redraw = draw; new ResizeObserver(draw).observe(box);
   dataTable(box, o.aria || 'Histogram', ['Bin (from to)', 'Count'], bins.map((c, i) => [`${nf(lo + i * bw, 3)} to ${nf(lo + (i + 1) * bw, 3)}`, String(c)]));
 }
 function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down = filled
@@ -408,7 +409,7 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
       return `${b.t}\nO ${nf(b.o)}  H ${nf(b.h)}\nL ${nf(b.l)}  C ${nf(b.c)}\nVol ${big(b.v)}\nSMA20 ${f('sma20')}  SMA50 ${f('sma50')}\nRSI14 ${f('rsi14')}`; },
       px => { if (fc && px > L + n * step + 10) return n; const i = Math.floor((px - L) / step); return i >= 0 && i < n ? i : null; });
   };
-  draw(); new ResizeObserver(draw).observe(box);
+  draw(); m.c.redraw = draw; new ResizeObserver(draw).observe(box);
   box.prepend(h('div', { class: 'legend' }, opt.sma20 && h('span', {}, h('i', { class: 'sw', style: 'border-color:var(--c1)' }), '20-day average'), opt.sma50 && h('span', {}, h('i', { class: 'sw', style: 'border-color:var(--c2);border-top-style:dashed' }), '50-day average')));
   const g = (k, i) => ind[k][i] == null ? 'n/a' : nf(ind[k][i], 2);
   dataTable(box, `OHLC bars with indicators for ${symLabel(hist.instrument) || hist.instrument.key}`, ['Date', 'Open', 'High', 'Low', 'Close', 'Volume', 'SMA20', 'SMA50', 'RSI14'],
@@ -581,7 +582,7 @@ function proChart(box, o = {}) {
     else if (k === '0') fit(); else if (k === 'Escape') { S2.cur = null; tip.style.display = 'none'; schedule(); } else used = false;
     if (used) { ev.preventDefault(); ev.stopPropagation(); } });
   c.addEventListener('blur', () => { tip.style.display = 'none'; });
-  const ro = new ResizeObserver(() => { if (!box.isConnected) { ro.disconnect(); return; } schedule(); }); ro.observe(stage);
+  const ro = new ResizeObserver(() => { if (!box.isConnected) { ro.disconnect(); return; } schedule(); }); ro.observe(stage); c.redraw = schedule;
 
   return {
     setData(d, view, keepView) {   // view: {type, volume, hidden:Set, colors:{id:i}, fc}
@@ -760,12 +761,12 @@ VIEWS.overview = async root => {
 
       if (chartMode === 'models' && fcPayload && fcPayload.evaluation && fcPayload.evaluation.series && fcPayload.evaluation.series.length) {
         const ev = fcPayload.evaluation;
-        const colMap = { actual: css('--tx'), naive: css('--dim'), drift: css('--mut'), linear_regression: css('--info'), lstm: css('--acc'), lr_lstm_ensemble: css('--gain') };
+        const colMap = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--info)', lstm: 'var(--acc)', lr_lstm_ensemble: 'var(--gain)' };
         const seriesList = ['actual', 'naive', 'drift', 'linear_regression', 'lstm', 'lr_lstm_ensemble']
           .filter(k => ev.series.some(s => s[k] != null))
           .map(k => ({
             name: k.replace(/_/g, ' '),
-            color: colMap[k] || css('--mut'),
+            color: colMap[k] || 'var(--mut)',
             data: ev.series.map(s => s[k] ?? null),
             dash: (k === 'naive' || k === 'drift') ? [3, 3] : null,
             width: k === 'actual' ? 2 : 1.3
@@ -1294,7 +1295,7 @@ VIEWS.research = async root => {
         h('div', { class: 'dim', style: 'margin-top:6px' }, `Method: ${r.method}; base ${tFull(r.base_time)}, end ${tFull(r.end_time)}. Excluded: ${r.excluded.instrument_only} instrument-only and ${r.excluded.benchmark_only} benchmark-only bar(s).`),
         r.warnings.map(w => note('warn', w)));
       lineChart(box, { labels: r.points.map(p => tFull(p.t)), height: 220, zero: 0, yFmt: v => nf(v, 1) + '%', aria: `Percentage change of ${symLabel(r.instrument)} and ${label} from ${tFull(r.base_time)}`,
-        series: [{ name: symLabel(r.instrument), color: css('--acc'), data: r.points.map(p => p.instrument_pct), width: 2 }, { name: label, color: css('--c1'), data: r.points.map(p => p.benchmark_pct), dash: [5, 3] }] });
+        series: [{ name: symLabel(r.instrument), color: 'var(--acc)', data: r.points.map(p => p.instrument_pct), width: 2 }, { name: label, color: 'var(--c1)', data: r.points.map(p => p.benchmark_pct), dash: [5, 3] }] });
     } catch (e) { if (my === loadBench.seq && benchBody.isConnected) benchBody.replaceChildren(errBox(e, loadBench), note('', 'The benchmark failed on its own; the price chart above is unaffected.')); }
   }
   loadBench.seq = 0;
@@ -2091,7 +2092,7 @@ VIEWS.forecast = async root => {
       : note('warn', h('b', { text: 'Capabilities unverified. ' }), 'Waiting for /api/v2/meta before enabling forecast submission.'));
   }
   if (!S.symbol) { root.append(needSymbol()); return; }
-  const out = h('div', {}), status = h('div', {});
+  const out = h('div', {}), status = h('div', {}), cancelMsg = h('div', { role: 'status' });   // apart from `status`, which every poll redraws
   const runBtn = h('button', { class: 'btn pri', id: 'run', type: 'submit', disabled: fcBlocked, text: fcState === 'disabled' ? 'Local Model Lab Only' : (fcState === 'unknown' ? 'Capabilities Unavailable' : 'Run Experimental Model') });
   const cancelBtn = h('button', { class: 'btn', id: 'cancel', type: 'button', text: 'Cancel', disabled: true });
   const form = h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); if (!fcBlocked) run(); } },
@@ -2100,7 +2101,7 @@ VIEWS.forecast = async root => {
     h('label', { class: 'row', style: 'align-items:center;gap:4px' }, h('input', { type: 'checkbox', id: 'fw' }), 'Also run walk-forward (slower)'),
     runBtn, cancelBtn);
   const classic = $('#classic-form'); const classicBox = (fcState === 'enabled' && classic) ? h('details', {}, h('summary', { text: 'Classic full report (server-rendered; includes CSV/PDF export and the gated trade flow)' }), classic.content.cloneNode(true)) : '';
-  root.append(bento(panel(`Run for ${S.symbol}`, [form, status], 'Experimental diagnostic only — not validated predictive guidance.', null, 'c12')), out, classicBox);
+  root.append(bento(panel(`Run for ${S.symbol}`, [form, status, cancelMsg], 'Experimental diagnostic only — not validated predictive guidance.', null, 'c12')), out, classicBox);
   const tk = $('input[name=ticker]', root); if (tk) tk.value = S.symbol; const ct = $('input[name=csrf_token]', root); if (ct && CSRF()) ct.value = CSRF();
   if (S.forecast) renderForecast(out, S.forecast);
   else if (S.forecastExpired && S.forecastExpired.symbol === S.symbol)   // say so instead of silently dropping it
@@ -2108,8 +2109,19 @@ VIEWS.forecast = async root => {
 
   async function trackJob(jobId, reqSym, runSeq, startedAt) {
     runBtn.disabled = true; cancelBtn.disabled = false;
-    cancelBtn.onclick = () => api(`/jobs/${jobId}/cancel`, {}).then(r => status.append(note('warn', r.note)));
-    const j = await poll(jobId, status, startedAt);
+    let ended = false;
+    cancelBtn.onclick = async () => {
+      cancelBtn.disabled = true;
+      try {
+        const r = await api(`/jobs/${jobId}/cancel`, {});
+        if (!ended) cancelMsg.replaceChildren(note('warn', r.cancel_requested ? r.note : 'This run has already ended, so there was nothing to cancel.'));
+      } catch (er) {
+        if (ended) return;
+        cancelMsg.replaceChildren(note('err', h('b', { text: 'Not cancelled. ' }), `${(er && er.message) || 'Unknown error.'} The run continues; press Cancel to try again.`));
+        cancelBtn.disabled = false;
+      }
+    };
+    let j; try { j = await poll(jobId, status, startedAt); } finally { ended = true; cancelMsg.replaceChildren(); }
     if (j && j.status === '__detached__') return;
     if (runSeq !== _forecastRunSeq || S.symbol !== reqSym || isSignedOut() || !status.isConnected) return;
     if (j.status !== 'done') { clearActiveJob(jobId); throw new Error(j.status === 'cancelled' ? 'Cancelled.' : (j.error || 'Forecast failed.')); }
@@ -2232,14 +2244,14 @@ function renderForecast(root, f) {
       const actualData = [...evSeries.map(s => s.actual), null];
       const ensembleData = [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.final_price];
       const series = [
-        { name: 'Observed Close', color: css('--tx'), data: actualData, width: 2 },
-        { name: 'Ensemble Forecast (◆)', color: css('--acc'), data: ensembleData, width: 2, dash: [4, 3] }
+        { name: 'Observed Close', color: 'var(--tx)', data: actualData, width: 2 },
+        { name: 'Ensemble Forecast (◆)', color: 'var(--acc)', data: ensembleData, width: 2, dash: [4, 3] }
       ];
       if (f.components) {
         if (f.components.linear_regression != null) {
           series.push({
             name: 'Linear Regression',
-            color: css('--info'),
+            color: 'var(--info)',
             data: [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.components.linear_regression],
             dash: [2, 3]
           });
@@ -2247,14 +2259,14 @@ function renderForecast(root, f) {
         if (f.components.lstm != null) {
           series.push({
             name: 'LSTM Estimate',
-            color: css('--gain'),
+            color: 'var(--gain)',
             data: [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.components.lstm],
             dash: [2, 3]
           });
         }
       }
       const ranges = iv && iv.status === 'ok'
-        ? [{ i: labels.length - 1, lo: iv.low, hi: iv.high, name: `Prediction interval (${cov(iv)})`, color: css('--acc') }]
+        ? [{ i: labels.length - 1, lo: iv.low, hi: iv.high, name: `Prediction interval (${cov(iv)})`, color: 'var(--acc)' }]
         : [];
       lineChart(chartBox, {
         labels,
@@ -2262,8 +2274,8 @@ function renderForecast(root, f) {
         height: 240,
         aria: `Recent actual closes and model forecast target for ${S.symbol}`,
         markers: [
-          { i: evSeries.length - 1, y: f.last_close, glyph: '●', color: css('--tx') },
-          { i: labels.length - 1, y: f.final_price, glyph: '◆', color: css('--acc') }
+          { i: evSeries.length - 1, y: f.last_close, glyph: '●', color: 'var(--tx)' },
+          { i: labels.length - 1, y: f.final_price, glyph: '◆', color: 'var(--acc)' }
         ],
         series
       });
@@ -2366,12 +2378,12 @@ VIEWS.evaluation = async root => {
     wfTile
   ));
 
-  const col = { actual: css('--tx'), naive: css('--dim'), drift: css('--mut'), linear_regression: css('--info'), lstm: css('--acc'), lr_lstm_ensemble: css('--gain') };
+  const col = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--info)', lstm: 'var(--acc)', lr_lstm_ensemble: 'var(--gain)' };
   lineChart(a, { labels: lab, aria: 'Actual versus predicted closes', series: ['actual', 'naive', 'linear_regression', 'lstm', 'lr_lstm_ensemble'].map(k => ({ name: k.replace(/_/g, ' '), color: col[k], data: ev.series.map(s => s[k] ?? null), dash: k === 'naive' ? [3, 3] : null, width: k === 'actual' ? 2 : 1.3 })) });
   const res = ev.residual_series.lr_lstm_ensemble; histChart(r1, res.map(x => x.residual), { aria: 'Histogram of ensemble residuals' });
-  lineChart(r2, { labels: res.map(x => x.date), zero: 0, height: 200, aria: 'Ensemble residuals over time', series: [{ name: 'residual', color: css('--info'), data: res.map(x => x.residual) }] });
+  lineChart(r2, { labels: res.map(x => x.date), zero: 0, height: 200, aria: 'Ensemble residuals over time', series: [{ name: 'residual', color: 'var(--info)', data: res.map(x => x.residual) }] });
   if (ie.status === 'ok') lineChart(ib, { labels: ie.series.map(x => x.date), height: 240, aria: 'Actual close against the evaluated prediction interval', series: [
-    { name: 'actual', color: css('--tx'), data: ie.series.map(x => x.actual), width: 1.8 }, { name: 'interval low', color: css('--info'), data: ie.series.map(x => x.low), dash: [3, 3] }, { name: 'interval high', color: css('--info'), data: ie.series.map(x => x.high), dash: [3, 3] }] });
+    { name: 'actual', color: 'var(--tx)', data: ie.series.map(x => x.actual), width: 1.8 }, { name: 'interval low', color: 'var(--info)', data: ie.series.map(x => x.low), dash: [3, 3] }, { name: 'interval high', color: 'var(--info)', data: ie.series.map(x => x.high), dash: [3, 3] }] });
 };
 
 VIEWS.backtest = async root => {
@@ -2471,10 +2483,10 @@ function renderBacktest(r) {
     ], 'Diagnostics of model predictions versus execution thresholds across the held-out window.', null, 'c12');
   }
 
-  const idx = Object.fromEntries(r.equity_curve.map((e, i) => [e.date, i])), mk = r.trades.map(t => ({ i: idx[t.date], y: r.equity_curve[idx[t.date]].portfolio_value, glyph: t.action === 'BUY' ? '▲' : '▼', color: t.action === 'BUY' ? css('--gain') : css('--loss') })).filter(m => m.i != null);
+  const idx = Object.fromEntries(r.equity_curve.map((e, i) => [e.date, i])), mk = r.trades.map(t => ({ i: idx[t.date], y: r.equity_curve[idx[t.date]].portfolio_value, glyph: t.action === 'BUY' ? '▲' : '▼', color: t.action === 'BUY' ? 'var(--gain)' : 'var(--loss)' })).filter(m => m.i != null);
   setTimeout(() => {
-    lineChart(eq, { labels: r.equity_curve.map(e => e.date), aria: 'Equity curve versus buy and hold', markers: mk, series: [{ name: 'Strategy', color: css('--acc'), data: r.equity_curve.map(e => e.portfolio_value), width: 2 }, { name: 'Buy & Hold', color: css('--info'), data: r.benchmark_curve.map(e => e.portfolio_value), dash: [4, 3] }] });
-    lineChart(dd, { labels: r.drawdown_curve.map(e => e.date), zero: 0, height: 170, yFmt: v => nf(v, 1) + '%', aria: 'Drawdown', series: [{ name: 'Drawdown %', color: css('--loss'), data: r.drawdown_curve.map(e => e.drawdown_pct), area: true }] });
+    lineChart(eq, { labels: r.equity_curve.map(e => e.date), aria: 'Equity curve versus buy and hold', markers: mk, series: [{ name: 'Strategy', color: 'var(--acc)', data: r.equity_curve.map(e => e.portfolio_value), width: 2 }, { name: 'Buy & Hold', color: 'var(--info)', data: r.benchmark_curve.map(e => e.portfolio_value), dash: [4, 3] }] });
+    lineChart(dd, { labels: r.drawdown_curve.map(e => e.date), zero: 0, height: 170, yFmt: v => nf(v, 1) + '%', aria: 'Drawdown', series: [{ name: 'Drawdown %', color: 'var(--loss)', data: r.drawdown_curve.map(e => e.drawdown_pct), area: true }] });
   }, 0);
 
   return [bento(
@@ -2565,7 +2577,7 @@ VIEWS.portfolio = async root => {
   root.append(h('h1', {}, 'Portfolio & Paper Trading ', h('span', { class: 'sim', text: 'SIMULATED' })), h('p', { class: 'sub', text: 'A local paper portfolio. Balances here are a simulation parameter you set, never a real account. Orders are priced from a freshly retrieved quote.' }));
   const body = h('div', {}); root.append(body); await drawPortfolio(body);
 };
-async function drawPortfolio(body) {
+async function drawPortfolio(body, done) {   // `done`: a message to show above the redrawn order form
   body.replaceChildren(loading());
   try {
     const p = await api('/portfolio');
@@ -2574,7 +2586,7 @@ async function drawPortfolio(body) {
     S.portfolioSyms = (p.positions || []).map(x => x.symbol);
     updateTopPills();
     const eqInfo = equityMissingNote(p.positions, p);
-    const msg = h('div', {}), resetConfirm = h('div', { id: 'paper-reset-confirm' }), resetMsg = msgLine();
+    const msg = h('div', { role: 'status' }, done || ''), resetConfirm = h('div', { id: 'paper-reset-confirm' }), resetMsg = msgLine();
     const openResetConfirm = cashVal => {
       const yes = h('button', { class: 'btn sm rft-logout-btn', type: 'button', text: 'Confirm reset', onclick: async () => {
         yes.disabled = true; resetMsg.clear();
@@ -2601,8 +2613,8 @@ async function drawPortfolio(body) {
         { h: 'Value', num: 1, f: x => money(x.market_value, x.currency) },
         { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl == null ? '' : dir(Math.round(x.unrealized_pnl * 100))[0], f: x => x.unrealized_pnl == null ? '—' : signedMoney(x.unrealized_pnl, x.currency) },
         { h: 'Quote', f: x => badge({ freshness: x.quote_freshness }) }], p.positions) : empty('No paper positions', 'Place a simulated order below.'), `Retrieved ${tsLocal(p.retrieved_ts)}. ${p.equity_note}`, null, 'c12'),
-      panel('Simulated order', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target;
-        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); msg.replaceChildren(note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${r.quote_freshness}, source time ${tsLocal(r.quote_source_ts)}).`)); drawPortfolio(body); } catch (er) { msg.replaceChildren(errBox(er)); } } },
+      panel('Simulated order', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target; const btn = $('button[type=submit]', f); if (btn && btn.disabled) return; if (btn) btn.disabled = true;
+        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); await drawPortfolio(body, note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${r.quote_freshness}, source time ${tsLocal(r.quote_source_ts)}).`)); } catch (er) { msg.replaceChildren(errBox(er)); } finally { if (btn && btn.isConnected) btn.disabled = false; } } },
         h('div', { class: 'fld' }, h('label', { for: 'osym', text: 'Symbol' }), h('input', { class: 'inp', id: 'osym', name: 'sym', value: S.symbol, required: true })),
         h('div', { class: 'fld' }, h('label', { for: 'oside', text: 'Side' }), h('select', { class: 'sel', id: 'oside', name: 'side' }, h('option', { value: 'BUY', text: 'Buy' }), h('option', { value: 'SELL', text: 'Sell' }))),
         h('div', { class: 'fld' }, h('label', { for: 'oqty', text: 'Quantity (whole shares)' }), h('input', { class: 'inp', id: 'oqty', name: 'qty', type: 'number', min: 1, step: 1, required: true, style: 'width:110px' })),
@@ -2620,7 +2632,7 @@ async function drawPortfolio(body) {
         h('div', { style: 'margin-top:10px' }, note('', h('b', { text: 'Real accounts: ' }), p.live_account.message, ' ', h('a', { href: '#/intelligence', text: 'Analyse this paper portfolio →' })))
       ], 'CSV files are point-in-time audit exports. Full JSON restore lives in Settings.', null, 'c12')
     ));
-  } catch (e) { body.replaceChildren(errBox(e, () => drawPortfolio(body))); }
+  } catch (e) { body.replaceChildren(done || '', errBox(e, () => drawPortfolio(body, done))); }   // a filled order must not look like a failed one
 }
 
 /* ---------------------------------------------------------------- portfolio intelligence (Sprint 5) */
@@ -2769,8 +2781,8 @@ VIEWS.intelligence = async root => {
         { k: 'rc', h: 'Risk contribution', num: 1, get: x => x.risk_contribution_pct, f: x => fp(x.risk_contribution_pct), title: 'Share of portfolio volatility (Euler decomposition); can be negative for a diversifier' }],
         r.holdings, { label: 'Risk by holding', page: 30, state: { k: 'rc', desc: true, page: 0 } }), 'Risk contributions add up to 100% of portfolio volatility.'),
       r.correlation ? panel('Correlation of daily returns', corrTable(r.correlation), 'Pearson correlation over the same aligned dates. 1 = move together, 0 = unrelated, −1 = opposite.') : '');
-    lineChart(curve, { labels: r.equity_curve.map(x => x.t), height: 220, aria: 'Hypothetical growth of 1 with today’s weights', series: [{ name: 'Portfolio (hypothetical)', color: css('--acc'), data: r.equity_curve.map(x => x.value), width: 2 }], yFmt: v => nf(v, 3) });
-    lineChart(ddBox, { labels: r.drawdown.series.map(x => x.t), height: 220, zero: 0, aria: 'Drawdown of the hypothetical portfolio', series: [{ name: 'Drawdown %', color: css('--loss'), data: r.drawdown.series.map(x => x.drawdown_pct), area: true }], yFmt: v => nf(v, 1) + '%' });
+    lineChart(curve, { labels: r.equity_curve.map(x => x.t), height: 220, aria: 'Hypothetical growth of 1 with today’s weights', series: [{ name: 'Portfolio (hypothetical)', color: 'var(--acc)', data: r.equity_curve.map(x => x.value), width: 2 }], yFmt: v => nf(v, 3) });
+    lineChart(ddBox, { labels: r.drawdown.series.map(x => x.t), height: 220, zero: 0, aria: 'Drawdown of the hypothetical portfolio', series: [{ name: 'Drawdown %', color: 'var(--loss)', data: r.drawdown.series.map(x => x.drawdown_pct), area: true }], yFmt: v => nf(v, 1) + '%' });
   }
   function corrTable(c) {
     const n = Math.min(c.symbols.length, 12), syms = c.symbols.slice(0, n);
@@ -2791,7 +2803,7 @@ VIEWS.intelligence = async root => {
         metric('Tracking error', fp(b.tracking_error_pct), '', 'Annualised volatility of the return difference'), metric('Relative drawdown', fp(b.relative_max_drawdown_pct), '', 'Worst fall of portfolio ÷ benchmark')),
       panel('Cumulative return', chart, b.caveats.join(' ')));
     lineChart(chart, { labels: b.series.map(x => x.t), height: 260, zero: 0, aria: `Portfolio vs ${b.label}, cumulative %`, yFmt: v => nf(v, 1) + '%',
-      series: [{ name: 'Portfolio (hypothetical)', color: css('--acc'), data: b.series.map(x => x.portfolio_pct), width: 2 }, { name: b.label, color: css('--c2'), data: b.series.map(x => x.benchmark_pct), dash: [5, 3] }] });
+      series: [{ name: 'Portfolio (hypothetical)', color: 'var(--acc)', data: b.series.map(x => x.portfolio_pct), width: 2 }, { name: b.label, color: 'var(--c2)', data: b.series.map(x => x.benchmark_pct), dash: [5, 3] }] });
   }
   function perf(p, d) {
     const f = d.performance;
@@ -2807,7 +2819,7 @@ VIEWS.intelligence = async root => {
       panel('Equity (paper)', chart, 'Daily equity = cash + holdings at completed closes. Closes are split/dividend-adjusted by the provider, so values near an ex-dividend date can differ slightly from what was traded.'),
       panel('Monthly returns', table([{ h: 'Month', f: m => m.month }, { h: 'Return', num: 1, f: m => fsp(m.return_pct) }], f.monthly_returns, { label: 'Monthly returns' })),
       f.benchmark && f.benchmark.available ? note('', `Over the same dates ${f.benchmark.label} returned ${fp(f.benchmark.benchmark_return_pct)} (portfolio ${fp(f.benchmark.portfolio_return_pct)}).`) : '');
-    lineChart(chart, { labels: f.equity_curve.map(x => x.t), height: 240, aria: 'Reconstructed paper equity', series: [{ name: 'Equity', color: css('--acc'), data: f.equity_curve.map(x => x.value), width: 2 }] });
+    lineChart(chart, { labels: f.equity_curve.map(x => x.t), height: 240, aria: 'Reconstructed paper equity', series: [{ name: 'Equity', color: 'var(--acc)', data: f.equity_curve.map(x => x.value), width: 2 }] });
   }
   function method(p, d) {
     const th = (d.allocation && d.allocation.thresholds) || null;
@@ -2996,8 +3008,8 @@ VIEWS.workspace = async root => {
             ['Change 1m / 3m / 6m / window', ['1m', '3m', '6m', 'window'].map(k => pct(t.returns[k], 1)).join(' / ')], ['Window high / low (close)', `${nf(t.range.high)} (${t.range.high_date}) / ${nf(t.range.low)} (${t.range.low_date})`]]))));
       if (!cd) {
         lineChart(chart, { labels: s.t, height: 260, aria: `${sym} daily close with SMA 50, SMA 200 and Bollinger Bands`, yFmt: v => nf(v, 2), series: [
-          { name: 'Close', color: css('--acc'), data: s.c, width: 2 }, { name: 'SMA 50', color: css('--c1'), data: s.sma_50 }, { name: 'SMA 200', color: css('--c2'), data: s.sma_200 },
-          { name: 'BB upper', color: css('--mut'), data: s.bb_upper, dash: [4, 3], width: 1 }, { name: 'BB lower', color: css('--mut'), data: s.bb_lower, dash: [4, 3], width: 1 }] });
+          { name: 'Close', color: 'var(--acc)', data: s.c, width: 2 }, { name: 'SMA 50', color: 'var(--c1)', data: s.sma_50 }, { name: 'SMA 200', color: 'var(--c2)', data: s.sma_200 },
+          { name: 'BB upper', color: 'var(--mut)', data: s.bb_upper, dash: [4, 3], width: 1 }, { name: 'BB lower', color: 'var(--mut)', data: s.bb_lower, dash: [4, 3], width: 1 }] });
       }
       done(p);
     },
@@ -3568,9 +3580,8 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () 
   if (getTheme() === 'auto') applyTheme('auto');
 });
 applyTheme(getTheme());
-window.addEventListener('ws-theme-changed', () => {
-  render();
-});
+// Everything but the charts is coloured by CSS variables, so only the charts are redrawn: render() would empty the forms.
+window.addEventListener('ws-theme-changed', () => document.querySelectorAll('canvas').forEach(c => c.redraw && c.redraw()));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !isSignedOut() && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
 $('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape();
 let _forecastRestoreSeq = 0, _forecastRunSeq = 0, _forecastRestoredKey = null;
