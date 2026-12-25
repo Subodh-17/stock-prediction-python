@@ -1331,7 +1331,8 @@ def backtest_calibrated():
             if "Open" in df.columns
             else dataset.base_prices_test
         )
-        closes_test = df.loc[dataset.target_dates_test, "Close"].to_numpy(dtype=float)
+        # Same day as the open: for two-day targets the target date is one day later than the fill.
+        closes_test = df.loc[dataset.entry_dates_test, "Close"].to_numpy(dtype=float)
         dates_test = dataset.entry_dates_test
 
         result = engine.run(
@@ -1896,6 +1897,8 @@ def paper_order():
         try:
             risk_manager.check_daily_trade_limit()
             held = b.get_position(inst.yahoo_symbol)
+            if side == "BUY":
+                risk_manager.check_paper_buy_limits(b, inst.yahoo_symbol, q.price, qty, held_quotes, refuse_on_exit_trigger=True)
             risk_manager.validate_order(qty, q.price, b.get_available_capital(), action=side, held_quantity=held)
         except (risk_manager.RiskLimitError, ValueError) as e:
             trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",

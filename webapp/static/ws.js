@@ -2367,15 +2367,15 @@ VIEWS.evaluation = async root => {
 
   root.append(bento(
     h('div', { class: 'c12' }, emhExplainer),
-    panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.models), ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), ev.conclusion + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
+    panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.blend_is_lstm ? ev.models.filter(m => m.model !== 'lr_lstm_ensemble') : ev.models), ev.blend_is_lstm ? h('div', { class: 'dim', text: 'The forecast shown in this app is the LSTM alone: Linear Regression has weight 0, so there is no separate ensemble result.' }) : '', ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), ev.conclusion + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
       reasons.length ? h('details', {}, h('summary', { text: `Metrics that could not be computed (${reasons.length})` }), h('ul', {}, reasons.map(t => h('li', { text: t })))) : '',
       h('div', { class: 'dim', text: `Horizon: ${ev.horizon.definition}.` }), h('div', { class: 'dim', text: ev.mase_note }), h('div', { class: 'dim', text: ev.ci_note }),
       ev.n_dropped_gap ? note('warn', `${ev.n_dropped_gap} target(s) were excluded because more than ${ev.max_gap_days} calendar days separated them from their base bar (missing data), so they are not next-day forecasts.`) : '',
       h('div', { class: 'dim', text: `Target: ${ev.target}. Drift baseline uses mean daily return before ${ev.period.start}${ev.drift_mean_return_used == null ? ' (unavailable: <30 prior returns)' : ` (${nf(ev.drift_mean_return_used * 100, 3)}%/day)`}. Direction excludes flat days. "DM z" is an approximate Diebold–Mariano test vs naive; positive = lower squared error.` })],
       'Computed by evaluation.py on the pipeline’s chronological held-out split; scalers/models never saw these days.', null, 'c12'),
     panel('Actual vs predicted close (aligned by target date)', a, null, null, 'c12'),
-    panel('Ensemble residuals (actual − predicted), histogram', r1, null, null, 'c6'),
-    panel('Ensemble residuals over time', r2, null, null, 'c6'),
+    panel('Forecast residuals (actual − predicted), histogram', r1, null, null, 'c6'),
+    panel('Forecast residuals over time', r2, null, null, 'c6'),
     panel('Prediction-interval backtest (the intervals shown are the intervals scored)', ie.status === 'ok' ? [
       h('div', { class: 'grid g3' }, metric('Nominal coverage', nf(ie.nominal_coverage * 100, 0) + '%'), metric('Observed coverage', nf(ie.observed_coverage * 100, 1) + '%', ie.observed_coverage < ie.nominal_coverage - .1 ? 'dn' : '', `${ie.n_covered} of ${ie.n_evaluated} days inside the interval`),
         metric('Mean interval width', `${nf(ie.mean_relative_width * 100, 2)}% of price`)), note(ie.observed_coverage < ie.nominal_coverage - .1 ? 'warn' : '', `${ie.assessment}. ${ie.caveat}`), ib]
@@ -2625,7 +2625,7 @@ async function drawPortfolio(body, done) {   // `done`: a message to show above 
         h('div', { class: 'fld' }, h('label', { for: 'oside', text: 'Side' }), h('select', { class: 'sel', id: 'oside', name: 'side' }, h('option', { value: 'BUY', text: 'Buy' }), h('option', { value: 'SELL', text: 'Sell' }))),
         h('div', { class: 'fld' }, h('label', { for: 'oqty', text: 'Quantity (whole shares)' }), h('input', { class: 'inp', id: 'oqty', name: 'qty', type: 'number', min: 1, step: 1, required: true, style: 'width:110px' })),
         h('label', { class: 'row', style: 'align-items:center;gap:4px' }, h('input', { type: 'checkbox', name: 'cf', required: true }), 'I understand this is a simulated order'), h('button', { class: 'btn pri', type: 'submit', text: 'Place simulated order' })), msg],
-        `${p.cost_pct == null ? '' : `Every buy and sell costs ${p.cost_pct}% of its value. `}When the market is closed, the order uses the last price and says so. Passes the same risk limits as every other order. Refused if no usable quote.`, null, 'c7'),
+        `${p.cost_pct == null ? '' : `Every buy and sell costs ${p.cost_pct}% of its value. `}When the market is closed, the order uses the last price and says so. Passes the same risk limits as every other paper order. Refused if no usable quote.`, null, 'c7'),
       panel('Set starting balance', [h('form', { class: 'row', onsubmit: e => { e.preventDefault(); resetMsg.clear(); const v = +e.target.cash.value;
         if (!Number.isFinite(v) || v < 1) { resetMsg.err('Starting cash must be at least 1.'); return; }
         openResetConfirm(v); } },

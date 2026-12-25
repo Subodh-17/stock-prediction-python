@@ -33,6 +33,14 @@ def _isolated_live_order_ledger(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """The limiter counts requests for 60 s, so one test's requests made a later, unrelated test get a 429."""
+    api = sys.modules.get("webapp.api_v2")
+    if api:
+        api._hits.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_job_outlives_its_test(monkeypatch):
     """Background jobs resolve their compute function when they RUN (e.g. `lambda j: _compute_legacy_predict(p)`), so a
     job still queued when a test's monkeypatches are undone would call the real, networked compute -- this caused

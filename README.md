@@ -1,16 +1,18 @@
-# Multi-AI Stock Prediction & Trading Ensemble (Python)
+# Stock Prediction Research Workstation (Python)
 
-A research tool that produces a next-day closing-price forecast from three sources and can turn the
-forecast into a BUY / SELL / HOLD decision:
+A research tool that forecasts the next daily close of a stock, shows how that forecast did against the simplest possible
+guess ("tomorrow = today"), and can turn it into a BUY / SELL / HOLD decision on a simulated paper account.
 
-1. **Linear Regression** on lagged prices and simple technical features.
-2. **LSTM** trained on 30-day windows of price history (predicts the next-day return by default).
-3. **LLM panel** (Claude, ChatGPT, Gemini, Grok, DeepSeek, plus optional free-tier providers): each is asked
-   for a direction, rough % change and confidence. Every response is validated; malformed or implausible
-   answers are dropped, and one provider failing never breaks a run.
+**The forecast is an LSTM neural network alone.** In [the recorded comparison](docs/V20_1_MODEL_INVESTIGATION.md) (4 US stocks,
+99 days) no model here beat the simple guess, so treat every forecast as an experiment. Two other sources are available but
+have weight 0 in the forecast unless you change it:
 
-The decision is executed against a **simulated paper broker by default**. Real orders through Upstox or
-Groww are possible only after deliberate configuration (see [Trading and live-order safety](#trading-and-live-order-safety)).
+- **Linear Regression** on lagged prices and simple technical features. Shown in Model Evaluation for comparison.
+- **LLM panel** (Claude, ChatGPT, Gemini, Grok, DeepSeek and optional free providers) for research commentary. Each answer is
+  validated, malformed ones are dropped, and one provider failing never breaks a run.
+
+Decisions run against a **simulated paper broker**. Real orders through Upstox or Groww are switched off, and are possible only
+after deliberate configuration (see [Trading and live-order safety](#trading-and-live-order-safety)).
 
 > **Not financial advice.** Nothing in this project can predict the market. LR and the LSTM are fit to past
 > prices; the LLM panel is qualitative opinion. Backtests are simulations over held-out history under stated
@@ -274,8 +276,8 @@ Evaluation and Portfolio answer from recorded data. Every price is invented (Yah
 every page, and nothing can be saved. After changing the page or an API answer, record it again:
 `python scripts/export_demo.py`.
 
-The app is **not hosted at the moment**. The earlier addresses (`stockpredictionpython.vercel.app` and
-`stock-prediction-python-api-ga16.onrender.com`) both answered 404 on 2026-12-24.
+The demo is at <https://stock-prediction-python.vercel.app/demo>. The full app on the same address is behind a sign-in, cannot
+make forecasts there (no TensorFlow on the free plan) and does not keep saved data; run it locally to use it.
 
 [docs/DEPLOYMENT_AND_RECOVERY.md](docs/DEPLOYMENT_AND_RECOVERY.md) covers the required settings, the checks before and
 after a deploy, rollback and restoring data. On the free Render plan every deploy erases the saved data, so back up and

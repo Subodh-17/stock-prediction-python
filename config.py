@@ -1,7 +1,7 @@
 """
 config.py
 ---------
-Central configuration for the Multi-AI Stock Prediction Ensemble project.
+Central configuration for the Stock Prediction Research Workstation.
 
 All API keys are read from environment variables (or a local .env file, which
 python-dotenv will load automatically). NEVER hard-code real API keys into

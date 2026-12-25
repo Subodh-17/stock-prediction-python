@@ -275,15 +275,6 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
             held_quantity = broker.get_position(ticker)
 
             if signal["action"] == "BUY":
-                # Daily loss limit: blocks new BUYs (never SELLs) once today's
-                # mark-to-market loss hits DAILY_LOSS_LIMIT_PCT. Paper-broker
-                # only (only broker this project tracks a day-start value for).
-                # No-op when DAILY_LOSS_LIMIT_PCT is 0 (the default).
-                if mode == "paper" and config.DAILY_LOSS_LIMIT_PCT > 0:
-                    current_total_value = available_capital + held_quantity * exec_price
-                    day_start_value = broker.get_day_start_value(current_total_value)
-                    risk_manager.check_daily_loss_limit(current_total_value, day_start_value)
-
                 if quantity_override is not None:
                     quantity = quantity_override
                 else:
@@ -292,10 +283,12 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                         quantity = min(quantity, int(available_capital // (
                             exec_price * (1 + config.PAPER_TRANSACTION_COST_PCT / 100))))
 
-                # Portfolio exposure cap: existing position value + this
-                # proposed order must not exceed MAX_PORTFOLIO_EXPOSURE_PCT of
-                # total portfolio value. No-op when it's 0 (the default).
-                if config.MAX_PORTFOLIO_EXPOSURE_PCT > 0 and quantity > 0:
+                # Optional daily-loss and exposure limits (both 0 = off by default).
+                if mode == "paper" and quantity > 0:
+                    risk_manager.check_paper_buy_limits(broker, buy_target_yahoo, exec_price, quantity, buy_held_quotes)
+                elif config.MAX_PORTFOLIO_EXPOSURE_PCT > 0 and quantity > 0:
+                    # shortcut: a live total counts cash and this position only (no other holdings are fetched), so it can
+                    # refuse too early but never too late.
                     existing_position_value = held_quantity * exec_price
                     total_portfolio_value = available_capital + existing_position_value
                     risk_manager.check_portfolio_exposure(
