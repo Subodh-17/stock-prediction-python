@@ -15,7 +15,7 @@ Training-set performance is never reported here. `period` and `n_obs` always tra
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import numpy as np
 import pandas as pd

@@ -1,4 +1,4 @@
-"""The website must start without loading the training and chart libraries (they took 8 of 15 seconds)."""
+"""The website must start without loading the training and chart libraries."""
 import os
 import subprocess
 import sys

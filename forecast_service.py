@@ -277,7 +277,6 @@ def _end(job, name):
 
 
 def _run_pipeline_and_evaluate(job, raw_symbol, inst, period, epochs, svc, walk_forward=False):
-    import checkpoints as ck
     import ensemble
     import evaluation
     import pipeline

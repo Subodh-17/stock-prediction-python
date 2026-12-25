@@ -21,7 +21,6 @@ type from a broker.
 
 import requests
 
-import config
 import security
 from data_sources.upstox_source import get_access_token, _resolve_instrument_key
 from .base_broker import BaseBroker

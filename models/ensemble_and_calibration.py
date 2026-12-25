@@ -42,40 +42,30 @@ Causal & Integrity Guarantees:
   - Test observations are never seen during model training, calibration, or threshold scaling.
 """
 
-from abc import ABC, abstractmethod
-import copy
 from dataclasses import dataclass, field
-import datetime
 import math
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import warnings
 
 import numpy as np
 import pandas as pd
 import scipy.stats as stats
-from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
-    confusion_matrix,
     log_loss,
     precision_recall_fscore_support,
 )
 
-import data_loader
 from data_loader import (
     compute_directional_targets,
     reconstruct_price_from_log_return,
-    STATIONARY_LR_FEATURE_COLUMNS,
 )
 from models.regularized_regression import (
     BaseLogReturnEstimator,
     RidgeLogReturnPredictor,
-    ElasticNetLogReturnPredictor,
-    ZeroReturnBaseline,
-    HistoricalMeanReturnBaseline,
 )
 from models.directional_classification import (
     BaseDirectionalClassifier,
