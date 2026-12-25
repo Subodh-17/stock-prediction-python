@@ -176,6 +176,39 @@ def test_command_line_orders_say_the_same(monkeypatch):
     assert _rows()[-1]["order_value"] == "499.50"
 
 
+def test_command_line_sell_on_holiday_counts_as_closed(monkeypatch, tmp_path):
+    """On a weekday exchange holiday during regular hours, an earlier-day quote still marks the market closed."""
+    monkeypatch.setattr("market_session.get_exchange_session", lambda *a, **k: "regular")
+
+    # 1. Earlier-day quote (>24h old in every timezone) -> closed note appended.
+    _setup_paper(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": {"MSFT": 5}, "avg_price": {"MSFT": 100.0}})
+    _quotes(monkeypatch, session="regular", source_ts=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat())
+    out = execute_trade_decision("MSFT", _sell_ensemble(100.0), auto_confirm=True, verbose=False)
+    assert out["executed"] is True
+    assert "price saved with the forecast" in out["reason"] and "market is closed" in out["reason"]
+    assert "market is closed" in _rows()[-1]["message"]
+
+    # 2. Same-day regular-session quote -> no closed note.
+    _setup_paper(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": {"MSFT": 5}, "avg_price": {"MSFT": 100.0}})
+    _quotes(monkeypatch, session="regular", source_ts=datetime.now(timezone.utc).isoformat())
+    out = execute_trade_decision("MSFT", _sell_ensemble(100.0), auto_confirm=True, verbose=False)
+    assert out["executed"] is True
+    assert "price saved with the forecast" in out["reason"] and "market is closed" not in out["reason"]
+
+    # 3. Quote lookup failure -> best-effort check never blocks a paper SELL.
+    _setup_paper(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": {"MSFT": 5}, "avg_price": {"MSFT": 100.0}})
+
+    class _BoomSvc:
+        def get_quote(self, sym, force=False):
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr(market_data, "_service", _BoomSvc())
+    monkeypatch.setattr(market_data, "get_service", lambda: _BoomSvc())
+    out = execute_trade_decision("MSFT", _sell_ensemble(100.0), auto_confirm=True, verbose=False)
+    assert out["executed"] is True
+    assert "price saved with the forecast" in out["reason"]
+
+
 def test_the_page_shows_the_cost_before_ordering():
     c = webapp_app.app.test_client()
     assert c.get("/api/v2/portfolio").get_json()["cost_pct"] == 0.1

@@ -199,7 +199,15 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
         import market_session
         price_note = "Used the price saved with the forecast, not a new quote."
         try:
-            if market_session.get_exchange_session(market_data.resolve_instrument(ticker)) != "regular":
+            closed = market_session.get_exchange_session(market_data.resolve_instrument(ticker)) != "regular"
+            if not closed:
+                # Exchange holidays are not in market_session's calendar, so reuse fill_basis()'s earlier-day check.
+                try:
+                    sell_quote = market_data.get_service().get_quote(ticker)
+                    closed = market_data.fill_basis(sell_quote)[0] == "closed"
+                except Exception:  # noqa: BLE001 - best-effort holiday check must never block a paper SELL
+                    pass
+            if closed:
                 price_note += " " + market_data.MARKET_CLOSED_NOTE
         except market_data.InvalidSymbol:
             pass
