@@ -246,7 +246,10 @@ def validate_quote_for_buy(q: Optional[Quote], *, now: Optional[datetime] = None
       - unavailable quotes or invalid/non-positive prices
       - outage-fallback cached quotes (served_cached_during_outage)
       - stale quotes (is_stale or freshness == 'stale')
-      - unknown / unverified freshness (anything other than live / delayed / end_of_day)
+      - unknown freshness (anything other than live / delayed / end_of_day, or a source that does not state its delay)
+
+    A quote whose source does not state its delay (Yahoo when its summary call is refused) must pass the same age
+    limits as a delayed quote, counted from its source timestamp with no allowance for a delay.
       - missing or invalid/future source timestamps
       - quotes whose age now exceeds config.LIVE_MAX_AGE_SECONDS / DELAYED_STALE_AFTER_SECONDS / EOD limit
     """
@@ -263,8 +266,8 @@ def validate_quote_for_buy(q: Optional[Quote], *, now: Optional[datetime] = None
         return f"No usable quote (cached during outage); a BUY order requires a live/delayed quote.{err}"
     if getattr(q, "is_stale", False) or freshness == FRESHNESS_STALE:
         return "No usable quote (stale); a BUY order requires a fresh quote within configured age limits."
-    if freshness not in _EXECUTABLE_FRESHNESS:
-        return f"No usable quote (unknown/unverified freshness: {freshness!r}); a BUY order cannot proceed."
+    if freshness not in _EXECUTABLE_FRESHNESS and freshness != FRESHNESS_UNVERIFIED:
+        return f"No usable quote (unknown freshness: {freshness!r}); a BUY order cannot proceed."
     raw_ts = getattr(q, "source_ts", None)
     if raw_ts is None or (isinstance(raw_ts, str) and not raw_ts.strip()):
         return "No usable quote (missing source timestamp); a BUY order cannot verify quote age."
@@ -280,7 +283,8 @@ def validate_quote_for_buy(q: Optional[Quote], *, now: Optional[datetime] = None
     if raw_dtype in ("realtime", "delayed", "eod"):
         eff_type = raw_dtype
     else:
-        eff_type = {FRESHNESS_LIVE: "realtime", FRESHNESS_DELAYED: "delayed", FRESHNESS_EOD: "eod"}[freshness]
+        eff_type = {FRESHNESS_LIVE: "realtime", FRESHNESS_DELAYED: "delayed", FRESHNESS_EOD: "eod",
+                    FRESHNESS_UNVERIFIED: "delayed"}[freshness]
     supplies_rt = bool(getattr(q, "provider_entitled_realtime", False)
                        or (eff_type == "realtime" and freshness == FRESHNESS_LIVE))
     cls = classify_freshness(

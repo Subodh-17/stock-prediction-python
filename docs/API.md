@@ -91,6 +91,9 @@ Response (`200`):
 ```jsonc
 {
   "ticker": "AAPL",
+  "model": "Linear Regression + LSTM",   // the models with weight in final_ensemble
+  "baseline": { "beats_naive": false, "verdict": "Does not beat naive: ...", "naive_rmse": 2.98, "model_rmse": 3.02,
+                "n_obs": 99, "period": { "start": "...", "end": "..." } },
   "current_price": 227.51,
   "data_quality": { "ticker": "...", "n_rows": 320, "issues": [], "warnings": [], "is_valid": true },
   "linear_regression": {
@@ -130,7 +133,7 @@ training data.
 Fast path: skips the LLM panel and walk-forward validation.
 
 Accepts `ticker` (required), `period`, `epochs` — same validation as above.
-Returns `ticker`, `signal`, `final_ensemble`, `confidence`.
+Returns `ticker`, `baseline`, `model`, `signal`, `final_ensemble`, `confidence` (`baseline` and `model` as in `/api/predict`).
 
 ---
 

@@ -118,9 +118,10 @@ def _run_all_three_buy_paths(monkeypatch, sym="MSFT", price=150.0):
         "data_type": "realtime", "provider_entitled_realtime": True,
         "source_ts": _iso(config.LIVE_MAX_AGE_SECONDS + 60),
     }),
-    ("unverified_freshness", {
+    # A recent quote with an unknown delay fills (tests/test_v26_honest_core.py); an old one gets no delay allowance.
+    ("unverified_delay_and_too_old", {
         "price": 150.0, "currency": "USD", "freshness": "unverified",
-        "data_type": "unknown", "source_ts": _iso(30),
+        "data_type": "unknown", "source_ts": _iso(config.DELAYED_STALE_AFTER_SECONDS + 120),
     }),
     ("unknown_freshness", {
         "price": 150.0, "currency": "USD", "freshness": "anything-else",

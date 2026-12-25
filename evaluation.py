@@ -400,6 +400,17 @@ def conformal_interval(f: pd.DataFrame, model: str, point_price: float, current_
     return forecast_interval(f, model, point_price, current_price, level)
 
 
+def _verdict(ev: dict, row: dict) -> dict:
+    """One plain sentence on the forecast that is shown (the weighted blend), using the same 99% rule as _conclusion."""
+    if not ev["sufficient"]:
+        return {"beats_naive": False, "verdict": f"Not enough past days to compare this forecast with naive ({ev['n_obs']}, need {MIN_OBS_EVAL})."}
+    ci = row.get("rmse_improvement_ci99")
+    if ci and ci[0] > 0:
+        return {"beats_naive": True, "verdict": f"Beat naive on {ev['n_obs']} past days: smaller errors than guessing that tomorrow's close equals today's."}
+    how = "larger errors than" if ci and ci[1] < 0 else "no reliable gain over"
+    return {"beats_naive": False, "verdict": f"Does not beat naive: on {ev['n_obs']} past days it had {how} guessing that tomorrow's close equals today's."}
+
+
 def build_evaluation(result: dict) -> dict:
     f = aligned_frame(result)
     ev = evaluate_frame(f)
@@ -418,6 +429,7 @@ def build_evaluation(result: dict) -> dict:
     ev["status"] = "ok" if ev["sufficient"] else "insufficient_evaluation_data"
     ev["conclusion"] = _conclusion(rows) if ev["sufficient"] else (
         f"Insufficient evaluation data: {ev['n_obs']} out-of-sample days (need >= {MIN_OBS_EVAL}); no verdict is given.")
+    ev.update(_verdict(ev, ens))
     ev["_frame"] = f
     return ev
 

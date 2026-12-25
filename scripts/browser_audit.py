@@ -19,7 +19,7 @@ def flow(pg, name, on_route):
     pg.click("#symform button"); time.sleep(1.2)            # second load is served from the server's quote cache -> "Cached" badge
     if "[object" in pg.inner_text("#quote") or pg.locator("#quote .badge").count() < 1: artefacts.append((name,"quote-strip",pg.inner_text("#quote")[:80]))
     pg.click("a[href='#/forecast']"); pg.wait_for_selector("#run"); pg.fill("#fe","2"); pg.click("#run")
-    pg.wait_for_selector("text=Numerical ensemble", timeout=420000)
+    pg.wait_for_selector("text=Beat naive?", timeout=420000)
     for r in ROUTES:
         pg.click(f"a[href='#/{r}']"); time.sleep(0.9)
         if r=="backtest": pg.click("button:has-text('Run backtest')"); pg.wait_for_selector("text=Trade ledger"); time.sleep(0.5)

@@ -1,5 +1,7 @@
 # V20 Final Verification Report
 
+> **Superseded.** The model error figures in section 8 do not match a recomputation from public prices. Use [V20_1_MODEL_INVESTIGATION.md](V20_1_MODEL_INVESTIGATION.md) instead. The conclusion is the same: no model beat naive.
+
 Final Release Gate Status: **PASS WITH LIMITATIONS**
 
 Every verification step that could be executed was independently run and verified against genuine endpoints, test suites, and models. All 545 tests collected and passed with 0 failures, 0 skips, and 0 errors. Real market data provider integration (Yahoo Finance) was verified live over the network with real daily bars and quotes. Live credentials for Upstox and AI providers were not provided in the environment and are documented truthfully as `NOT_CONFIGURED`. Real-market model evaluation on a fixed 4-ticker universe confirmed that machine learning models do not statistically outperform the naive last-close baseline out of sample.
