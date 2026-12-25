@@ -255,3 +255,6 @@ def test_python311_constraints_resolve_and_are_wired_in_ci_and_render():
 
     ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci_text.count("-c requirements-constraints-py311.txt") >= 3
+    # requirements.txt is the small hosted set without TensorFlow; the model tests need the full one.
+    assert ci_text.count("-r requirements-full-local.txt") == 3
+    assert "tensorflow-cpu" in (ROOT / "requirements-full-local.txt").read_text(encoding="utf-8")
