@@ -6,6 +6,7 @@ ecliptic and equinox of date. Checked against NASA JPL Horizons in tests/test_v2
 from __future__ import annotations
 
 import math
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
@@ -22,6 +23,9 @@ BODIES = ("Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranu
 ASPECTS = {"conjunction": 0, "sextile": 60, "square": 90, "trine": 120, "opposition": 180}
 PHASES = ("New Moon", "Waxing Crescent", "First Quarter", "Waxing Gibbous", "Full Moon", "Waning Gibbous", "Last Quarter",
           "Waning Crescent")
+
+# astronomy-engine fills its shared Pluto table after publishing it, so two threads must not compute at once.
+_ENGINE_LOCK = threading.Lock()
 
 
 class Unavailable(json_store.StoreError):
@@ -41,7 +45,8 @@ def longitude(body: str, when: datetime) -> float:
         return astronomy.SunPosition(t).elon % 360
     if body == "Moon":
         return astronomy.EclipticGeoMoon(t).lon % 360
-    vector = astronomy.GeoVector(astronomy.Body[body], t, True)
+    with _ENGINE_LOCK:
+        vector = astronomy.GeoVector(astronomy.Body[body], t, True)
     return astronomy.SphereFromVector(astronomy.RotateVector(astronomy.Rotation_EQJ_ECT(t), vector)).lon % 360
 
 

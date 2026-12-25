@@ -24,6 +24,7 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - Removed "real-time" from the page descriptions and the 12-instrument claim, which has no result file. `docs/V20_FINAL_VERIFICATION_REPORT.md` is marked as superseded.
 
 ### Reliability & Data Integrity
+- Two requests at the same moment no longer make the Cosmic page answer `500` on its first use after a start: `astronomy-engine` shares a half-built Pluto table between threads, so its calls now take a lock (`cosmic/ephemeris.py`).
 - The paper portfolio, trade log, live-order ledger and AI spend counter now follow `WORKSTATION_DATA_DIR`. Before, a server set up with a persistent disk as documented still lost them on every deploy. Existing files are copied at startup and the originals stay (`config.py`).
 - Extended `GET /api/ready` to verify trading store readability (`portfolio_backup.trading_readable()`, which does not parse the trade log, so a long log is neither slow nor reported as unreadable) and writability of the folder of every saved file while keeping boolean-only public output (`webapp/app.py`).
 - The two calibrated routes answer `500` for an internal failure (was `400`), `422 insufficient_data` for too little history, and `400` for an invalid `period` before any download (`webapp/api_v2.py`).
