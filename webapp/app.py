@@ -51,8 +51,6 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import config
 import logging_utils
-import pipeline
-import visualize
 import export_utils
 import backtest as backtest_mod
 from data_loader import InsufficientDataError
@@ -841,6 +839,7 @@ def _compute_legacy_predict(p: dict) -> str:
     the same user-facing messages/status codes the synchronous version returned."""
     ticker, run_backtest = p["ticker"], p["run_backtest"]
     try:
+        import pipeline   # loads scikit-learn, so only when a forecast is run
         result = pipeline.run_pipeline(
             ticker=ticker, period=p["period"], epochs=p["epochs"],
             source=p["source"], skip_llm=p["skip_llm"], verbose=False,
@@ -870,6 +869,7 @@ def _compute_legacy_predict(p: dict) -> str:
             except ValueError:
                 pass  # not enough overlapping data for this model -- skip it quietly
 
+    import visualize   # loads matplotlib
     chart_comparison = _fig_to_base64(
         visualize.plot_model_comparison,
         result["lr_dates_test"], result["y_test"], result["lr_eval"]["predictions"],
@@ -1275,6 +1275,7 @@ def _run_pipeline_for_api(ticker, period, epochs, source, skip_llm, walk_forward
     Returns (result_dict_or_None, error_response_or_None).
     """
     try:
+        import pipeline   # loads scikit-learn, so only when a forecast is run
         result = pipeline.run_pipeline(
             ticker=ticker, period=period, epochs=epochs, source=source,
             skip_llm=skip_llm, verbose=False, walk_forward=walk_forward,
@@ -1332,6 +1333,7 @@ def api_ready():
 def _pipeline_or_task_error(**kw):
     """Run the pipeline on the background worker; map every failure to a TaskError carrying the API's error code/status."""
     try:
+        import pipeline   # loads scikit-learn, so only when a forecast is run
         return pipeline.run_pipeline(verbose=False, **kw)
     except InsufficientDataError as e:
         raise forecast_service.TaskError(str(e), 422, "insufficient_data")

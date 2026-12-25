@@ -58,9 +58,9 @@ def _fake_pipeline_result(ticker="TESTX", skip_llm=True):
     hand-faked -- just fast and offline.
 
     IMPORTANT: this must be called and its result captured BEFORE
-    app.pipeline.run_pipeline is patched with it, since app.py's `import
+    pipeline.run_pipeline is patched with it, since app.py's `import
     pipeline` and this file's `import pipeline as pipeline_module` are the
-    same shared module object -- patching app.pipeline.run_pipeline also
+    same shared module object -- patching pipeline.run_pipeline also
     changes what pipeline_module.run_pipeline points to. Calling the real
     one from inside a side_effect that has already been substituted for
     itself would recurse forever.
@@ -123,7 +123,7 @@ check(b"ticker symbol" in resp.data.lower(), "POST /predict empty ticker shows a
 # Test 3: a full real prediction, through the actual route, with the data
 # fetch mocked (so it's fast/offline) but the LR+LSTM math genuinely runs
 # ---------------------------------------------------------------------------
-with patch("app.pipeline.run_pipeline", return_value=_PRECOMPUTED_RESULT):
+with patch("pipeline.run_pipeline", return_value=_PRECOMPUTED_RESULT):
     resp = client.post("/predict", data={
         "ticker": "TESTX", "period": "2y", "epochs": "3", "source": "yfinance", "skip_llm": "on",
         "csrf_token": _csrf(client),
