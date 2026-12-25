@@ -28,7 +28,7 @@ Every price has a label.
 | Watchlists, Market Screener, Alerts | Follow symbols, filter them, and be told when a condition is met |
 | Forecast Lab, Model Evaluation, Strategy Backtesting | Run experimental models on your own computer and see how they compare with simple baselines |
 | Portfolio & Paper, Portfolio Intelligence, Risk & Exposure | Practise with simulated money and see how concentrated or volatile the portfolio is |
-| Cosmic Insights | Entertainment only. See [COSMIC_INSIGHTS.md](COSMIC_INSIGHTS.md) |
+| Cosmic Insights | Entertainment only, and hidden unless the server has `COSMIC_ENABLED=true`. See [COSMIC_INSIGHTS.md](COSMIC_INSIGHTS.md) |
 | Data & Model Health, Settings | Check providers, change preferences, back up and restore |
 
 *Gainers and losers* ranks only the symbols in your watchlist and the tape at the top, not the whole market.

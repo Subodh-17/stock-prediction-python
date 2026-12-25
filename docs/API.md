@@ -610,6 +610,9 @@ Excluded from backups: quotes/market data, broker credentials/tokens, AI keys, `
 
 # Cosmic Market Insights API (`/api/v2/cosmic*`)
 
+Off by default: every route here answers `404 not_found` unless the server has `COSMIC_ENABLED=true`.
+`GET /meta` reports the setting as `features.cosmic_enabled`.
+
 Entertainment only: see [COSMIC_INSIGHTS.md](COSMIC_INSIGHTS.md). Nothing here affects a forecast, risk figure or order.
 Every answer includes `disclaimer` and `generated_at`. Sign-in and CSRF rules are the same as for the rest of `/api/v2`, with
 a limit of 120 requests a minute.

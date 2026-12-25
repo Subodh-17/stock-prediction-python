@@ -59,7 +59,43 @@ def test_a_lost_job_does_not_hide_the_last_saved_forecast(browser, base_url):
 
 
 # ------------------------------------------------------------------------------------------------ Cosmic Market Insights
-def test_cosmic_page_works_without_birth_details_then_saves_and_deletes_them(page):
+@pytest.fixture
+def cosmic_on(monkeypatch):
+    monkeypatch.setenv("COSMIC_ENABLED", "true")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+@pytest.mark.parametrize("on", [False, True])
+def test_the_cosmic_page_can_be_found_only_when_it_is_switched_on(page, monkeypatch, on, width):
+    monkeypatch.setenv("COSMIC_ENABLED", "true") if on else monkeypatch.delenv("COSMIC_ENABLED", raising=False)
+    calls = []
+    page.on("request", lambda r: calls.append(r.url) if "/api/v2/cosmic" in r.url else None)
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(page.base + "/#/overview")
+    wait_js(page, "document.getElementById('rft-mode').textContent.startsWith('Paper')", what="server settings loaded")
+    if width == 390:
+        page.click("#nav-toggle")
+    assert page.is_visible('.rail nav a[href="#/settings"]')
+    assert page.is_visible('.rail nav a[href="#/cosmic"]') is on
+    assert page.get_by_text("ENTERTAINMENT", exact=True).is_visible() is on
+    if width == 390:
+        page.click("#nav-close")
+    page.keyboard.press("?")
+    assert page.is_visible("#kbd-help tr:has-text('Settings')") and page.is_visible("#kbd-help tr:has-text('Cosmic')") is on
+    page.keyboard.press("Escape")
+    page.keyboard.press("g"), page.keyboard.press("c")
+    page.wait_for_timeout(300)
+    assert page.url.endswith("#/cosmic" if on else "#/overview")
+    page.goto(page.base + "/?direct=1#/cosmic")                       # an old bookmark
+    if on:
+        page.wait_for_selector("#cz-disclaimer")
+    else:
+        wait_js(page, "document.title.startsWith('Market Overview')", what="the overview opens instead")
+        assert page.locator("#cz-disclaimer").count() == 0 and calls == []
+    assert page.console_errors == []
+
+
+def test_cosmic_page_works_without_birth_details_then_saves_and_deletes_them(page, cosmic_on):
     import config
     from cosmic import DISCLAIMER
     pg, orders = page, []
@@ -88,7 +124,7 @@ def test_cosmic_page_works_without_birth_details_then_saves_and_deletes_them(pag
 
 
 @pytest.mark.parametrize("width", [390, 768, 1440])
-def test_cosmic_page_never_scrolls_sideways_and_keeps_fields_inside(page, width):
+def test_cosmic_page_never_scrolls_sideways_and_keeps_fields_inside(page, width, cosmic_on):
     page.set_viewport_size({"width": width, "height": 844})
     page.goto(page.base + "/#/cosmic")
     page.wait_for_selector(".cz-wheel"), page.wait_for_selector("#cz-lon")
@@ -96,7 +132,7 @@ def test_cosmic_page_never_scrolls_sideways_and_keeps_fields_inside(page, width)
     assert page.evaluate("[...document.querySelectorAll('.cz-form input,.cz-form select')].every(e => e.getBoundingClientRect().right <= e.closest('.bd').getBoundingClientRect().right)")
 
 
-def test_cosmic_page_keeps_the_disclaimer_when_the_server_fails(page):
+def test_cosmic_page_keeps_the_disclaimer_when_the_server_fails(page, cosmic_on):
     page.route("**/api/v2/cosmic*", _json(503, {"error": "ephemeris_unavailable", "message": "Planet positions are unavailable."}))
     page.goto(page.base + "/#/cosmic")
     _main_has(page, "Planet positions are unavailable.", "the failure is explained")

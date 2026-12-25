@@ -25,6 +25,9 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - A paper order says which price it used and when the market was closed (`market_data.fill_basis`).
 - Removed "real-time" from the page descriptions and the 12-instrument claim, which has no result file. `docs/V20_FINAL_VERIFICATION_REPORT.md` is marked as superseded.
 
+### Astrology page off by default
+- The Cosmic Market Insights page is hidden and `/api/v2/cosmic*` answers `404` unless the server has `COSMIC_ENABLED=true`. The code stays. Saved birth details are not deleted; delete them on the page before switching it off, or delete `.cosmic_profile.json` (`config.py`, `webapp/cosmic_api.py`, `ws.js`).
+
 ### Reliability & Data Integrity
 - Two requests at the same moment no longer make the Cosmic page answer `500` on its first use after a start: `astronomy-engine` shares a half-built Pluto table between threads, so its calls now take a lock (`cosmic/ephemeris.py`).
 - The paper portfolio, trade log, live-order ledger and AI spend counter now follow `WORKSTATION_DATA_DIR`. Before, a server set up with a persistent disk as documented still lost them on every deploy. Existing files are copied at startup and the originals stay (`config.py`).

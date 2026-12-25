@@ -326,7 +326,8 @@ def meta():
                     "forecasting": {"enabled": fc_ok, "local_only_in_production": True,
                                     "reason": None if fc_ok else config.FORECASTING_DISABLED_MESSAGE},
                     "features": {"ai_configured_count": ai_cfg, "news_feeds_configured": news_cfg,
-                                 "broker_feeds_allowed": config.is_broker_market_data_allowed()},
+                                 "broker_feeds_allowed": config.is_broker_market_data_allowed(),
+                                 "cosmic_enabled": config.is_cosmic_enabled()},
                     "server_time_utc": market_data.datetime.now(market_data.timezone.utc).isoformat()})
 
 

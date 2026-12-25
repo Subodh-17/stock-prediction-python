@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify
 
+import config
 import fundamentals
 import json_store
 import watchlists
@@ -25,7 +26,9 @@ def _store_error(e):
 
 
 @bp.before_request
-def _limit():
+def _gate():
+    if not config.is_cosmic_enabled():
+        return _err("not_found", "The astrology page is switched off on this server.", 404)
     return check_rate("cosmic", 120)
 
 
