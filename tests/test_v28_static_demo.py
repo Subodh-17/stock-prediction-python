@@ -35,9 +35,18 @@ def _strings(x, key=""):
         yield key, x
 
 
-def test_the_vercel_site_has_no_server_behind_it():
-    assert "http" not in json.dumps([VERCEL.get("rewrites"), VERCEL.get("redirects")])
-    assert {"source": "/", "destination": "/demo", "permanent": False} in VERCEL["redirects"]
+def _route(path):
+    """The first vercel.json route that matches, as Vercel picks it: (file under the project root, headers)."""
+    for r in VERCEL["routes"]:
+        m = re.fullmatch(r["src"], path)
+        if m:
+            return r["dest"].replace("$1", m.group(1) if m.groups() else ""), r.get("headers", {})
+
+
+def test_the_demo_is_served_as_files_and_never_reaches_the_app():
+    for path in ("/demo", "/demo/data.json", "/static/ws.js"):
+        assert _route(path)[0].startswith("/public/"), path
+    assert _route("/api/v2/meta")[0] == "/api/index"
 
 
 def test_every_recorded_price_is_the_invented_one(data):
@@ -71,19 +80,14 @@ def test_the_recording_still_has_the_shape_the_app_answers_with():
 
 # ------------------------------------------------------------------------------------------------ in a browser, no server
 class _Vercel(SimpleHTTPRequestHandler):
-    """Serves public/ as vercel.json says: the redirects, clean URLs and the page headers."""
+    """Serves the files vercel.json names, with the headers it names. There is no app here, so other paths are 404."""
     def do_GET(self):
-        path = self.path.split("?")[0]
-        to = next((r["destination"] for r in VERCEL["redirects"] if r["source"] == path), None)
-        if to:
-            self.send_response(307); self.send_header("Location", to); self.end_headers(); return
-        if path == "/demo":
-            self.path = "/demo/index.html"
+        self.path, self.extra = _route(self.path.split("?")[0])
         super().do_GET()
 
     def end_headers(self):
-        for x in next(h["headers"] for h in VERCEL["headers"] if "api" in h["source"]):
-            self.send_header(x["key"], x["value"])
+        for k, v in self.extra.items():
+            self.send_header(k, v)
         super().end_headers()
 
     def log_message(self, *a):
@@ -92,7 +96,7 @@ class _Vercel(SimpleHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def site():
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Vercel, directory=str(ROOT / "public")))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Vercel, directory=str(ROOT)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_port}"
     srv.shutdown()
@@ -110,7 +114,7 @@ def pg(request, browser, site):  # noqa: F811
     p.on("request", lambda r: p.asked.append(r.url) if not r.url.startswith("data:") else None)
     p.on("console", lambda m: p.errors.append(m.text) if m.type == "error" else None)
     p.on("pageerror", lambda e: p.errors.append(str(e)))
-    p.goto(site + "/")
+    p.goto(site + "/demo")
     wait_js(p, "document.getElementById('rft-mode').textContent.startsWith('Paper')", what="recorded settings loaded")
     yield p
     ctx.close()

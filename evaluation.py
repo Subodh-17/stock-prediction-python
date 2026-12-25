@@ -425,6 +425,7 @@ def build_evaluation(result: dict) -> dict:
     ev["n_dropped_nonfinite"] = f.attrs.get("n_dropped_nonfinite", 0)
     ev["n_dropped_gap"] = f.attrs.get("n_dropped_gap", 0)
     ev["max_gap_days"] = MAX_GAP_DAYS
+    ev["blend_is_lstm"] = _blend_is_lstm()
     ev["sufficient"] = ev["n_obs"] >= MIN_OBS_EVAL
     ev["status"] = "ok" if ev["sufficient"] else "insufficient_evaluation_data"
     ev["conclusion"] = _conclusion(rows) if ev["sufficient"] else (
@@ -434,10 +435,15 @@ def build_evaluation(result: dict) -> dict:
     return ev
 
 
+def _blend_is_lstm() -> bool:
+    """With Linear Regression at weight 0 (the default) the "ensemble" is the LSTM: one result, not two."""
+    return config.ENSEMBLE_WEIGHTS["linear_regression"] == 0 and config.ENSEMBLE_WEIGHTS["lstm"] > 0
+
+
 def _conclusion(rows: dict) -> str:
     """'Beats naive' requires the 99% interval's lower bound to be above zero (see bootstrap_rmse_improvement_cis)."""
     parts = []
-    for m in ("linear_regression", "lstm", "lr_lstm_ensemble"):
+    for m in ("linear_regression", "lstm") + (() if _blend_is_lstm() else ("lr_lstm_ensemble",)):
         r = rows.get(m, {})
         imp, c95, c99 = r.get("rmse_improvement_vs_naive_pct"), r.get("rmse_improvement_ci95"), r.get("rmse_improvement_ci99")
         if imp is None:

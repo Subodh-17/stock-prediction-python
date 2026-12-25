@@ -1,7 +1,7 @@
 """
 webapp/app.py
 --------------
-A Flask website for the Multi-AI Stock Prediction Ensemble -- a browser
+A Flask website for the Stock Prediction Research Workstation -- a browser
 front end for exactly the same pipeline.py / trading modules the CLI
 (main.py, trade.py) already uses. Nothing about the underlying prediction
 or trading logic is duplicated or reimplemented here; this file only adds
