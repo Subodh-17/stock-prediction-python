@@ -232,6 +232,9 @@ class PaperBroker(BaseBroker):
             return {"status": "REJECTED", "broker_order_id": "", "message": "A valid price is required for the paper broker."}
 
         order_value = quantity * price
+        fee = order_value * config.PAPER_TRANSACTION_COST_PCT / 100
+        # What the order does to cash. The average price stays the market price; the cost is a separate loss.
+        cash_moved = order_value + fee if action == "BUY" else order_value - fee
 
         with _STATE_LOCK:
             try:
@@ -242,9 +245,10 @@ class PaperBroker(BaseBroker):
             state = copy.deepcopy(self.state)
 
             if action == "BUY":
-                if order_value > state["cash"] + 1e-6:
+                if cash_moved > state["cash"] + 1e-6:
                     return {"status": "REJECTED", "broker_order_id": "",
-                            "message": f"Insufficient paper cash: need {order_value:.2f}, have {state['cash']:.2f}."}
+                            "message": f"Insufficient paper cash: need {cash_moved:.2f} including a cost of {fee:.2f}, "
+                                       f"have {state['cash']:.2f}."}
                 held_before = state["holdings"].get(ticker, 0)
                 avg_before = state["avg_price"].get(ticker, 0.0)
                 new_qty = held_before + quantity
@@ -252,7 +256,7 @@ class PaperBroker(BaseBroker):
                 state["avg_price"][ticker] = (
                     (avg_before * held_before + price * quantity) / new_qty if new_qty else 0.0
                 )
-                state["cash"] -= order_value
+                state["cash"] -= cash_moved
                 state["holdings"][ticker] = new_qty
 
             elif action == "SELL":
@@ -260,7 +264,7 @@ class PaperBroker(BaseBroker):
                 if quantity > held + 1e-9:
                     return {"status": "REJECTED", "broker_order_id": "",
                             "message": f"Insufficient paper holdings: trying to sell {quantity}, hold {held}."}
-                state["cash"] += order_value
+                state["cash"] += cash_moved
                 rem = held - quantity
                 if rem <= 1e-9:
                     state["holdings"].pop(ticker, None)
@@ -280,5 +284,6 @@ class PaperBroker(BaseBroker):
                                     f"({type(e).__name__}: {e}). No cash or holdings changed.")}
 
         order_id = f"PAPER-{ticker}-{action}-{quantity}-{int(order_value)}"
-        return {"status": "FILLED", "broker_order_id": order_id,
-                "message": f"[PAPER] {action} {quantity} {ticker} @ {price:.2f} (simulated, no real money)."}
+        return {"status": "FILLED", "broker_order_id": order_id, "fee": fee, "cash_moved": cash_moved,
+                "message": (f"[PAPER] {action} {quantity} {ticker} @ {price:.2f} (simulated, no real money). Trading cost "
+                            f"{fee:.2f}, so cash {'fell' if action == 'BUY' else 'rose'} by {cash_moved:.2f}.")}

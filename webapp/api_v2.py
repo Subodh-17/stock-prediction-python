@@ -1750,6 +1750,7 @@ def portfolio():
     from trading.trade_log import count_trades_today
     return jsonify({"kind": "PAPER (simulated) -- not a real account", "cash": b.get_available_capital(),
                     "starting_cash_config": config.PAPER_STARTING_CASH, "positions": positions,
+                    "cost_pct": config.PAPER_TRANSACTION_COST_PCT,
                     "currency": meta["currency"], "equity_estimate": equity,
                     "equity_available": meta["equity_available"], "incomplete": meta["incomplete"],
                     "equity_reason": meta["equity_reason"],
@@ -1875,6 +1876,7 @@ def paper_order():
             return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
                         f"{q.error or ''}", 409)
         target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict(), inst=inst)
+    market, price_note = market_data.fill_basis(q)      # before the fill: an error must not follow a filled order
     b = _broker()
     audit_warning = None
     # Admission is one critical section (the quotes were fetched above, outside it): daily-cap check, risk
@@ -1900,10 +1902,12 @@ def paper_order():
                                 quantity=qty, order_value=qty * q.price, status="BLOCKED", message=str(e))
             return _err("risk_blocked", str(e), 422)
         res = b.place_order(inst.yahoo_symbol, side, qty, price=q.price)
+        if res["status"] == "FILLED":
+            res["message"] += " " + price_note
         try:
             trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
                                 predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
-                                quantity=qty, order_value=qty * q.price, status=res["status"],
+                                quantity=qty, order_value=res.get("cash_moved", qty * q.price), status=res["status"],
                                 broker_order_id=res["broker_order_id"], message=res["message"])
         except (OSError, ValueError) as e:
             # The order outcome stands (a fill already happened): report it truthfully instead of a 500,
@@ -1912,7 +1916,7 @@ def paper_order():
                        security.redact(f"{type(e).__name__}: {e}"))
             audit_warning = (f"The order result is {res['status']}, but it could not be written to the audit log "
                              f"({type(e).__name__}). Today's trade count may be understated.")
-    out = {"simulated": True, "currency": target_ccy, "result": res, "price_used": q.price,
+    out = {"simulated": True, "currency": target_ccy, "result": res, "price_used": q.price, "market": market,
            "quote_freshness": q.freshness, "quote_source_ts": q.source_ts, "quote_provider": q.provider}
     if audit_warning:
         out["audit_log_warning"] = audit_warning

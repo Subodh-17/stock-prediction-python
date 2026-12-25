@@ -271,7 +271,7 @@ def test_an_order_in_flight_cannot_be_sent_twice(page, how):
     page.wait_for_timeout(300)
     assert len(held) == 1 and button.is_disabled()
     held[0].continue_()                                                        # the real server fills it
-    _main_has(page, "from yahoo", "the confirmation, still there after the page is redrawn")
+    _main_has(page, "Price source: yahoo", "the confirmation, still there after the page is redrawn")
     assert held_shares() == owned + 3 and page.input_value("#oqty") == "" and len(held) == 1
 
 
@@ -282,7 +282,7 @@ def test_a_filled_order_still_says_so_when_the_page_cannot_be_refreshed(page):
     page.route("**/api/v2/portfolio", _json(503, {"error": "busy", "message": "Server is busy."}))
     held[0].continue_()
     _main_has(page, "Server is busy.", "the refresh failed")
-    assert "from yahoo" in page.inner_text("main")                             # or the user would order again
+    assert "Price source: yahoo" in page.inner_text("main")                             # or the user would order again
 
 
 def test_a_refused_order_can_be_corrected_and_sent_again(page):

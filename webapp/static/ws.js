@@ -2618,12 +2618,12 @@ async function drawPortfolio(body, done) {   // `done`: a message to show above 
         { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl == null ? '' : dir(Math.round(x.unrealized_pnl * 100))[0], f: x => x.unrealized_pnl == null ? '—' : signedMoney(x.unrealized_pnl, x.currency) },
         { h: 'Quote', f: x => badge({ freshness: x.quote_freshness }) }], p.positions) : empty('No paper positions', 'Place a simulated order below.'), `Retrieved ${tsLocal(p.retrieved_ts)}. ${p.equity_note}`, null, 'c12'),
       panel('Simulated order', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target; const btn = $('button[type=submit]', f); if (btn && btn.disabled) return; if (btn) btn.disabled = true;
-        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); await drawPortfolio(body, note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${(FRESH[r.quote_freshness] || FRESH.unavailable)[1].toLowerCase()}, source time ${tsLocal(r.quote_source_ts)}).`)); } catch (er) { msg.replaceChildren(errBox(er)); } finally { if (btn && btn.isConnected) btn.disabled = false; } } },
+        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); await drawPortfolio(body, note(r.result.status === 'FILLED' && r.market !== 'closed' ? 'ok' : 'warn', `${r.result.message} Price source: ${r.quote_provider} (${(FRESH[r.quote_freshness] || FRESH.unavailable)[1].toLowerCase()}).`)); } catch (er) { msg.replaceChildren(errBox(er)); } finally { if (btn && btn.isConnected) btn.disabled = false; } } },
         h('div', { class: 'fld' }, h('label', { for: 'osym', text: 'Symbol' }), h('input', { class: 'inp', id: 'osym', name: 'sym', value: S.symbol, required: true })),
         h('div', { class: 'fld' }, h('label', { for: 'oside', text: 'Side' }), h('select', { class: 'sel', id: 'oside', name: 'side' }, h('option', { value: 'BUY', text: 'Buy' }), h('option', { value: 'SELL', text: 'Sell' }))),
         h('div', { class: 'fld' }, h('label', { for: 'oqty', text: 'Quantity (whole shares)' }), h('input', { class: 'inp', id: 'oqty', name: 'qty', type: 'number', min: 1, step: 1, required: true, style: 'width:110px' })),
         h('label', { class: 'row', style: 'align-items:center;gap:4px' }, h('input', { type: 'checkbox', name: 'cf', required: true }), 'I understand this is a simulated order'), h('button', { class: 'btn pri', type: 'submit', text: 'Place simulated order' })), msg],
-        'Passes the same risk limits as every other order. Refused if no usable quote.', null, 'c7'),
+        `${p.cost_pct == null ? '' : `Every buy and sell costs ${p.cost_pct}% of its value. `}When the market is closed, the order uses the last price and says so. Passes the same risk limits as every other order. Refused if no usable quote.`, null, 'c7'),
       panel('Set starting balance', [h('form', { class: 'row', onsubmit: e => { e.preventDefault(); resetMsg.clear(); const v = +e.target.cash.value;
         if (!Number.isFinite(v) || v < 1) { resetMsg.err('Starting cash must be at least 1.'); return; }
         openResetConfirm(v); } },
@@ -2645,7 +2645,7 @@ async function drawPortfolio(body, done) {   // `done`: a message to show above 
 const PI_TABS = [['overview', 'Overview'], ['allocation', 'Allocation'], ['risk', 'Risk'], ['benchmark', 'Benchmark'], ['performance', 'Performance'], ['method', 'Methodology']];
 const PI_DEFS = [
   ['Market value', 'Quantity × the latest usable quote (live, delayed or end-of-day; its freshness is shown). A holding without a usable quote has no market value.'],
-  ['Cost basis', 'Quantity × average cost, exactly as stored by the paper portfolio (average-cost method).'],
+  ['Cost basis', 'Quantity × average cost, exactly as stored by the paper portfolio (average-cost method). Trading costs are not part of it.'],
   ['Unrealised P&L', 'Market value − cost basis, per holding and in total.'],
   ['Day change', 'Quantity × (quote price − previous close reported with the quote).'],
   ['Totals', 'Added up only when every holding has a usable quote and all holdings are in one currency. Paper cash has no currency of its own and is counted in that currency. Otherwise the total is not shown, rather than a partial sum.'],
@@ -2658,7 +2658,7 @@ const PI_DEFS = [
   ['Maximum drawdown', 'Largest fall from a running peak of the cumulative wealth series; duration = longest run of days below a previous peak.'],
   ['Beta, correlation, tracking error', 'Beta = cov(portfolio, benchmark) ÷ var(benchmark); tracking error = standard deviation of the return difference × √252. Only on dates both traded; at least 60 observations.'],
   ['Risk contribution', 'Euler split of portfolio volatility: wᵢ(Σw)ᵢ ÷ σ, using the annualised sample covariance of the holdings. Contributions add up to 100%.'],
-  ['Actual performance', 'Rebuilt from the paper trade log only when it reproduces today’s holdings and average costs exactly with non-negative cash. Daily equity = cash + quantity × completed close; returns are time-weighted (there are no deposits or withdrawals inside the window).'],
+  ['Actual performance', 'Rebuilt from the paper trade log only when it reproduces today’s holdings and average costs exactly with non-negative cash. Daily equity = cash + quantity × completed close; returns are time-weighted (there are no deposits or withdrawals inside the window). Trading costs lower the cash, the realised P&L and the return.'],
   ['Calendars', 'Prices from different markets are compared only on dates when all of them traded; nothing is filled in. At least 60 aligned daily returns are required for any risk figure.']];
 const fx = (v, d = 2) => v == null ? '—' : nf(v, d);
 const fp = (v, d = 1) => v == null ? '—' : nf(v, d) + '%';
@@ -2818,7 +2818,7 @@ VIEWS.intelligence = async root => {
     const chart = h('div', {}), dd = f.drawdown;
     p.replaceChildren(note('ok', h('b', { text: 'Reconciled with the trade log. ' }), `${f.trades} paper fills since ${f.window.start}; ${f.method}.${f.window.skipped_dates ? ` ${f.window.skipped_dates} date(s) without a close for a held symbol were skipped.` : ''}`),
       h('div', { class: 'grid g4 pi-tiles' }, metric('Start equity', fx(f.start_equity), '', 'Cash just before the first fill in the window'), metric('Return (closes)', fp(f.cumulative_return_pct), dir(f.cumulative_return_pct || 0)[0], 'Time-weighted, valued at completed daily closes'),
-        metric('Realised P&L', fx(f.realized_pnl), dir(f.realized_pnl || 0)[0], 'Average-cost method'), metric('Total P&L now', fx(f.total_pnl_now), dir(f.total_pnl_now || 0)[0], 'Equity now (quotes) − start equity'),
+        metric('Realised P&L', fx(f.realized_pnl), dir(f.realized_pnl || 0)[0], 'Average-cost method, after trading costs'), metric('Trading costs paid', fx(f.costs_paid)), metric('Total P&L now', fx(f.total_pnl_now), dir(f.total_pnl_now || 0)[0], 'Equity now (quotes) − start equity'),
         metric('Max drawdown', fp(dd.max_drawdown_pct), 'dn'), metric('Volatility', f.risk.available === false ? '—' : fp(f.risk.annualized_volatility_pct), '', f.risk.reason || ''), metric('Sharpe', f.risk.available === false || f.risk.sharpe == null ? '—' : nf(f.risk.sharpe, 2))),
       panel('Equity (paper)', chart, 'Daily equity = cash + holdings at completed closes. Closes are split/dividend-adjusted by the provider, so values near an ex-dividend date can differ slightly from what was traded.'),
       panel('Monthly returns', table([{ h: 'Month', f: m => m.month }, { h: 'Return', num: 1, f: m => fsp(m.return_pct) }], f.monthly_returns, { label: 'Monthly returns' })),

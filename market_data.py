@@ -302,6 +302,33 @@ def validate_quote_for_buy(q: Optional[Quote], *, now: Optional[datetime] = None
     return None
 
 
+MARKET_CLOSED_NOTE = "The market is closed; a real order would wait for the next open and could get another price."
+
+
+def fill_basis(q: Quote, *, now: Optional[datetime] = None) -> tuple:
+    """("open" | "closed" | "unknown", a sentence for the user) for a simulated order filled at this quote's price.
+
+    Exchange holidays are not in market_session's calendar, so a last price from an earlier day also means closed."""
+    from zoneinfo import ZoneInfo
+    try:
+        tz = ZoneInfo(q.timezone or "UTC")
+    except Exception:  # noqa: BLE001 - an unknown zone name from the provider
+        tz = timezone.utc
+    ts = _parse_ts(q.source_ts)
+    when = ""
+    if ts is not None:
+        ts = ts.astimezone(tz)
+        # A daily bar carries a date, not the time of the price.
+        when = f" of {ts:%d %b %Y}" if q.data_type == "eod" else f" of {ts:%d %b %Y, %H:%M} {tz}"
+    price = f"Used the last price{when}."
+    earlier_day = ts is not None and ts.date() < (now or datetime.now(timezone.utc)).astimezone(tz).date()
+    if q.session in ("closed", "pre", "post") or earlier_day:
+        return "closed", f"{price} {MARKET_CLOSED_NOTE}"
+    if q.session == "regular":
+        return "open", price
+    return "unknown", f"{price} It is not known whether the market is open."
+
+
 # ---------------------------------------------------------------------------
 # Caching, request coalescing, retries
 # ---------------------------------------------------------------------------

@@ -93,7 +93,9 @@ consistent with today's state:
    newest 20,000 rows.
 2. The window is the **shortest** suffix of fills that, replayed from no holdings, reproduces today's quantities exactly
    (i.e. it starts after the last moment the portfolio could have been empty, where a reset could have happened).
-3. The implied start cash = cash now + buys − sells in the window; replaying must never take cash below zero.
+3. The implied start cash = cash now + buys − sells + trading costs in the window; replaying must never take cash below
+   zero. The cost of a fill is the difference between its logged `order_value` and quantity × price; it is 0 for rows
+   written before costs existed. Costs lower the realised P&L.
 4. The replayed average costs must equal the stored ones.
 
 Anything else → `inconsistent` (with the reason), `flat` (no holdings now), `no_trades`, or `log_unavailable`; the
