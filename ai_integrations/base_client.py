@@ -13,7 +13,6 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
-import config
 import security
 
 VALID_DIRECTIONS = {"up", "down", "flat"}

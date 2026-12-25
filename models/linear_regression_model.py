@@ -7,7 +7,7 @@ counterweight to the LSTM in the ensemble.
 """
 
 import numpy as np
-from typing import Dict, List, Optional, Union
+from typing import Union
 from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
@@ -72,7 +72,6 @@ from models.regularized_regression import (
     NaivePersistenceBaseline,
     RidgeLogReturnPredictor,
     ElasticNetLogReturnPredictor,
-    compare_log_return_models,
 )
 
 

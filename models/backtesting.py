@@ -33,16 +33,13 @@ Mathematical & Architectural Design:
 
 from dataclasses import dataclass, field
 from enum import Enum
-import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score
 
 from data_loader import (
     compute_directional_targets,
-    STATIONARY_LR_FEATURE_COLUMNS,
     TARGET_CLOSE_TO_CLOSE,
     TARGET_OPEN_TO_OPEN,
     TARGET_OPEN_TO_CLOSE,

@@ -23,12 +23,10 @@ Engineering and Safety Guarantees:
 from __future__ import annotations
 
 import os
-import json
 import math
-import time
 import hashlib
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, List, Tuple, Union, Sequence
+from typing import Dict, Any, Optional, List, Sequence
 
 import numpy as np
 import pandas as pd
@@ -38,7 +36,6 @@ import config
 import logging_utils
 import data_loader
 from data_loader import (
-    TARGET_CLOSE_TO_CLOSE,
     TARGET_OPEN_TO_OPEN,
     TARGET_OPEN_TO_CLOSE,
     TARGET_NEXT_CLOSE_TO_CLOSE,
@@ -56,8 +53,6 @@ from models.ensemble_and_calibration import (
     GatedConvictionEnsemble,
 )
 from models.backtesting import (
-    RealisticBacktestEngine,
-    CostModel,
     TargetProvenanceError,
     validate_target_execution_compatibility,
 )
