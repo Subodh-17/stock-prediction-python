@@ -184,9 +184,8 @@ DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 # Configurable via .env, consistent with every other setting in this file
 # (previously these were hardcoded here despite the README describing them
 # as configurable -- fixed for consistency).
-# Phase 1G: Linear Regression degraded out-of-sample RMSE on 11/12 instruments vs
-# naive persistence in Phase 0 empirical evaluation; default its blend weight to 0.0
-# (still computed diagnostically in Model Evaluation / Model Lab).
+# Linear Regression defaults to 0.0: in docs/V20_1_MODEL_INVESTIGATION.md (4 US stocks, 99 days) no model beat naive
+# persistence. It is still computed for Model Evaluation. The headline number is therefore the LSTM alone.
 _LR_WEIGHT = float(os.getenv("LR_WEIGHT", 0.0))
 _LSTM_WEIGHT = float(os.getenv("LSTM_WEIGHT", 1.0))
 # V17: 0 by default. No evidence an LLM panel adds out-of-sample value to a numeric price

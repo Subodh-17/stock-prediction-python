@@ -57,6 +57,7 @@ import export_utils
 import backtest as backtest_mod
 from data_loader import InsufficientDataError
 from data_sources.base import DataSourceError
+import ensemble
 from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
@@ -904,6 +905,7 @@ def _compute_legacy_predict(p: dict) -> str:
                       if k not in ("predictions", "predictions_scaled", "actual",
                                    "actual_return", "predicted_return")},
         "evaluation": evaluation_data,
+        "model_label": ensemble.model_label(result["final_ensemble"].get("weights_used") or {}),
         "llm_results": result["llm_results"],
         "llm_panel_summary": result["llm_panel_summary"],
         "walk_forward_lr": result.get("walk_forward_lr"),
@@ -1342,6 +1344,19 @@ def _pipeline_or_task_error(**kw):
         raise forecast_service.TaskError("Prediction failed unexpectedly. Check server logs.", 500, "internal_error")
 
 
+def _naive_comparison(result) -> dict:
+    """The held-out comparison with "tomorrow's close = today's", for the two older APIs."""
+    import evaluation
+    try:
+        ev = evaluation.build_evaluation(result)
+    except Exception as e:  # noqa: BLE001 - the forecast is still returned, without a claim about its quality
+        log.warning("Could not build the naive comparison: %s", e)
+        return {"beats_naive": False, "verdict": "The comparison with naive could not be computed.", "naive_rmse": None, "model_rmse": None}
+    rmse = {m["model"]: m["rmse"] for m in ev["models"]}
+    return {"beats_naive": ev["beats_naive"], "verdict": ev["verdict"], "naive_rmse": rmse.get("naive"),
+            "model_rmse": rmse.get("lr_lstm_ensemble"), "n_obs": ev["n_obs"], "period": ev["period"]}
+
+
 def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward, dynamic_weights, run_backtest_after, job):
     """Background half of /api/predict: returns the JSON-able body (stored on the job); raises TaskError(code=...)."""
     result = _pipeline_or_task_error(
@@ -1349,7 +1364,8 @@ def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward,
         ensemble_weighting_mode="dynamic" if dynamic_weights else None, for_backtest=run_backtest_after)
     signal = generate_signal(result["final_ensemble"])
     job["_payload"] = {
-        "ticker": ticker, "current_price": result["current_price"], "data_quality": result["data_quality"],
+        "ticker": ticker, "baseline": _naive_comparison(result), "model": ensemble.model_label(result["final_ensemble"]["weights_used"]),
+        "current_price": result["current_price"], "data_quality": result["data_quality"],
         "linear_regression": {"next_day_prediction": result["lr_next_price"], "metrics": _public_metrics(result["lr_eval"])},
         "lstm": {"next_day_prediction": result["lstm_next_price"], "metrics": _public_metrics(result["lstm_eval"])},
         "llm_panel": result["llm_panel_summary"], "final_ensemble": result["final_ensemble"],
@@ -1361,7 +1377,8 @@ def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward,
 
 def _compute_api_signal(ticker, period, epochs, job):
     result = _pipeline_or_task_error(ticker=ticker, period=period, epochs=epochs, source=config.DATA_SOURCE, skip_llm=True)
-    job["_payload"] = {"ticker": ticker, "signal": generate_signal(result["final_ensemble"]),
+    job["_payload"] = {"ticker": ticker, "baseline": _naive_comparison(result),
+                       "model": ensemble.model_label(result["final_ensemble"]["weights_used"]), "signal": generate_signal(result["final_ensemble"]),
                        "final_ensemble": result["final_ensemble"], "confidence": result["confidence"]}
     return "api_signal"
 

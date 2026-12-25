@@ -12,7 +12,7 @@ Every price has a label.
 | Live | From a real-time feed that you connected on your own computer |
 | Delayed | From the provider, usually about 15 minutes old |
 | End of day, Historical | A completed trading day or bar |
-| Freshness unverified | The provider did not send enough information to tell. Paper purchases are refused |
+| Delay not stated | The provider did not say how late the price is. Paper purchases work if the price is recent, and are refused if it is old |
 | Stale | Old. Paper purchases are refused |
 | Unavailable | No usable price. Nothing is filled in for it |
 
@@ -35,7 +35,7 @@ Every price has a label.
 
 ## Good to know
 
-- **Forecasts are experimental.** In tests on 12 instruments the models did not beat the simple guess that tomorrow's price
+- **Forecasts are experimental.** In the recorded test (4 US stocks, 99 days) the models did not beat the simple guess that tomorrow's price
   equals today's. Forecasting is switched off on the hosted site.
 - **Alerts are checked only when the app is open** or when you choose *Evaluate now*. No email or phone message is sent.
 - **Back up in Settings.** On the free hosting plan, saved data is erased by every update, restart and idle period.

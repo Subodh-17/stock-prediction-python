@@ -56,7 +56,7 @@ the fixed soupsieve.
 ## Models and data
 
 - Training and test data are split by time. Tests cover leakage, purged walk-forward folds and reused checkpoints.
-- Results are compared with naive and drift baselines on the same days. In tests on 12 instruments the models did not beat
+- Results are compared with naive and drift baselines on the same days. In the recorded test (4 US stocks, 99 days) the models did not beat
   the naive one, and the app says so.
 - No model was changed or retrained in this work. No accuracy claim is made.
 - Quotes without a currency are not guessed, and stale or unverified quotes cannot fill a paper purchase.

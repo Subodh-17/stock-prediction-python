@@ -16,6 +16,13 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - SQLite side files (`-wal`, `-shm` and `-journal` of `*.db`, `*.sqlite` and `*.sqlite3`) can hold recent rows. They are now git-ignored and left out of release packages (`.gitignore`, `scripts/package_release.py`). The ignore rules for databases and side files match any letter case, also on Linux.
 - Release packages also leave out downloaded research notes and the `.vercel` folder, which holds account and project IDs (`scripts/package_release.py`).
 
+### Honest forecasts and quotes
+- Paper purchases work again when Yahoo refuses its summary call. The price it then sends has no stated delay; it is accepted under the same age limits as a delayed price and shown as "Delay not stated". Old prices are still refused (`market_data.py`).
+- Every forecast now starts with whether it beat the naive guess (tomorrow's close = today's), before any price or signal. The pages already read a `beats_naive` value that was never set, so they always reported a failure; it is now computed (`evaluation.py`).
+- The headline is named after the models that have weight. With the default weights that is the LSTM alone, not an ensemble.
+- `POST /api/predict` and `POST /api/signal` return the naive comparison (`baseline`) and the model name (`model`).
+- Removed "real-time" from the page descriptions and the 12-instrument claim, which has no result file. `docs/V20_FINAL_VERIFICATION_REPORT.md` is marked as superseded.
+
 ### Reliability & Data Integrity
 - The paper portfolio, trade log, live-order ledger and AI spend counter now follow `WORKSTATION_DATA_DIR`. Before, a server set up with a persistent disk as documented still lost them on every deploy. Existing files are copied at startup and the originals stay (`config.py`).
 - Extended `GET /api/ready` to verify trading store readability (`portfolio_backup.trading_readable()`, which does not parse the trade log, so a long log is neither slow nor reported as unreadable) and writability of the folder of every saved file while keeping boolean-only public output (`webapp/app.py`).

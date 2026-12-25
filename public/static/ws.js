@@ -226,7 +226,7 @@ const watch = () => store.get('ws.watch', []);
 
 /* ---------------------------------------------------------------- freshness badge (never colour-only) */
 const FRESH = { live: ['●', 'Live'], delayed: ['◐', 'Delayed'], end_of_day: ['◼', 'End of day'], historical: ['▤', 'Historical'],
-  stale: ['▲', 'Stale'], unverified: ['?', 'Freshness unverified'], unavailable: ['✕', 'Unavailable'] };
+  stale: ['▲', 'Stale'], unverified: ['?', 'Delay not stated'], unavailable: ['✕', 'Unavailable'] };
 function badge(q) {
   const f = q.freshness || 'unavailable', [g, label] = FRESH[f] || FRESH.unavailable;
   let t = label; if (f === 'delayed' && q.delay_seconds) t += ` ~${Math.round(q.delay_seconds / 60)}m`;
@@ -821,7 +821,7 @@ VIEWS.overview = async root => {
     loadOverviewChart();
   } else {
     centerTile = panel('Quick Instrument Launcher', [
-      empty('No Active Instrument', 'Click an instrument below or enter one in the top bar to initialize real-time charts and quantitative evaluation.'),
+      empty('No Active Instrument', 'Click an instrument below or enter one in the top bar to see its charts and evaluation.'),
       h('div', { class: 'grid g3', style: 'margin-top:14px' },
         h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('AAPL') }, h('b', { text: 'AAPL' }), h('div', { class: 'dim', text: 'Apple Inc. (NASDAQ)' })),
         h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('MSFT') }, h('b', { text: 'MSFT' }), h('div', { class: 'dim', text: 'Microsoft Corp. (NASDAQ)' })),
@@ -887,7 +887,7 @@ VIEWS.overview = async root => {
         empty(
           isDis ? 'Model Fitting Disabled on Cloud Host' : (isUnknown ? 'Forecast Capabilities Unverified' : 'No Benchmark Evaluated Yet'),
           isDis
-            ? 'Forecasting and model fitting run in the local Model Lab only. Across Phase 0 benchmark tests on 12 instruments, these models did not beat naive persistence baselines.'
+            ? 'Forecasting and model fitting run in the local Model Lab only. In our recorded test on 4 US stocks over 99 days, these models did not beat naive persistence.'
             : (isUnknown
               ? (META_STATE.status === 'error'
                 ? 'Could not load server capabilities (/api/v2/meta). Forecasting actions stay disabled until server capabilities are confirmed.'
@@ -914,6 +914,7 @@ VIEWS.overview = async root => {
     const fc = fcCurrent, [k, g] = dir(fc.pct_change);
     const iv = fc.interval;
     fcTile = panel('Model Forecast Snapshot', [
+      verdictNote(fc),
       h('div', { class: 'grid g2' },
         metric('Next Close Estimate', money(fc.final_price, fc.target.currency)),
         metric('Implied Move', `${g} ${pct(fc.pct_change)}`, k)
@@ -2200,6 +2201,8 @@ async function poll(id, box, t0Start) {
     await new Promise(r => setTimeout(r, 1500));
   }
 }
+// Shown before any forecast price: how this forecast did against "tomorrow's close = today's close" on held-out days.
+const verdictNote = f => note(f.evaluation.beats_naive ? 'ok' : 'warn', h('b', { text: f.evaluation.verdict || f.evaluation.conclusion }));
 function renderForecast(root, f) {
   root.replaceChildren(); const cur0 = f.target.currency || '', [k, g] = dir(f.pct_change);
   const iv = f.interval, e = iv.evaluation || {};
@@ -2232,7 +2235,7 @@ function renderForecast(root, f) {
   const forecastVisualTile = panel(
     `Forecast Visualisation · Recent History & Next-Day Prediction Target (${S.symbol})`,
     [chartBox, explainerCard],
-    `As of bar: ${f.as_of_bar} · Target Horizon: ${f.horizon} (${f.target.lstm}). Visualizes last observed close, ensemble forecast, and prediction interval.`,
+    `As of bar: ${f.as_of_bar} · Target Horizon: ${f.horizon} (${f.target.lstm}). Shows the last observed close, the forecast and its prediction interval.`,
     null,
     'c12'
   );
@@ -2245,7 +2248,7 @@ function renderForecast(root, f) {
       const ensembleData = [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.final_price];
       const series = [
         { name: 'Observed Close', color: 'var(--tx)', data: actualData, width: 2 },
-        { name: 'Ensemble Forecast (◆)', color: 'var(--acc)', data: ensembleData, width: 2, dash: [4, 3] }
+        { name: `${f.model_label} forecast (◆)`, color: 'var(--acc)', data: ensembleData, width: 2, dash: [4, 3] }
       ];
       if (f.components) {
         if (f.components.linear_regression != null) {
@@ -2283,23 +2286,24 @@ function renderForecast(root, f) {
   }, 0);
 
   root.append(bento(
+    h('div', { class: 'c12' }, verdictNote(f)),
     h('div', { class: 'hero-card c12' },
       h('div', { class: 'hero-main' },
         h('div', { class: 'row', style: 'align-items:center;gap:8px' },
-          h('span', { class: 'hero-sym', text: `${S.symbol} Next-Trading-Day Forecast` }),
+          h('span', { class: 'hero-sym', text: `${S.symbol} next trading day: ${f.model_label} forecast` }),
           h('span', { class: 'tag', text: f.horizon })
         ),
         h('div', { class: 'hero-price-row' },
           h('span', { class: 'hero-px', text: money(f.final_price, cur0) }),
           h('span', { class: 'hero-chg ' + k }, g, ' ', pct(f.pct_change))
         ),
-        h('div', { class: 'dim fs-xs' }, `Numerical ensemble: next trading day · Model estimate generated ${f.generated_ts}; LR+LSTM only, no AI component. Not an observation.`)
+        h('div', { class: 'dim fs-xs' }, `${f.model_label} model estimate, generated ${f.generated_ts}. Not an observed price.`)
       ),
       h('div', { class: 'hero-stats' },
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Last Completed Bar' }), h('div', { class: 'v', text: `${money(f.last_close, cur0)}` }), h('div', { class: 'dim fs-xs' }, f.as_of_bar)),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Target' }), h('div', { class: 'v', text: f.target.lstm })),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Provider' }), h('div', { class: 'v', text: f.data_provider })),
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Evaluation' }), h('div', { class: 'v', text: f.evaluation_summary.slice(0, 18) + '…' }))
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Beat naive?' }), h('div', { class: 'v', text: f.evaluation.beats_naive ? 'Yes' : 'No' }))
       )
     ),
     forecastVisualTile,
@@ -2614,7 +2618,7 @@ async function drawPortfolio(body, done) {   // `done`: a message to show above 
         { h: 'Unrealized', num: 1, cls: x => x.unrealized_pnl == null ? '' : dir(Math.round(x.unrealized_pnl * 100))[0], f: x => x.unrealized_pnl == null ? '—' : signedMoney(x.unrealized_pnl, x.currency) },
         { h: 'Quote', f: x => badge({ freshness: x.quote_freshness }) }], p.positions) : empty('No paper positions', 'Place a simulated order below.'), `Retrieved ${tsLocal(p.retrieved_ts)}. ${p.equity_note}`, null, 'c12'),
       panel('Simulated order', [h('form', { class: 'row', onsubmit: async e => { e.preventDefault(); const f = e.target; const btn = $('button[type=submit]', f); if (btn && btn.disabled) return; if (btn) btn.disabled = true;
-        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); await drawPortfolio(body, note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${r.quote_freshness}, source time ${tsLocal(r.quote_source_ts)}).`)); } catch (er) { msg.replaceChildren(errBox(er)); } finally { if (btn && btn.isConnected) btn.disabled = false; } } },
+        try { const r = await api('/paper/order', { symbol: f.sym.value, side: f.side.value, quantity: +f.qty.value, confirm: f.cf.checked }); await drawPortfolio(body, note('ok', `${r.result.message} Price ${money(r.price_used, r.currency)} from ${r.quote_provider} (${(FRESH[r.quote_freshness] || FRESH.unavailable)[1].toLowerCase()}, source time ${tsLocal(r.quote_source_ts)}).`)); } catch (er) { msg.replaceChildren(errBox(er)); } finally { if (btn && btn.isConnected) btn.disabled = false; } } },
         h('div', { class: 'fld' }, h('label', { for: 'osym', text: 'Symbol' }), h('input', { class: 'inp', id: 'osym', name: 'sym', value: S.symbol, required: true })),
         h('div', { class: 'fld' }, h('label', { for: 'oside', text: 'Side' }), h('select', { class: 'sel', id: 'oside', name: 'side' }, h('option', { value: 'BUY', text: 'Buy' }), h('option', { value: 'SELL', text: 'Sell' }))),
         h('div', { class: 'fld' }, h('label', { for: 'oqty', text: 'Quantity (whole shares)' }), h('input', { class: 'inp', id: 'oqty', name: 'qty', type: 'number', min: 1, step: 1, required: true, style: 'width:110px' })),
