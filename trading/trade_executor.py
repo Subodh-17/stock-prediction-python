@@ -204,7 +204,8 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
             if not closed and market_data._service is not None:
                 # Exchange holidays are not in market_session's calendar. Inspect the quote cache only
                 # so a paper SELL never triggers a live network call or contradicts price_note.
-                hit = market_data._service.quote_cache.get(f"q|{inst.key}|")
+                cache = getattr(market_data._service, "quote_cache", None)
+                hit = cache.get(f"q|{inst.key}|") if cache is not None else None
                 if hit:
                     closed = market_data.fill_basis(hit[0])[0] == "closed"
             if closed:
