@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import sys
+import threading
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -54,6 +55,36 @@ JPL = {
     datetime(2026, 12, 24, tzinfo=timezone.utc): (272.1704, 91.2940, 267.2257, 225.7567, 158.6182, 146.8284, 8.0859, 62.5640,
                                                   1.6485, 304.1218),
 }
+
+
+def test_two_requests_at_once_can_both_ask_for_pluto(monkeypatch):
+    """astronomy-engine publishes its Pluto table before it is filled; a second thread then read a half-built one (IndexError)."""
+    lib = sys.modules[ephemeris.astronomy.GeoVector.__module__]
+    monkeypatch.setattr(lib, "_pluto_cache", [None] * len(lib._pluto_cache))
+    step, filling, resume, results = lib._GravSim, threading.Event(), threading.Event(), {}
+
+    def paused_step(*args):
+        if not filling.is_set():
+            filling.set()
+            resume.wait(10)
+        return step(*args)
+    monkeypatch.setattr(lib, "_GravSim", paused_step)
+    when = datetime(2026, 12, 24, tzinfo=timezone.utc)
+
+    def ask(name):
+        try:
+            results[name] = ephemeris.longitude("Pluto", when)
+        except Exception as exc:
+            results[name] = exc
+    first, second = (threading.Thread(target=ask, args=(name,), daemon=True) for name in ("first", "second"))
+    first.start()
+    assert filling.wait(10)
+    second.start()
+    second.join(0.5)          # without a lock it has failed by now; with one it is still waiting
+    resume.set()
+    first.join(10)
+    second.join(10)
+    assert results == {"first": pytest.approx(JPL[when][-1], abs=0.01), "second": pytest.approx(JPL[when][-1], abs=0.01)}
 
 
 @pytest.mark.parametrize("when", JPL)
