@@ -31,7 +31,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r webapp/requirements.txt pytest -c requirements-constraints-py311.txt
+          pip install -r requirements-full-local.txt -r webapp/requirements.txt pytest -c requirements-constraints-py311.txt
           pip check
 
       - name: Run security, hardening and route tests
@@ -75,7 +75,7 @@ jobs:
       - name: Install dependencies & Chromium
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r webapp/requirements.txt pytest playwright -c requirements-constraints-py311.txt
+          pip install -r requirements-full-local.txt -r webapp/requirements.txt pytest playwright -c requirements-constraints-py311.txt
           python -m playwright install chromium --with-deps
 
       - name: Run deterministic browser smoke checks
@@ -115,7 +115,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r webapp/requirements.txt pytest -c requirements-constraints-py311.txt
+          pip install -r requirements-full-local.txt -r webapp/requirements.txt pytest -c requirements-constraints-py311.txt
 
       - name: Run full test suite
         run: pytest tests -q -p no:cacheprovider -rfEs

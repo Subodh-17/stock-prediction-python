@@ -85,7 +85,7 @@ Python 3.11 (CI and Render deployment runtime). From the repository root:
 ```bash
 python -m venv .venv
 source .venv/bin/activate                 # Windows: .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt -r webapp/requirements.txt -c requirements-constraints-py311.txt
+pip install -r requirements-full-local.txt -r webapp/requirements.txt -c requirements-constraints-py311.txt
 pip install -r requirements-dev.txt -c requirements-constraints-py311.txt   # to run the tests
 cp .env.example .env                      # Windows: Copy-Item .env.example .env
 ```
