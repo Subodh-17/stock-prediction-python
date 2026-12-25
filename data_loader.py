@@ -17,7 +17,6 @@ import numpy as np
 import pandas as pd
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional, Union, Dict
-from sklearn.preprocessing import MinMaxScaler
 
 import config
 import perf
@@ -1495,6 +1494,7 @@ def build_lstm_sequences_leakage_safe(train_raw: np.ndarray, test_raw: np.ndarra
     if len(test_raw) < 1:
         raise InsufficientDataError("Test portion is empty -- nothing to validate against.")
 
+    from sklearn.preprocessing import MinMaxScaler   # here, not at the top: loading it takes seconds
     scaler = MinMaxScaler(feature_range=(0, 1))
     scaler.fit(train_raw)
 

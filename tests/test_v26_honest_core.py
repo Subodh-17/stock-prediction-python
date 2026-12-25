@@ -88,7 +88,7 @@ def _pipeline_result():
     lambda job: webapp_app._compute_api_predict("T", "2y", 1, "auto", True, False, False, False, job),
     lambda job: webapp_app._compute_api_signal("T", "2y", 1, job)])
 def test_both_older_apis_return_the_naive_comparison(monkeypatch, compute):
-    monkeypatch.setattr(webapp_app.pipeline, "run_pipeline", lambda **kw: _pipeline_result())
+    monkeypatch.setattr("pipeline.run_pipeline", lambda **kw: _pipeline_result())
     job = {}; compute(job)
     b = job["_payload"]["baseline"]
     assert b["beats_naive"] is False and b["verdict"].startswith("Does not beat naive") and b["naive_rmse"] > 0
