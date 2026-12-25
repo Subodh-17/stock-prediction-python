@@ -8,7 +8,8 @@ written is in `reports/audit/PRODUCTION_DEPLOYMENT_VERIFICATION.md`.
 | Part | Host | File |
 |---|---|---|
 | API and app | Render web service, one Gunicorn worker with 4 threads | `render.yaml` |
-| Static frontend | Vercel, forwards `/api` to Render | `vercel.json`, `public/` |
+| Read-only demo with invented prices | Vercel, no server needed | `vercel.json`, `public/demo/` |
+| Static frontend for the full app | Vercel, forwards `/api` to Render. Needs the change below | `vercel.json`, `public/` |
 | Data | JSON and CSV files, all in one folder | `WORKSTATION_DATA_DIR` |
 
 Keep one worker. Background jobs, forecast results and rate limits live in that process, so a second worker would not see
@@ -23,9 +24,15 @@ When it is on, a push to the linked branch that changes `render.yaml` creates or
 deleted by hand is created again. Before merging a change to `render.yaml`, open Blueprints in the Render dashboard and turn
 Auto Sync off. An existing Blueprint also ignores new `sync: false` secrets, so add `WEBAPP_ADMIN_PASSWORD_HASH` by hand.
 
-**The address in `vercel.json` belongs to a service that was deleted.** `/api` is forwarded to a `stock-prediction-python-api-….onrender.com`
-address, and a new service may get a different one. Create the Render service first, copy its address from the dashboard into
-`vercel.json`, and only then deploy the frontend. Passwords go to whatever server answers there.
+**`vercel.json` serves the demo, not the full app.** `/` leads to `/demo`, and nothing is forwarded to a server. To put the full app
+on Vercel instead, create the Render service first and copy its address from the dashboard. Then replace the `redirects` block
+with the block below, and only then deploy. Passwords go to whatever server answers there.
+
+```json
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://YOUR-SERVICE.onrender.com/api/:path*" }
+  ],
+```
 
 ## Keep the data across deploys
 

@@ -67,8 +67,9 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 │   ├── order_ledger.py      live-order idempotency ledger + operator CLI
 │   └── brokers/             base_broker.py, paper_broker.py, upstox_broker.py, groww_broker.py
 ├── webapp/                  app.py (classic routes, CSRF, live gates), api_v2.py, cosmic_api.py, templates/, static/
-├── public/                  static mirror of the workstation shell (Vercel frontend)
+├── public/                  static mirror of the workstation shell; public/demo/ is the read-only demo Vercel serves
 ├── wsgi.py  render.yaml  Procfile  vercel.json      deployment (single gunicorn worker, 4 threads)
+├── scripts/export_demo.py   records public/demo/ from invented prices
 ├── scripts/restore_drill.py  proves that a backup can be restored, in a temporary folder
 ├── scripts/verify_deploy_parity.py   read-only check that Render and Vercel serve a given release commit
 ├── tests/                   pytest suite + script-style tests
@@ -267,6 +268,11 @@ What it will not do:
 Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md).
 
 ## Deployment
+
+**Static demo.** `vercel.json` serves `public/demo/`, which needs no server: Overview, Instrument Research, Forecast Lab, Model
+Evaluation and Portfolio answer from recorded data. Every price is invented (Yahoo's may not be published), a banner says so on
+every page, and nothing can be saved. After changing the page or an API answer, record it again:
+`python scripts/export_demo.py`.
 
 The app is **not hosted at the moment**. The earlier addresses (`stockpredictionpython.vercel.app` and
 `stock-prediction-python-api-ga16.onrender.com`) both answered 404 on 2026-12-24.

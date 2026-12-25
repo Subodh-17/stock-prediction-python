@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="">
+<meta name="description" content="Stock research workstation: delayed quotes, experimental LSTM forecasts compared with a naive guess, and paper trading.">
+<title>Quant Workstation · Research Terminal</title>
+<link rel="stylesheet" href="/static/ws.css">
+<link rel="stylesheet" href="/static/cosmic.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2300c9e8%27/%3E%3C/svg%3E">
+<script src="/static/theme-init.js"></script>
+</head>
+<body>
+<style>body,.rail{padding-bottom:34px}</style>
+<div id="demo-banner" role="note" style="position:fixed;inset:auto 0 0 0;z-index:60;padding:6px 12px;text-align:center;background:#7a4b00;color:#fff;font-weight:600">Demo: synthetic prices, not market data. Read-only: nothing is saved.</div>
+<a class="skip" href="#view">Skip to content</a>
+<div class="shell">
+  <!-- =============== SIDEBAR RAIL =============== -->
+  <aside class="rail">
+    <div class="brand">
+      <div class="brand-logo">
+        <div class="brand-icon" aria-hidden="true">QW</div>
+        <div class="brand-name">
+          <b>Quant Workstation</b>
+          <span>Research &amp; paper trading</span>
+        </div>
+      </div>
+      <div class="brand-status">
+        <span class="brand-tag">QUANT TERMINAL</span>
+        <span class="mob-cur" id="mob-cur-sec" aria-hidden="true"></span>
+        <!-- Reflects real API responses (ws.js renderSysStrip); never a fixed "Operational" claim. -->
+        <span class="status-dot" id="brand-dot" role="img" aria-label="API status: checking" title="Checking API…"></span>
+        <button type="button" class="btn sm nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="rail-nav" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</button>
+      </div>
+    </div>
+
+    <div class="nav-backdrop" id="nav-backdrop" hidden></div>
+    <nav id="rail-nav" aria-label="Main sections">
+      <div class="nav-drawer-hd">
+        <span class="brand-tag">SECTIONS</span>
+        <button type="button" class="btn sm nav-close" id="nav-close" aria-label="Close navigation menu">✕ Close</button>
+      </div>
+      <div class="grp">MARKET DATA</div>
+      <a href="#/overview" aria-keyshortcuts="g o"><span class="nav-ic" aria-hidden="true">◈</span> Market Overview</a>
+      <a href="#/research" aria-keyshortcuts="g r"><span class="nav-ic" aria-hidden="true">⌕</span> Instrument Research</a>
+      <a href="#/workspace" aria-keyshortcuts="g t"><span class="nav-ic" aria-hidden="true">⌸</span> Research Workspace</a>
+      <a href="#/watchlists" aria-keyshortcuts="g w"><span class="nav-ic" aria-hidden="true">☆</span> Watchlists</a>
+      <a href="#/screener" aria-keyshortcuts="g n"><span class="nav-ic" aria-hidden="true">≣</span> Market Screener</a>
+      <a href="#/alerts" aria-keyshortcuts="g l"><span class="nav-ic" aria-hidden="true">⚑</span> Alerts</a>
+
+      <div class="grp">QUANT MODELS</div>
+      <a href="#/forecast" aria-keyshortcuts="g f"><span class="nav-ic" aria-hidden="true">⚡</span> Forecast Lab</a>
+      <a href="#/evaluation" aria-keyshortcuts="g e"><span class="nav-ic" aria-hidden="true">☷</span> Model Evaluation</a>
+      <a href="#/backtest" aria-keyshortcuts="g b"><span class="nav-ic" aria-hidden="true">⇄</span> Strategy Backtesting</a>
+      <a href="#/ai" aria-keyshortcuts="g a"><span class="nav-ic" aria-hidden="true">✦</span> AI Research</a>
+
+      <div class="grp">EXECUTION &amp; RISK</div>
+      <a href="#/portfolio" aria-keyshortcuts="g p"><span class="nav-ic" aria-hidden="true">⊞</span> Portfolio &amp; Paper</a>
+      <a href="#/intelligence" aria-keyshortcuts="g i"><span class="nav-ic" aria-hidden="true">∑</span> Portfolio Intelligence</a>
+      <a href="#/risk" aria-keyshortcuts="g k"><span class="nav-ic" aria-hidden="true">⚠</span> Risk &amp; Exposure</a>
+
+      <!-- Shown by ws.js only when the server has COSMIC_ENABLED on. -->
+      <div class="grp" data-feature="cosmic" hidden>ENTERTAINMENT</div>
+      <a href="#/cosmic" aria-keyshortcuts="g c" data-feature="cosmic" hidden><span class="nav-ic" aria-hidden="true">☾</span> Cosmic Insights</a>
+
+      <div class="grp">INFRASTRUCTURE</div>
+      <a href="#/health" aria-keyshortcuts="g h"><span class="nav-ic" aria-hidden="true">♥</span> Data &amp; Model Health</a>
+      <a href="#/settings" aria-keyshortcuts="g s"><span class="nav-ic" aria-hidden="true">⚙</span> Settings</a>
+    </nav>
+
+    <div class="rail-footer">
+      <!-- Filled from /api/v2/meta and the current quote (ws.js updateRailFooter); "Checking…" until the server answers. -->
+      <dl class="kv" aria-label="Trading and data status">
+        <dt>Orders</dt><dd id="rft-mode">Checking…</dd>
+        <dt>Live trading</dt><dd id="rft-safe">Checking…</dd>
+        <dt>Session</dt><dd id="rft-session">—</dd>
+        <dt>Quote</dt><dd id="rft-fresh">—</dd>
+      </dl>
+    </div>
+  </aside>
+
+  <!-- =============== MAIN CONTENT AREA =============== -->
+  <div class="main-wrap">
+    <!-- Ticker tape (JS-populated). Every item carries its freshness label; the tape is one tab stop
+         (arrow keys move between items) and can be paused (WCAG 2.2.2). -->
+    <div class="ticker-tape" id="ticker-tape" role="region" aria-label="Market tape">
+      <span class="ticker-tape-label" id="tape-label">MARKETS</span>
+      <div class="ticker-viewport">
+        <div class="ticker-scroll" id="ticker-scroll"><!-- populated by JS --></div>
+      </div>
+      <button type="button" class="tape-toggle" id="tape-toggle" aria-pressed="false" aria-label="Pause market tape" title="Pause market tape">&#x275A;&#x275A;</button>
+    </div>
+
+    <!-- Top command bar -->
+    <header class="top">
+      <form id="symform" role="search" aria-label="Select instrument">
+        <label for="sym" class="mu">Symbol</label>
+        <span class="sym-wrap">
+          <input class="inp" id="sym" name="symbol"
+                 placeholder="AAPL · NSE:RELIANCE · VOD.L"
+                 autocomplete="off" spellcheck="false" maxlength="24"
+                 aria-label="Enter stock symbol" aria-keyshortcuts="/">
+          <kbd class="kbd-hint" aria-hidden="true" title="Press / to focus">/</kbd>
+        </span>
+        <button class="btn pri" type="submit">Load</button>
+        <button type="button" class="btn sm top-ctl-btn" id="top-ctl-btn" aria-expanded="false" aria-controls="top-secondary" aria-label="Toggle workstation controls">⚙ Controls</button>
+      </form>
+
+      <div class="quote" id="quote" aria-live="polite" aria-atomic="true"></div>
+
+      <span class="status-strip" id="sys-strip" aria-live="polite">
+        <!-- Filled from real API responses and /api/v2/meta (ws.js renderSysStrip); never a fixed claim. -->
+        <span class="dot" id="api-dot"></span>
+        <span id="api-state">Checking API…</span>
+        <span class="dot" style="background:var(--line2)"></span>
+        <span id="trade-mode">Trading mode unknown</span>
+      </span>
+
+      <div class="top-secondary" id="top-secondary">
+        <div class="pills" id="top-pills" aria-label="Quick symbols">
+          <button type="button" class="pill" data-sym="AAPL">AAPL</button>
+          <button type="button" class="pill" data-sym="MSFT">MSFT</button>
+          <button type="button" class="pill" data-sym="NSE:TCS">NSE:TCS</button>
+          <button type="button" class="pill" data-sym="NVDA">NVDA</button>
+        </div>
+
+        <div class="top-right">
+          <div class="row" style="align-items:center">
+            <label for="refresh" class="mu">Auto-refresh</label>
+            <select class="sel sm" id="refresh" aria-label="Auto-refresh interval">
+              <option value="0">Off</option>
+              <option value="15">15 s</option>
+              <option value="30">30 s</option>
+              <option value="60">1 min</option>
+              <option value="300">5 min</option>
+            </select>
+            <button class="btn sm" id="refresh-now" type="button" aria-label="Refresh quote now">↺ Refresh</button>
+          </div>
+          <div class="row" style="align-items:center" role="group" aria-label="Theme">
+            <label for="theme-sel" class="mu">Theme</label>
+            <select class="sel sm" id="theme-sel" aria-label="Color theme">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="auto">Auto</option>
+            </select>
+          </div>
+          <button type="button" class="btn sm kbd-btn" id="kbd-btn" aria-haspopup="dialog" aria-controls="kbd-help" aria-keyshortcuts="?" title="Keyboard shortcuts (?)">
+            <span aria-hidden="true">⌨</span><span class="sr">Keyboard shortcuts</span>
+          </button>
+        </div>
+
+        <div class="top-meta">
+          <div id="prov" class="dim prov"></div>
+          <span id="age"  class="dim"></span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Primary view (JS-rendered SPA) -->
+    <main id="view" tabindex="-1">
+      <noscript>
+        This workstation requires JavaScript.
+      </noscript>
+    </main>
+  </div>
+</div>
+
+<!-- Keyboard shortcuts (opened with "?" or the ⌨ button; wired in ws.js). Shortcuts are ignored while typing in a field. -->
+<dialog id="kbd-help" class="kbd-dialog" aria-labelledby="kbd-title">
+  <h2 id="kbd-title">Keyboard shortcuts</h2>
+  <table class="kbd-table">
+    <caption class="sr">Keyboard shortcuts</caption>
+    <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
+    <tbody>
+      <tr><td><kbd>/</kbd></td><td>Focus the symbol box</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Leave the symbol box / close this dialog</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Show this list</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>o</kbd></td><td>Market Overview</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>r</kbd></td><td>Instrument Research</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>t</kbd></td><td>Research Workspace (fundamentals, notes, theses)</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>w</kbd></td><td>Watchlists</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>n</kbd></td><td>Market Screener</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>l</kbd></td><td>Alerts</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>f</kbd></td><td>Forecast Lab</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>e</kbd></td><td>Model Evaluation</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>b</kbd></td><td>Strategy Backtesting</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>a</kbd></td><td>AI Research</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>p</kbd></td><td>Portfolio &amp; Paper</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>i</kbd></td><td>Portfolio Intelligence</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>k</kbd></td><td>Risk &amp; Exposure</td></tr>
+      <tr data-feature="cosmic" hidden><td><kbd>g</kbd> <kbd>c</kbd></td><td>Cosmic Insights (entertainment)</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>h</kbd></td><td>Data &amp; Model Health</td></tr>
+      <tr><td><kbd>g</kbd> <kbd>s</kbd></td><td>Settings</td></tr>
+      <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Move between items in the market tape</td></tr>
+      <tr><th scope="rowgroup" colspan="2" class="kbd-sub">Research chart (when the chart has focus)</th></tr>
+      <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Step the cursor one bar and read its values</td></tr>
+      <tr><td><kbd>Shift</kbd> + <kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Pan the chart</td></tr>
+      <tr><td><kbd>+</kbd> <kbd>&minus;</kbd></td><td>Zoom in / out (mouse wheel also zooms; drag pans)</td></tr>
+      <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>First / last bar</td></tr>
+      <tr><td><kbd>0</kbd></td><td>Fit the whole range (double-click also fits)</td></tr>
+    </tbody>
+  </table>
+  <form method="dialog" class="kbd-actions"><button class="btn" type="submit" id="kbd-close">Close</button></form>
+</dialog>
+
+<script src="/demo/demo.js"></script>
+<script src="/static/cosmic.js"></script>
+<script src="/static/ws.js"></script>
+</body>
+</html>

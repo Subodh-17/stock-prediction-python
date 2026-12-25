@@ -3,18 +3,11 @@
   "framework": null,
   "outputDirectory": "public",
   "cleanUrls": true,
-  "rewrites": [
+  "redirects": [
     {
-      "source": "/api/:path*",
-      "destination": "https://stock-prediction-python-api-ga16.onrender.com/api/:path*"
-    },
-    {
-      "source": "/static/:path*",
-      "destination": "/static/:path*"
-    },
-    {
-      "source": "/((?!api|static|favicon.ico).*)",
-      "destination": "/index.html"
+      "source": "/",
+      "destination": "/demo",
+      "permanent": false
     }
   ],
   "headers": [
