@@ -177,36 +177,49 @@ def test_command_line_orders_say_the_same(monkeypatch):
 
 
 def test_command_line_sell_on_holiday_counts_as_closed(monkeypatch, tmp_path):
-    """On a weekday exchange holiday during regular hours, an earlier-day quote still marks the market closed."""
+    """On a weekday exchange holiday during regular hours, a cached earlier-day quote marks the market closed without hitting the network."""
     monkeypatch.setattr("market_session.get_exchange_session", lambda *a, **k: "regular")
+    inst = market_data.resolve_instrument("MSFT")
+    key = f"q|{inst.key}|"
 
-    # 1. Earlier-day quote (>24h old in every timezone) -> closed note appended.
+    class _CacheOnlySvc:
+        def __init__(self, cached_q=None):
+            self.quote_cache = {key: (cached_q, 0.0, 60.0)} if cached_q is not None else {}
+
+        def get_quote(self, sym, force=False):
+            raise AssertionError("paper SELL must not call get_quote() / network")
+
+    # 1. Cached earlier-day quote (>24h old in every timezone) -> closed note appended.
     _setup_paper(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": {"MSFT": 5}, "avg_price": {"MSFT": 100.0}})
-    _quotes(monkeypatch, session="regular", source_ts=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat())
+    old_q = market_data.Quote(
+        provider="stub", symbol="MSFT", exchange="US/UNSPECIFIED", price=100.0, currency="USD", freshness="delayed",
+        data_type="delayed", delay_seconds=900.0, session="regular", timezone="America/New_York",
+        source_ts=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+    )
+    monkeypatch.setattr(market_data, "_service", _CacheOnlySvc(old_q))
     out = execute_trade_decision("MSFT", _sell_ensemble(100.0), auto_confirm=True, verbose=False)
     assert out["executed"] is True
     assert "price saved with the forecast" in out["reason"] and "market is closed" in out["reason"]
     assert "market is closed" in _rows()[-1]["message"]
 
-    # 2. Same-day regular-session quote -> no closed note.
+    # 2. Cached same-day regular-session quote -> no closed note.
     _setup_paper(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": {"MSFT": 5}, "avg_price": {"MSFT": 100.0}})
-    _quotes(monkeypatch, session="regular", source_ts=datetime.now(timezone.utc).isoformat())
+    fresh_q = market_data.Quote(
+        provider="stub", symbol="MSFT", exchange="US/UNSPECIFIED", price=100.0, currency="USD", freshness="delayed",
+        data_type="delayed", delay_seconds=900.0, session="regular", timezone="America/New_York",
+        source_ts=datetime.now(timezone.utc).isoformat(),
+    )
+    monkeypatch.setattr(market_data, "_service", _CacheOnlySvc(fresh_q))
     out = execute_trade_decision("MSFT", _sell_ensemble(100.0), auto_confirm=True, verbose=False)
     assert out["executed"] is True
     assert "price saved with the forecast" in out["reason"] and "market is closed" not in out["reason"]
 
-    # 3. Quote lookup failure -> best-effort check never blocks a paper SELL.
+    # 3. Cache miss -> never calls get_quote() and still executes the paper SELL cleanly.
     _setup_paper(monkeypatch, tmp_path, {"cash": 100000.0, "holdings": {"MSFT": 5}, "avg_price": {"MSFT": 100.0}})
-
-    class _BoomSvc:
-        def get_quote(self, sym, force=False):
-            raise RuntimeError("offline")
-
-    monkeypatch.setattr(market_data, "_service", _BoomSvc())
-    monkeypatch.setattr(market_data, "get_service", lambda: _BoomSvc())
+    monkeypatch.setattr(market_data, "_service", _CacheOnlySvc(None))
     out = execute_trade_decision("MSFT", _sell_ensemble(100.0), auto_confirm=True, verbose=False)
     assert out["executed"] is True
-    assert "price saved with the forecast" in out["reason"]
+    assert "price saved with the forecast" in out["reason"] and "market is closed" not in out["reason"]
 
 
 def test_the_page_shows_the_cost_before_ordering():
