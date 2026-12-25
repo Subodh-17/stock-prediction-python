@@ -25,6 +25,9 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - A paper order says which price it used and when the market was closed (`market_data.fill_basis`).
 - Removed "real-time" from the page descriptions and the 12-instrument claim, which has no result file. `docs/V20_FINAL_VERIFICATION_REPORT.md` is marked as superseded.
 
+### Static read-only demo
+- `vercel.json` now serves `public/demo/`, which works with no server. It replays answers this app gave to invented prices, shows a "synthetic prices" banner on every page, and answers every save with "Read-only demo". The full application is unchanged. `/api` is no longer forwarded to the deleted Render address (`scripts/export_demo.py`, `public/demo/`, `vercel.json`).
+
 ### Astrology page off by default
 - The Cosmic Market Insights page is hidden and `/api/v2/cosmic*` answers `404` unless the server has `COSMIC_ENABLED=true`. The code stays. Saved birth details are not deleted; delete them on the page before switching it off, or delete `.cosmic_profile.json` (`config.py`, `webapp/cosmic_api.py`, `ws.js`).
 
