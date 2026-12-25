@@ -497,6 +497,12 @@ def is_broker_market_data_allowed(env=None) -> bool:
     return (e.get("ALLOW_PUBLIC_BROKER_DATA") or "").strip().lower() in ("true", "1", "yes")
 
 
+def is_cosmic_enabled(env=None) -> bool:
+    """The astrology page (entertainment only) is off unless the owner switches it on."""
+    e = os.environ if env is None else env
+    return (e.get("COSMIC_ENABLED") or "").strip().lower() in ("true", "1", "yes")
+
+
 FORECASTING_DISABLED_MESSAGE = (
     "Model fitting and forecasting are disabled in cloud production (local Model Lab only) "
     "to avoid excessive memory usage and because unvalidated next-day models have not outperformed naive baselines."

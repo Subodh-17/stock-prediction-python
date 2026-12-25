@@ -58,8 +58,9 @@
       <a href="#/intelligence" aria-keyshortcuts="g i"><span class="nav-ic" aria-hidden="true">∑</span> Portfolio Intelligence</a>
       <a href="#/risk" aria-keyshortcuts="g k"><span class="nav-ic" aria-hidden="true">⚠</span> Risk &amp; Exposure</a>
 
-      <div class="grp">ENTERTAINMENT</div>
-      <a href="#/cosmic" aria-keyshortcuts="g c"><span class="nav-ic" aria-hidden="true">☾</span> Cosmic Insights</a>
+      <!-- Shown by ws.js only when the server has COSMIC_ENABLED on. -->
+      <div class="grp" data-feature="cosmic" hidden>ENTERTAINMENT</div>
+      <a href="#/cosmic" aria-keyshortcuts="g c" data-feature="cosmic" hidden><span class="nav-ic" aria-hidden="true">☾</span> Cosmic Insights</a>
 
       <div class="grp">INFRASTRUCTURE</div>
       <a href="#/health" aria-keyshortcuts="g h"><span class="nav-ic" aria-hidden="true">♥</span> Data &amp; Model Health</a>
@@ -193,7 +194,7 @@
       <tr><td><kbd>g</kbd> <kbd>p</kbd></td><td>Portfolio &amp; Paper</td></tr>
       <tr><td><kbd>g</kbd> <kbd>i</kbd></td><td>Portfolio Intelligence</td></tr>
       <tr><td><kbd>g</kbd> <kbd>k</kbd></td><td>Risk &amp; Exposure</td></tr>
-      <tr><td><kbd>g</kbd> <kbd>c</kbd></td><td>Cosmic Insights (entertainment)</td></tr>
+      <tr data-feature="cosmic" hidden><td><kbd>g</kbd> <kbd>c</kbd></td><td>Cosmic Insights (entertainment)</td></tr>
       <tr><td><kbd>g</kbd> <kbd>h</kbd></td><td>Data &amp; Model Health</td></tr>
       <tr><td><kbd>g</kbd> <kbd>s</kbd></td><td>Settings</td></tr>
       <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Move between items in the market tape</td></tr>

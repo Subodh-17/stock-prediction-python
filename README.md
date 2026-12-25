@@ -29,7 +29,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Watchlist condition alerts (price, RSI, SMA/EMA crosses, Bollinger breakouts, volume vs average; completed daily bars, evaluated on request), saved screener presets, screener CSV export, workstation backup/restore | Implemented; offline unit, API and Playwright tests. Alerts are read-only and never place orders; there is no background scheduler |
 | Portfolio Intelligence (read-only analytics of the paper portfolio: holdings, P&L, allocation, concentration, hypothetical risk of today's weights, benchmark comparison, actual performance when the trade log reconciles) | Implemented; offline numerical, API and Playwright tests. Paper portfolio only; no currency conversion |
 | Research Workspace (provider fundamentals with period/basis/source, rule-based technical context, research notes, structured theses with revision history, snapshots, comparison of 2–4 symbols, watchlist research status) | Implemented; offline unit, API and Playwright tests. Yahoo fundamentals (unofficial); no FX conversion; research notes are local files (not durable on the Render free plan) |
-| Cosmic Market Insights: optional astrology page for entertainment, with an optional birth profile | Implemented; planet positions checked against NASA JPL Horizons. Not a financial signal, and isolated from every financial calculation. See [docs/COSMIC_INSIGHTS.md](docs/COSMIC_INSIGHTS.md) |
+| Cosmic Market Insights: optional astrology page for entertainment, with an optional birth profile | Off by default (`COSMIC_ENABLED=true` switches it on). Planet positions checked against NASA JPL Horizons. Not a financial signal, and isolated from every financial calculation. See [docs/COSMIC_INSIGHTS.md](docs/COSMIC_INSIGHTS.md) |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -112,6 +112,7 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
 | `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
 | `RESEARCH_PATH` / `RESEARCH_MAX_BYTES` | `.research.json` in `WORKSTATION_DATA_DIR` / 1000000 | Research notes, theses and snapshots (one JSON document, included in the backup) and its size cap |
+| `COSMIC_ENABLED` | false | Shows the astrology page (entertainment only). When off there is no link and `/api/v2/cosmic*` answers 404 |
 | `COSMIC_PROFILE_PATH` | `.cosmic_profile.json` in `WORKSTATION_DATA_DIR` | Optional birth profile. Private: written only after consent and never part of a backup |
 | `FUNDAMENTALS_TTL_SECONDS` / `FUNDAMENTALS_DEGRADED_TTL_SECONDS` / `FUNDAMENTALS_FAILURE_TTL_SECONDS` / `FUNDAMENTALS_CONCURRENCY` | 43200 / 1800 / 120 / 3 | Fundamentals cache, shorter cache when the provider summary was unavailable, failure back-off, provider calls in flight |
 | `RESEARCH_MAX_NOTES` / `_PER_SYMBOL` / `RESEARCH_MAX_THESES` / `_PER_SYMBOL` / `RESEARCH_MAX_REVISIONS` / `RESEARCH_COMPARE_MAX_SYMBOLS` | 1000 / 200 / 200 / 20 / 50 / 4 | Research limits |
@@ -291,7 +292,7 @@ Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
   `screener/result`, `screener/result.csv`, `screener/presets` (CRUD), `alerts` (CRUD, `evaluate` job, history),
   `workstation/storage`, `workstation/backup`, `workstation/restore`, `portfolio/analytics` (read-only), `news`, background `forecast` jobs
   (`/jobs/<id>`), calibrated `forecast/calibrated` and `backtest/calibrated`, `ai/*`, `portfolio`,
-  `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`, `cosmic` (entertainment only).
+  `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`, `cosmic` (entertainment only, off by default).
 - State-changing requests from a browser need the CSRF token (`X-CSRF-Token`); see `tests/test_csrf_contract.py`.
 - **Paper orders only.** No HTTP JSON endpoint places live orders.
 

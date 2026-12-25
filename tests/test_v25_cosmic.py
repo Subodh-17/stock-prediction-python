@@ -34,7 +34,27 @@ def _profile(**changes):
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(config, "WEBAPP_EXPENSIVE_RPM", 1000)
+    monkeypatch.setenv("COSMIC_ENABLED", "true")
     return webapp_module.app.test_client()
+
+
+# ------------------------------------------------------------------------------------------------------ off by default
+def test_the_page_is_off_unless_the_setting_says_otherwise():
+    assert not config.is_cosmic_enabled({}) and not config.is_cosmic_enabled({"COSMIC_ENABLED": "maybe"})
+    assert all(config.is_cosmic_enabled({"COSMIC_ENABLED": v}) for v in ("true", "1", " YES "))
+
+
+@pytest.mark.parametrize("value", [None, "false"])
+def test_when_off_every_route_answers_404_and_saved_birth_details_stay(client, monkeypatch, value):
+    assert client.get("/api/v2/meta").get_json()["features"]["cosmic_enabled"] is True
+    assert _save(client).status_code == 200
+    before = pathlib.Path(config.COSMIC_PROFILE_PATH).read_bytes()
+    monkeypatch.delenv("COSMIC_ENABLED") if value is None else monkeypatch.setenv("COSMIC_ENABLED", value)
+    assert client.get("/api/v2/meta").get_json()["features"]["cosmic_enabled"] is False
+    answers = [client.get("/api/v2/cosmic" + p) for p in ("", "/profile", "/watchlist")]
+    answers += [_save(client), client.delete("/api/v2/cosmic/profile", headers=_headers(client))]
+    assert [(r.status_code, r.get_json()["error"]) for r in answers] == [(404, "not_found")] * 5
+    assert pathlib.Path(config.COSMIC_PROFILE_PATH).read_bytes() == before
 
 
 def _headers(client):
@@ -311,7 +331,7 @@ def test_the_astrology_package_cannot_reach_forecasts_risk_or_trading():
     for p in (ROOT / "cosmic").glob("*.py"):
         assert {m.split(".")[0] for m in _imports(p)} <= allowed, p.name
     routes = {m for m in _imports(ROOT / "webapp" / "cosmic_api.py")}
-    assert routes == {"datetime", "flask", "fundamentals", "json_store", "watchlists", "cosmic", "webapp.api_v2"}
+    assert routes == {"datetime", "flask", "config", "fundamentals", "json_store", "watchlists", "cosmic", "webapp.api_v2"}
 
 
 def test_using_every_astrology_route_changes_no_other_saved_file(client, monkeypatch, tmp_path):

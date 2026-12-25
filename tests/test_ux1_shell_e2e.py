@@ -215,7 +215,7 @@ def test_phone_nav_keeps_the_current_section_visible(page):
             };
         }""")
         assert drawer["activeId"] == "nav-close", drawer
-        assert drawer["grps"] == 5 and drawer["minLinkH"] >= 44, drawer
+        assert drawer["grps"] == 4 and drawer["minLinkH"] >= 44, drawer
         assert drawer["curBottom"] <= drawer["navH"] + 1, drawer
 
         # Verify keyboard focus trap wraps cleanly from #nav-close (Shift+Tab) -> last link & Escape restores #nav-toggle

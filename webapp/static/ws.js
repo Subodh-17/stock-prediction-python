@@ -159,6 +159,7 @@ function forecastFeatureState() {
   return 'unknown';
 }
 const isAiDisabled = () => aiFeatureState() !== 'enabled';
+const isCosmicEnabled = () => !!(S.meta && S.meta.features && S.meta.features.cosmic_enabled);   // off until the server says on
 const isForecastDisabled = () => forecastFeatureState() !== 'enabled';
 function renderFeatureNav() {
   const aiAllowed = aiFeatureState() === 'enabled';
@@ -168,6 +169,7 @@ function renderFeatureNav() {
     const ks = [...tr.querySelectorAll('kbd')].map(el => el.textContent.trim().toLowerCase());
     if (ks.length === 2 && ks[0] === 'g' && ks[1] === 'a') tr.hidden = !aiAllowed;
   });
+  document.querySelectorAll('[data-feature="cosmic"]').forEach(el => { el.hidden = !isCosmicEnabled(); });
 }
 async function loadMeta() {
   if (isSignedOut()) return null;
@@ -3471,7 +3473,7 @@ let _renderGen = 0;
 function render() {
   const gen = ++_renderGen;
   renderFeatureNav();
-  const name = VIEWS[cur()] ? cur() : 'overview';
+  const name = VIEWS[cur()] && (cur() !== 'cosmic' || isCosmicEnabled()) ? cur() : 'overview';
   let active = null;
   document.querySelectorAll('.rail nav a').forEach(a => { if (a.getAttribute('href') === '#/' + name) { a.setAttribute('aria-current', 'page'); active = a; } else a.removeAttribute('aria-current'); });
   // Phone/tablet: the rail becomes a horizontally scrolling tab strip; keep the current section in view
@@ -3509,6 +3511,7 @@ document.addEventListener('keydown', e => {
   if (gPressedAt && Date.now() - gPressedAt < 1500 && NAV_KEYS[k]) {
     e.preventDefault(); gPressedAt = 0;
     if (NAV_KEYS[k] === 'ai' && isAiDisabled()) return;
+    if (NAV_KEYS[k] === 'cosmic' && S.meta && !isCosmicEnabled()) return;
     go(NAV_KEYS[k]); return;
   }
   gPressedAt = k === 'g' && !e.shiftKey ? Date.now() : 0;

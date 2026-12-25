@@ -4,6 +4,12 @@
 > financial signals, investment research, or a substitute for financial analysis. Do not make investment decisions based
 > on these insights.
 
+## Switching it on
+
+The page is off by default: there is no link to it and its API answers 404. Set `COSMIC_ENABLED=true` and restart the
+server to use it. Switching it off again does not delete saved birth details. Delete them on the page first, or delete
+the file named below yourself.
+
 ## What is real and what is not
 
 - **Calculated:** the positions of the Sun, Moon and planets, the Moon's phase and the angles between them. They come from
