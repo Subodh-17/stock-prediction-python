@@ -189,3 +189,138 @@ def test_quote_details_open_by_themselves_only_when_something_is_wrong(page, fre
     page.press("#sym", "Enter")
     page.wait_for_selector(".ov-quote", state="attached")
     page.wait_for_function("open => document.querySelector('.ov-quote').open === open", arg=is_open)
+
+
+# ------------------------------------------------------------------------------------------------ theme, order and cancel
+def _forecast_page(browser, base_url, scheme):
+    ctx, pg = _new_page(browser, base_url)
+    pg.emulate_media(color_scheme=scheme)
+    pg.route("**/api/v2/forecast/result?key=saved", _json(200, _fc_payload()))
+    _seed_storage(pg, base_url, "saved")
+    pg.goto(base_url + "/#/forecast", wait_until="domcontentloaded")
+    wait_js(pg, "document.querySelector('main canvas') && document.querySelector('#fe')", what="the chart and the form")
+    return ctx, pg
+
+
+@pytest.mark.parametrize("before, after", [("light", "dark"), ("dark", "light")])
+def test_a_system_theme_change_recolours_the_chart_and_leaves_the_form_alone(browser, base_url, before, after):
+    pixels = "document.querySelector('main canvas').toDataURL()"
+    ctx, pg = _forecast_page(browser, base_url, after)                         # what the chart must look like: drawn fresh in the new theme
+    wanted = pg.evaluate(pixels)
+    ctx.close()
+    ctx, pg = _forecast_page(browser, base_url, before)
+    try:
+        old = pg.evaluate(pixels)
+        assert old != wanted
+        pg.fill("#fe", "37"), pg.focus("#fe")
+        pg.evaluate("""() => { window.draws = 0; window.field = document.querySelector('#fe');
+            for (const c of document.querySelectorAll('canvas')) { const f = c.redraw; c.redraw = () => { window.draws++; f(); }; } }""")
+        pg.emulate_media(color_scheme=after)
+        wait_js(pg, f"document.documentElement.dataset.theme === {after!r}", what="the new theme")
+        pg.wait_for_timeout(400)
+        assert pg.evaluate(pixels) == wanted                                   # lines, axis labels and grid
+        assert pg.evaluate("[draws, document.querySelector('#fe') === field, document.activeElement === field, field.value]") == [1, True, True, "37"]
+        legend = pg.evaluate("[...document.querySelectorAll('main .legend .sw')].map(e => getComputedStyle(e).borderTopColor)")
+        assert legend and pg.console_errors == []
+    finally:
+        ctx.close()
+
+
+def test_a_system_theme_change_recolours_the_main_price_chart(page):
+    from tests.test_s3_e2e_workstation import goto
+    drawn = "() => { const c = document.querySelector('.pc-stage canvas'); return c && !c.hidden && c.height > 200 ? c.toDataURL() : null; }"
+
+    def fresh(scheme):
+        page.emulate_media(color_scheme=scheme)
+        goto(page, "research", symbol="AAPL")
+        wait_js(page, f"({drawn})()", what="the price chart")
+        page.wait_for_timeout(500)
+        return page.evaluate(drawn)
+    dark, light = fresh("dark"), fresh("light")
+    assert dark != light
+    page.emulate_media(color_scheme="dark")
+    page.wait_for_timeout(500)
+    assert page.evaluate(drawn) == dark
+
+
+def _order_form(page, quantity):
+    from tests.test_s3_e2e_workstation import goto
+    goto(page, "portfolio", symbol="AAPL")
+    page.wait_for_selector("#oqty")
+    page.fill("#oqty", quantity), page.check("input[name=cf]")
+    held = []
+    page.route("**/api/v2/paper/order", lambda r: held.append(r))                           # the order stays in flight until the test lets it go
+    return held
+
+
+@pytest.mark.parametrize("how", ["mouse", "keyboard"])
+def test_an_order_in_flight_cannot_be_sent_twice(page, how):
+    held = _order_form(page, "3")
+
+    def held_shares():
+        return sum(p["quantity"] for p in page.request.get(page.base + "/api/v2/portfolio").json()["positions"])
+    owned = held_shares()
+    button = page.locator("button", has_text="Place simulated order")
+    if how == "mouse":
+        button.dblclick()
+        button.click(force=True)
+    else:
+        page.focus("#oqty")
+        for _ in range(3):
+            page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    assert len(held) == 1 and button.is_disabled()
+    held[0].continue_()                                                        # the real server fills it
+    _main_has(page, "from yahoo", "the confirmation, still there after the page is redrawn")
+    assert held_shares() == owned + 3 and page.input_value("#oqty") == "" and len(held) == 1
+
+
+def test_a_filled_order_still_says_so_when_the_page_cannot_be_refreshed(page):
+    held = _order_form(page, "3")
+    page.locator("button", has_text="Place simulated order").click()
+    page.wait_for_timeout(200)
+    page.route("**/api/v2/portfolio", _json(503, {"error": "busy", "message": "Server is busy."}))
+    held[0].continue_()
+    _main_has(page, "Server is busy.", "the refresh failed")
+    assert "from yahoo" in page.inner_text("main")                             # or the user would order again
+
+
+def test_a_refused_order_can_be_corrected_and_sent_again(page):
+    held = _order_form(page, "3")
+    page.locator("button", has_text="Place simulated order").click()
+    page.wait_for_timeout(200)
+    _json(400, {"error": "rejected", "message": "Over the limit."})(held[0])
+    _main_has(page, "Over the limit.", "the refusal")
+    assert page.input_value("#oqty") == "3" and page.locator("button", has_text="Place simulated order").is_enabled()
+
+
+def test_a_failed_cancel_stays_visible_and_can_be_repeated(browser, base_url):
+    ctx, pg = _new_page(browser, base_url)
+    try:
+        job, cancels = {"status": "running"}, []
+
+        def cancel(r):
+            cancels.append(1)
+            if len(cancels) == 1:
+                return _json(503, {"error": "busy", "message": "Server is busy."})(r)
+            _json(200, {"cancel_requested": True, "note": "Cancellation is checked between stages."})(r)
+        pg.route("**/api/v2/forecast", _json(200, {"id": "job-c"}))
+        pg.route("**/api/v2/jobs/job-c", lambda r: _json(200, {"id": "job-c", "stage": "training", **job})(r))
+        pg.route("**/api/v2/jobs/job-c/cancel", cancel)
+        _seed_storage(pg, base_url)
+        pg.goto(base_url + "/#/forecast", wait_until="domcontentloaded")
+        wait_js(pg, "document.getElementById('run') && !document.getElementById('run').disabled", what="forecast form")
+        pg.click("#run")
+        _main_has(pg, "running: training", "the run has started")
+        pg.click("#cancel")
+        _main_has(pg, "Not cancelled. Server is busy.", "the failure")
+        pg.wait_for_timeout(3500)                                              # two more progress updates
+        assert "Not cancelled. Server is busy." in pg.inner_text("main") and pg.is_enabled("#cancel")
+        pg.click("#cancel")
+        _main_has(pg, "Cancellation is checked between stages.", "the request was accepted")
+        assert "Not cancelled." not in pg.inner_text("main") and pg.is_disabled("#cancel")
+        job["status"] = "cancelled"
+        _main_has(pg, "Cancelled.", "the end of the run")
+        assert "Cancellation is checked" not in pg.inner_text("main") and pg.is_enabled("#run") and len(cancels) == 2
+    finally:
+        ctx.close()

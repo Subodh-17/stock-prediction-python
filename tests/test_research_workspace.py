@@ -1080,6 +1080,7 @@ def test_deploy_parity_script_compares_git_blobs(monkeypatch, capsys):
     import verify_deploy_parity as vdp
     blobs = {"public/index.html": b"<html>", "public/static/ws.js": b"js", "public/static/ws.css": b"css",
              "public/static/theme-init.js": b"ti", "webapp/static/ws.js": b"js", "webapp/static/ws.css": b"css",
+             "webapp/static/theme-init.js": b"ti",
              **{f"{d}/static/cosmic.{e}": b"cz" for d in ("public", "webapp") for e in ("js", "css")}}
     served = {"/": b"<html>", "/static/ws.js": b"js", "/static/ws.css": b"css", "/static/theme-init.js": b"ti",
               "/static/cosmic.js": b"cz", "/static/cosmic.css": b"cz", "/api/health": b'{"status": "ok"}',

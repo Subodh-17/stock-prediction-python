@@ -24,7 +24,6 @@ Rules enforced here:
 from __future__ import annotations
 
 import logging
-import math
 import random
 import re
 import threading
@@ -32,11 +31,10 @@ import time
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional
 
 import config
-import market_session
 import perf
 import security
 
@@ -56,6 +54,10 @@ _SYMBOL_RE = re.compile(r"^\^?[A-Z0-9][A-Z0-9.\-&^=]{0,19}$")      # a leading ^
 _INDEX_EXCHANGE = {"^NSEI": "NSE", "^NSEBANK": "NSE", "^CNXIT": "NSE", "^BSESN": "BSE", "^FTSE": "LSE", "^N225": "TSE", "^HSI": "HKEX",
                    "^GDAXI": "XETRA", "^FCHI": "EURONEXT-PA", "^STI": "SGX", "^GSPTSE": "TSX", "^AXJO": "ASX"}
 _EXCHANGE_META = {v[0]: (v[1], v[2]) for v in _SUFFIX_EXCHANGE.values()}
+
+
+PERIOD_RE = re.compile(r"\d+(d|mo|y)|ytd|max")
+PERIOD_HELP = "period must look like 30d, 6mo, 2y, ytd or max."
 
 
 class InvalidSymbol(ValueError):
@@ -1143,8 +1145,8 @@ class MarketDataService:
         inst = resolve_instrument(raw_symbol)
         if interval != "1d":
             raise ValueError("Only daily bars are supported by this build (interval='1d').")
-        if not re.match(r"^\d+(d|mo|y)$|^(ytd|max)$", period):
-            raise ValueError("period must look like 30d, 6mo, 2y, ytd or max.")
+        if not PERIOD_RE.fullmatch(period):
+            raise ValueError(PERIOD_HELP)
         key = f"h|{inst.key}|{period}|{interval}"
         hit = self.history_cache.get(key)
         if hit:

@@ -5,6 +5,10 @@
 *.env
 *.pem
 *.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
 credentials.json
 secrets.json
 *.secret
@@ -76,6 +80,25 @@ env/
 /.paper_portfolio.json.*
 /trade_log.csv.*
 /outputs/trade_log.csv.*
+
+# Files the app lets you download hold the portfolio, trades, notes and alerts (this repository is public)
+/backups/
+workstation-*backup*.json
+trade-log*.csv
+research-*-20??-??-??*.md
+# Databases and their side files, in any letter case: Git compares it on Linux
+*.[dD][bB]
+*.[dD][bB]-[wW][aA][lL]
+*.[dD][bB]-[sS][hH][mM]
+*.[dD][bB]-[jJ][oO][uU][rR][nN][aA][lL]
+*.[sS][qQ][lL][iI][tT][eE]
+*.[sS][qQ][lL][iI][tT][eE]-[wW][aA][lL]
+*.[sS][qQ][lL][iI][tT][eE]-[sS][hH][mM]
+*.[sS][qQ][lL][iI][tT][eE]-[jJ][oO][uU][rR][nN][aA][lL]
+*.[sS][qQ][lL][iI][tT][eE]3
+*.[sS][qQ][lL][iI][tT][eE]3-[wW][aA][lL]
+*.[sS][qQ][lL][iI][tT][eE]3-[sS][hH][mM]
+*.[sS][qQ][lL][iI][tT][eE]3-[jJ][oO][uU][rR][nN][aA][lL]
 
 # --- Additional hygiene ignores (PR #4) ---
 .ruff_cache/

@@ -21,7 +21,8 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 
-from flask import Blueprint, g, jsonify, request, session
+from flask import Blueprint, current_app, g, jsonify, request, session
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 import config
 import security
@@ -174,7 +175,7 @@ def state_changing(fn):
         if not expected or not sent or not secrets.compare_digest(sent.encode("utf-8", "surrogatepass"), expected.encode()):
             return _err("csrf", "Missing or invalid CSRF token. Reload the page.", 403)
         origin = request.headers.get("Origin")
-        if origin and not webapp_app.is_origin_allowed(origin, request.host):
+        if origin and not webapp_app.is_origin_allowed(origin, request.host, webapp_app.site_scheme()):
             return _err("csrf", "Cross-origin request refused.", 403)
         return fn(*a, **kw)
     return wrapper
@@ -202,11 +203,11 @@ def prune_rate_limits(now: float = None) -> int:
         return len(to_delete)
 
 
-def check_rate(bucket: str, limit: int = None):
-    """Sliding 60 s window per (client IP, bucket). Returns a 429 response, or None if allowed.
+def check_rate(bucket: str, limit: int = None, who: str = None):
+    """Sliding 60 s window per (`who` or client IP, bucket). Returns a 429 response, or None if allowed.
     `limit` overrides config.WEBAPP_EXPENSIVE_RPM for cheap-but-writing routes (watchlist edits)."""
     global _last_limiter_prune
-    ip, now = request.remote_addr or "?", time.monotonic()
+    ip, now = who or request.remote_addr or "?", time.monotonic()
     with _hits_lock:
         # Opportunistic eviction: prune empty keys if table grows (>100) or 30s elapsed
         if now - _last_limiter_prune > 30.0 or len(_hits) > 100:
@@ -230,6 +231,33 @@ def check_rate(bucket: str, limit: int = None):
             return r
         q.append(now)
     return None
+
+
+# Behind Vercel every visitor can reach the server from the same address, so a stranger's wrong passwords would use up the
+# owner's sign-in limit. A browser that has signed in before holds a signed cookie and gets a limit of its own.
+_DEVICE_COOKIE, _DEVICE_MAX_AGE = "known_device", 180 * 86400
+
+
+def _known_device() -> str | None:
+    try:
+        return "device:" + _device_signer().loads(request.cookies.get(_DEVICE_COOKIE, ""), max_age=_DEVICE_MAX_AGE)
+    except BadSignature:
+        return None
+
+
+def _device_signer():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="known-device")
+
+
+def check_login_rate():
+    return check_rate("auth:login", who=_known_device())
+
+
+def remember_device(response):
+    """Call only after a correct password."""
+    response.set_cookie(_DEVICE_COOKIE, _device_signer().dumps(secrets.token_urlsafe(16)), max_age=_DEVICE_MAX_AGE,
+                        httponly=True, samesite="Lax", secure=current_app.config["SESSION_COOKIE_SECURE"])
+    return response
 
 
 def rate_limited(fn):
@@ -1074,7 +1102,7 @@ def forecast_submit():
     market_data.resolve_instrument(raw)
     try:
         job = forecast_service.submit_forecast(raw, period, body.get("epochs"),
-                                               walk_forward=bool(body.get("walk_forward")))
+                                               walk_forward=_strict_bool(body, "walk_forward", False))
     except market_data.ProviderError as e:
         return _err("data_unavailable", str(e), 502)
     except market_data.RateLimited as e:
@@ -1159,8 +1187,8 @@ def forecast_calibrated():
         return _err("invalid_symbol", str(e), 400)
 
     period = body.get("period", "2y")
-    if not isinstance(period, str) or not period.strip():
-        return _err("invalid_parameter", "period must be a non-empty string.", 400)
+    if not isinstance(period, str) or not market_data.PERIOD_RE.fullmatch(period):
+        return _err("invalid_parameter", market_data.PERIOD_HELP, 400)
     raw_ct = body.get("conviction_threshold", 0.40)
     if isinstance(raw_ct, bool):
         return _err("invalid_parameter", "conviction_threshold must be a valid float.", 400)
@@ -1179,6 +1207,8 @@ def forecast_calibrated():
     try:
         svc = market_data.get_service()
         hist = svc.get_history(inst.yahoo_symbol, period)
+        if not hist["bars"]:
+            raise data_loader.InsufficientDataError("No price history for this symbol and period.")
         import pandas as pd
         df = pd.DataFrame(hist["bars"]).rename(
             columns={"t": "Date", "o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
@@ -1207,9 +1237,11 @@ def forecast_calibrated():
         return _err("data_unavailable", str(e), 502)
     except market_data.RateLimited as e:
         return _err("rate_limited", str(e), 429)
+    except data_loader.InsufficientDataError as e:
+        return _err("insufficient_data", str(e), 422)
     except Exception as e:
         _log.error("calibrated forecast failed: %s", security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
-        return _err("forecast_error", str(e), 400)
+        return _err("forecast_error", "Calibrated forecast failed due to an internal error.", 500)
 
 
 @bp.post("/backtest/calibrated")
@@ -1231,8 +1263,8 @@ def backtest_calibrated():
         return _err("invalid_symbol", str(e), 400)
 
     period = body.get("period", "2y")
-    if not isinstance(period, str) or not period.strip():
-        return _err("invalid_parameter", "period must be a non-empty string.", 400)
+    if not isinstance(period, str) or not market_data.PERIOD_RE.fullmatch(period):
+        return _err("invalid_parameter", market_data.PERIOD_HELP, 400)
     raw_ct = body.get("conviction_threshold", 0.40)
     raw_cap = body.get("initial_capital", 100000.0)
     raw_cost = body.get("cost_bps", 5.0)
@@ -1259,6 +1291,8 @@ def backtest_calibrated():
     try:
         svc = market_data.get_service()
         hist = svc.get_history(inst.yahoo_symbol, period)
+        if not hist["bars"]:
+            raise data_loader.InsufficientDataError("No price history for this symbol and period.")
         import pandas as pd
         df = pd.DataFrame(hist["bars"]).rename(
             columns={"t": "Date", "o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
@@ -1287,7 +1321,8 @@ def backtest_calibrated():
             target_type=target_type,
         )
         dataset = data_loader.prepare_log_return_regression_data(
-            df, as_dataset=True, target_type=target_type, purge_gap=pipeline.purge_gap
+            df, as_dataset=True, target_type=target_type, purge_gap=pipeline.purge_gap,
+            split_ratio=config.TRAIN_TEST_SPLIT,
         )
         sig = pipeline.gated_.predict(dataset.X_test)
         opens_test = (
@@ -1335,13 +1370,15 @@ def backtest_calibrated():
         return _err("data_unavailable", str(e), 502)
     except market_data.RateLimited as e:
         return _err("rate_limited", str(e), 429)
+    except data_loader.InsufficientDataError as e:
+        return _err("insufficient_data", str(e), 422)
     except Exception as e:
         _log.error("calibrated backtest failed: %s", security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
-        return _err("backtest_error", str(e), 400)
+        return _err("backtest_error", "Calibrated backtest failed due to an internal error.", 500)
 
 
 _AI_SPEND_ESTIMATE_PER_CALL = 0.02
-_AI_MONTHLY_SPEND_FILE = os.path.join(os.path.dirname(__file__), "..", ".ai_monthly_spend.json")
+_AI_MONTHLY_SPEND_FILE = config.AI_MONTHLY_SPEND_PATH
 _spend_lock = threading.Lock()
 _SPEND_MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 _SPEND_REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.15)
@@ -1832,7 +1869,9 @@ def paper_order():
             return _err("no_fresh_quote", quote_err, 409)
         target_ccy = portfolio_analytics.verified_quote_currency(q)
     else:
-        if q.price is None or q.price <= 0 or q.freshness in ("unavailable", "stale") or "served_cached_during_outage" in q.quality_flags:
+        if (q.price is None or not math.isfinite(q.price) or q.price <= 0
+                or q.freshness in ("unavailable", "stale")
+                or "served_cached_during_outage" in q.quality_flags):
             return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
                         f"{q.error or ''}", 409)
         target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict(), inst=inst)
@@ -1887,7 +1926,7 @@ def risk():
     b, positions, meta = _portfolio_snapshot_context()
     equity = meta["equity"]
     svc = market_data.get_service()
-    weights_valid = equity is not None and equity > 0
+    weights_valid = equity is not None and equity > 0 and not meta["incomplete"]
     for p in positions:
         p["weight_pct"] = (p["market_value"] / equity * 100) if weights_valid and p["market_value"] is not None else None
         try:
@@ -1934,17 +1973,20 @@ def risk_size():
     target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict())
     if not target_ccy:
         return _err("unknown_currency", f"Currency could not be determined for {raw}.", 409)
-    b, positions, equity = _portfolio_snapshot()
-    held_ccys = sorted({
-        ccy for p in positions
-        for ccy in (p.get("currency") or portfolio_analytics.resolve_symbol_currency(p["symbol"]),) if ccy
-    })
+    b, positions, meta = _portfolio_snapshot_context()
+    equity = meta["equity"]
+    held_map = {p["symbol"]: (p.get("currency") or portfolio_analytics.resolve_symbol_currency(p["symbol"])) for p in positions}
+    unknown_held = [sym for sym, ccy in held_map.items() if not ccy]
+    if unknown_held:
+        return _err("unknown_currency",
+                    f"Currency could not be determined for held position(s): {', '.join(unknown_held[:10])}.", 409)
+    held_ccys = sorted({ccy for ccy in held_map.values() if ccy})
     if len(held_ccys) > 1:
         return _err("mixed_currency", f"Holdings are in more than one currency ({', '.join(held_ccys)}) and cannot be sized together without FX conversion.", 409)
     if held_ccys and held_ccys[0] != target_ccy:
         return _err("mixed_currency", f"Cannot size {raw} ({target_ccy}) against existing {held_ccys[0]} holdings without FX conversion.", 409)
-    if equity is None:
-        return _err("equity_unavailable", "Portfolio equity is unavailable for position sizing.", 409)
+    if equity is None or meta["incomplete"]:
+        return _err("equity_unavailable", "Portfolio equity is unavailable or incomplete for position sizing.", 409)
     denom = q.price * stop_pct / 100
     by_risk = int(max(0.0, equity) * risk_pct / 100 // denom) if denom > 0 else 0
     cap = risk_manager.compute_order_quantity(max(0.0, b.get_available_capital()), q.price)
@@ -1999,7 +2041,7 @@ def auth_status():
 @bp.post("/auth/login")
 def api_auth_login():
     from webapp import app as webapp_app
-    rate_resp = check_rate("auth:login")
+    rate_resp = check_login_rate()
     if rate_resp:
         return rate_resp
     body = _json_body()
@@ -2018,7 +2060,7 @@ def api_auth_login():
         session.permanent = True
         new_token = secrets.token_hex(32)
         session["csrf_token"] = new_token
-        return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": new_token})
+        return remember_device(jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": new_token}))
     return _err("unauthorized", "Invalid username or password.", 401)
 
 

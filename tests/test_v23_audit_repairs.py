@@ -135,7 +135,8 @@ def test_risk_size_protects_against_zero_price_and_negative_equity():
 
         # 2. Portfolio equity is negative -> suggested_quantity must be >= 0
         mock_get_quote.return_value = md.Quote(provider="test", symbol="AAPL", exchange="US/UNSPECIFIED", price=100.0, freshness="delayed")
-        with patch.object(api_v2, "_portfolio_snapshot", return_value=(MagicMock(get_available_capital=lambda: -500.0), [], -500.0)):
+        with patch.object(api_v2, "_portfolio_snapshot_context", return_value=(
+                MagicMock(get_available_capital=lambda: -500.0), [], {"equity": -500.0, "incomplete": False})):
             resp = client.get("/api/v2/risk/size?symbol=AAPL&risk_pct=1&stop_pct=5")
             assert resp.status_code == 200
             data = resp.get_json()

@@ -223,6 +223,7 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
         "public/static/theme-init.js": b"ti",
         "webapp/static/ws.js": b"js",
         "webapp/static/ws.css": b"css",
+        "webapp/static/theme-init.js": b"ti",
         **{f"{d}/static/cosmic.{e}": b"cz" for d in ("public", "webapp") for e in ("js", "css")},
     }
 

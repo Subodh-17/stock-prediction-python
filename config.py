@@ -16,6 +16,7 @@ To set up:
 
 import os
 import re
+import shutil
 from typing import Optional
 from dotenv import load_dotenv
 
@@ -284,18 +285,53 @@ MAX_TRADES_PER_DAY = int(os.getenv("MAX_TRADES_PER_DAY", 5))
 # from the thing it is simulating.
 DUPLICATE_ORDER_WINDOW_SECONDS = int(os.getenv("DUPLICATE_ORDER_WINDOW_SECONDS", 60))
 
+# Saved data: every store (watchlists, screener presets, alerts, research, paper portfolio, trade log, live-order ledger,
+# AI spend) lives in WORKSTATION_DATA_DIR (default: the working directory). Point it at a persistent disk in production
+# (e.g. a Render disk mounted at /var/data) and set WORKSTATION_STORAGE_DURABLE=true. A per-file *_PATH variable overrides
+# the directory for that file.
+# When WORKSTATION_DATA_DIR is set and a file does not exist there yet, a valid copy at the old working-directory
+# location is copied in on first use (the original is left untouched).
+WORKSTATION_DATA_DIR = os.getenv("WORKSTATION_DATA_DIR", "")
+WORKSTATION_STORAGE_DURABLE = os.getenv("WORKSTATION_STORAGE_DURABLE", "")
+
+
+def _data_file(env_name, filename):
+    return os.getenv(env_name) or os.path.join(WORKSTATION_DATA_DIR or ".", filename)
+
+
+def _legacy_file(env_name, filename):
+    return filename if WORKSTATION_DATA_DIR and not os.getenv(env_name) else ""
+
+
+def _trading_file(env_name, filename):
+    """Like _data_file, but copies an existing working-directory file in now: these files are opened by several modules,
+    and a ledger or portfolio silently starting empty would drop the duplicate-order guard. A failed copy stops startup."""
+    path, legacy = _data_file(env_name, filename), _legacy_file(env_name, filename)
+    if legacy and os.path.isfile(legacy) and not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(legacy, "rb") as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())      # a power cut must not leave an empty file that counts as copied
+        os.replace(tmp, path)
+    return path
+
+
 # Paper broker settings
 PAPER_STARTING_CASH = float(os.getenv("PAPER_STARTING_CASH", 100000))
-PAPER_PORTFOLIO_PATH = os.getenv("PAPER_PORTFOLIO_PATH", ".paper_portfolio.json")
+PAPER_PORTFOLIO_PATH = _trading_file("PAPER_PORTFOLIO_PATH", ".paper_portfolio.json")
 
-TRADE_LOG_PATH = os.getenv("TRADE_LOG_PATH", "outputs/trade_log.csv")
+TRADE_LOG_PATH = _trading_file("TRADE_LOG_PATH", "outputs/trade_log.csv")
 
 # Live-order safety (trading/order_ledger.py). Every LIVE order is reserved in this local ledger under an
 # idempotency key BEFORE the broker is contacted, and its outcome (ACKNOWLEDGED / REJECTED / NOT_SUBMITTED /
 # UNKNOWN) is recorded afterwards. A key is single-use: a retry with the same key replays the recorded
 # result instead of submitting again. An order whose outcome is UNKNOWN (timeout, lost response) blocks
 # identical orders until an operator resolves it -- see `python -m trading.order_ledger --help`.
-LIVE_ORDER_LEDGER_PATH = os.getenv("LIVE_ORDER_LEDGER_PATH", ".live_order_ledger.json")
+LIVE_ORDER_LEDGER_PATH = _trading_file("LIVE_ORDER_LEDGER_PATH", ".live_order_ledger.json")
+# Month-to-date AI spend, compared with AI_MONTHLY_BUDGET_USD.
+AI_MONTHLY_SPEND_PATH = _trading_file("AI_MONTHLY_SPEND_PATH", ".ai_monthly_spend.json")
 # A key older than this is refused outright (neither replayed nor resubmitted).
 LIVE_IDEMPOTENCY_KEY_TTL_SECONDS = int(os.getenv("LIVE_IDEMPOTENCY_KEY_TTL_SECONDS", 86400))
 # A PENDING reservation older than this (well past the 30 s broker timeout) means the process was interrupted
@@ -384,6 +420,9 @@ NEWS_FEEDS = os.getenv("NEWS_FEEDS", "")
 NEWS_TIMEOUT_SECONDS = _env_float("NEWS_TIMEOUT_SECONDS", 8)
 
 # Web app: rate limit for expensive JSON endpoints (requests per minute per client IP).
+# How many proxies of the host itself add an address to X-Forwarded-For. Too low only makes visitors share a rate limit; too
+# high lets a client choose its own address. docs/DEPLOYMENT_AND_RECOVERY.md says how to check it on the live service.
+WEBAPP_PROXY_HOPS = max(0, int(_env_float("WEBAPP_PROXY_HOPS", 1)))
 WEBAPP_EXPENSIVE_RPM = int(_env_float("WEBAPP_EXPENSIVE_RPM", 12))
 
 # Web app authentication and security (Phase P0)
@@ -467,23 +506,6 @@ WARMUP_ON_START = os.getenv("WARMUP_ON_START", "false" if is_production() else "
 # Sprint 3: watchlists and screener.
 # Watchlists are stored server-side in one local JSON file (single-user workstation; see watchlists.py). Like the paper
 # portfolio, it is instance state: gitignored, and lost on hosts with an ephemeral filesystem.
-# Sprint 4: every workstation store (watchlists, screener presets, alerts) lives in WORKSTATION_DATA_DIR (default: the
-# working directory, as in Sprint 3). Point it at a persistent disk in production (e.g. a Render disk mounted at
-# /var/data) and set WORKSTATION_STORAGE_DURABLE=true. A per-file *_PATH variable overrides the directory for that file.
-# When WORKSTATION_DATA_DIR is set and a file does not exist there yet, a valid copy at the old working-directory
-# location is copied in on first use (the original is left untouched).
-WORKSTATION_DATA_DIR = os.getenv("WORKSTATION_DATA_DIR", "")
-WORKSTATION_STORAGE_DURABLE = os.getenv("WORKSTATION_STORAGE_DURABLE", "")
-
-
-def _data_file(env_name, filename):
-    return os.getenv(env_name) or os.path.join(WORKSTATION_DATA_DIR or ".", filename)
-
-
-def _legacy_file(env_name, filename):
-    return filename if WORKSTATION_DATA_DIR and not os.getenv(env_name) else ""
-
-
 WATCHLIST_PATH = _data_file("WATCHLIST_PATH", ".watchlists.json")
 WATCHLIST_LEGACY_PATH = _legacy_file("WATCHLIST_PATH", ".watchlists.json")
 SCREENER_PRESETS_PATH = _data_file("SCREENER_PRESETS_PATH", ".screener_presets.json")

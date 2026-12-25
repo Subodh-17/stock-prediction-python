@@ -288,7 +288,7 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
             if quantity <= 0:
                 if signal["action"] == "SELL":
                     reason = (f"No position to sell (0 shares of {ticker} held)." if held_quantity <= 0
-                               else f"Computed sell quantity is 0.")
+                               else "Computed sell quantity is 0.")
                 else:
                     reason = (f"Computed order quantity is 0 (available capital {available_capital:.2f} "
                                f"too low relative to price {exec_price:.2f} and risk limits).")

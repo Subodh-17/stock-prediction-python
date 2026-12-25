@@ -51,10 +51,15 @@ def compare_sets(installed: dict, lock: dict):
 
 def parse_pytest_summary(text: str) -> dict:
     out = {}
-    m = re.findall(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected)", text.splitlines()[-1] if text.strip() else "")
+    summary_line = ""
+    for line in reversed(text.splitlines()):
+        if re.search(r"\d+ (passed|failed|skipped|errors?|xfailed|xpassed|deselected)", line):
+            summary_line = line
+            break
+    m = re.findall(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected)", summary_line)
     for n, k in m:
         out[k.rstrip("s") if k.startswith("error") else k] = int(n)
-    t = re.search(r"in ([\d.]+)s", text)
+    t = re.search(r"in ([\d.]+)s", summary_line or text)
     out["pytest_reported_seconds"] = float(t.group(1)) if t else None
     return out
 
@@ -64,7 +69,7 @@ def run(cmd, timeout, env=None):
     try:
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout, env=env)
         return p.returncode, (p.stdout + p.stderr), time.time() - t0
-    except subprocess.TimeoutExpired as e:
+    except subprocess.TimeoutExpired:
         return -9, f"TIMEOUT after {timeout}s", time.time() - t0
 
 

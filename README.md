@@ -103,11 +103,11 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `MAX_POSITION_PCT` / `MAX_ORDER_VALUE` / `MAX_TRADES_PER_DAY` | 0.10 / 10000 / 5 | Always-on risk limits |
 | `STOP_LOSS_PCT`, `TAKE_PROFIT_PCT`, `MAX_PORTFOLIO_EXPOSURE_PCT`, `DAILY_LOSS_LIMIT_PCT` | 0 (off) | Optional limits (paper broker only for stop-loss/take-profit/daily loss) |
 | `DUPLICATE_ORDER_WINDOW_SECONDS` | 60 | Refuse an identical live order acknowledged within this window |
-| `LIVE_ORDER_LEDGER_PATH` | `.live_order_ledger.json` | Live-order ledger (see below) |
+| `LIVE_ORDER_LEDGER_PATH` | `.live_order_ledger.json` in `WORKSTATION_DATA_DIR` | Live-order ledger (see below) |
 | `LIVE_CONFIRMATION_TTL_SECONDS` | 300 | Lifetime of a web live-trade confirmation |
 | `LIVE_IDEMPOTENCY_KEY_TTL_SECONDS` / `LIVE_PENDING_STALE_SECONDS` | 86400 / 120 | Key expiry; when an in-flight order is presumed interrupted |
-| `PAPER_PORTFOLIO_PATH` / `TRADE_LOG_PATH` | `.paper_portfolio.json` / `outputs/trade_log.csv` | Local state |
-| `WORKSTATION_DATA_DIR` | empty (working directory) | Folder for the watchlist, preset and alert files. Point it at a persistent disk in production |
+| `PAPER_PORTFOLIO_PATH` / `TRADE_LOG_PATH` / `AI_MONTHLY_SPEND_PATH` | in `WORKSTATION_DATA_DIR`: `.paper_portfolio.json` / `outputs/trade_log.csv` / `.ai_monthly_spend.json` | Per-file override. A value here wins over the folder, so leave these unset on a server with a persistent disk |
+| `WORKSTATION_DATA_DIR` | empty (working directory) | Folder for every saved file, including the paper portfolio, trade log, live-order ledger and AI spend. Point it at a persistent disk in production |
 | `WORKSTATION_STORAGE_DURABLE` | empty (unknown) | `true` once that folder is on persistent storage; `false` forces the "not persistent" warning |
 | `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
 | `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
@@ -120,12 +120,14 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
 | `SCREENER_CUSTOM_UNIVERSE` | empty | Optional operator-defined universe (comma-separated symbols, capped at `SCREENER_MAX_SYMBOLS`) |
 | `WEBAPP_SECRET_KEY` | random per process | Required (32+ chars) in production; `wsgi.py` refuses to start otherwise |
+| `CORS_ALLOWED_ORIGINS` | empty | Other addresses that may call the API, comma-separated. Scheme, host and port must match exactly; no scheme means `https` |
+| `WEBAPP_PROXY_HOPS` | 1 | Proxies of the host itself that add to `X-Forwarded-For` (production only). See `docs/DEPLOYMENT_AND_RECOVERY.md` before changing it |
 | `WEBAPP_AUTH_ENABLED` | `false` locally / `true` in production | Enforces session/API-key auth across UI and `/api/*` when active |
 | `WEBAPP_ADMIN_PASSWORD_HASH` | empty | Werkzeug `scrypt`/`pbkdf2` password hash (Render `sync: false`); required in production when auth is enabled (`wsgi.py` refuses missing or malformed hashes) |
 
 Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, `.watchlists.json`,
-`.screener_presets.json`, `.alerts.json`, `.cosmic_profile.json`, broker token caches, `outputs/`, `checkpoints/`) are git-ignored and must never be
-committed.
+`.screener_presets.json`, `.alerts.json`, `.research.json`, `.cosmic_profile.json`, broker token caches, `outputs/`,
+`checkpoints/`) are git-ignored and must never be committed. Neither must a downloaded backup or a password hash.
 
 ## Usage
 
@@ -222,8 +224,8 @@ restart or idle spin-down — such as the current Render **free** web service, w
 are lost with the disk. The app says so (Settings → *Workstation data & backup*, and a warning on Watchlists and Alerts)
 and offers **Download backup / Restore backup** of exactly these stores (since Sprint 6 also the research notes, theses and snapshots). To make them durable without code
 changes: move the Render service to a paid instance, attach a persistent disk (e.g. mounted at `/var/data`) and set
-`WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; existing files in the working directory are copied
-there on first use. `render.yaml` is unchanged in this release because a disk requires a paid plan.
+`WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; this also moves the paper portfolio, trade log,
+live-order ledger and AI spend counter there. Existing files in the working directory are copied on first use. `render.yaml` remains on the free plan (no persistent disk added; updated for `autoDeployTrigger: 'off'`, `WEBAPP_ADMIN_PASSWORD_HASH`, and `-c requirements-constraints-py311.txt`).
 
 ## Portfolio Intelligence
 
@@ -397,7 +399,7 @@ python -m pytest tests/test_screener_watchlists.py tests/test_screener_e2e.py   
 python -m pytest tests/test_alerts_presets_export.py tests/test_alerts_presets_e2e.py   # alerts, presets, CSV, backup
 python -m pytest tests/test_portfolio_analytics.py tests/test_portfolio_intelligence_e2e.py   # portfolio intelligence
 python -m pytest tests/test_v25_platform_hardening.py tests/test_v25_cosmic.py tests/test_v25_ui_e2e.py   # readiness, restore drill, astrology, dashboard
-python webapp/test_app.py                          # classic web routes and live-trade gates (52 checks)
+python webapp/test_app.py                          # classic web routes and live-trade gates (58 checks)
 python tests/test_trading.py                       # script-style trading checks
 python tests/test_brokers.py                       # Upstox/Groww request building, mocked
 ```
@@ -410,7 +412,7 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
 - Secrets live only in `.env` / environment and are redacted from logs, errors and exports (`security.py`,
   `logging_utils.py`). Upstream error bodies are redacted and truncated before display.
 - CSRF tokens on every state-changing browser request; exact-match CORS; `HttpOnly`, `SameSite=Lax` cookies;
-  restrictive CSP and `no-store` caching; 256 KB request cap; no file-upload routes.
+  restrictive CSP and `no-store` caching; 256 KB request cap (8.0 MB route override on `/api/v2/workstation/restore`); no file-upload routes.
 - Checkpoints are loaded without pickle and with Keras safe mode; names cannot escape the checkpoint directory.
 - Live-trading gates as above; the operator secret is compared in constant time and never stored.
   More detail: [docs/METHODOLOGY.md#security](docs/METHODOLOGY.md#security).
@@ -458,8 +460,11 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   disk (paid) or a backup restore is used. Storage is single-user and single-host.
 - Market-data and AI providers have not been verified against live endpoints by this repository's tests
   (`scripts/verify_providers.py` checks them with your own credentials).
-- The web app's operator secret is a single shared secret, not a user-account system. Do not expose the app
-  beyond localhost without an authenticating reverse proxy.
+- The web app has one shared administrator login and one operator secret for live orders, not user accounts. Anyone who can
+  reach a copy without sign-in can read your portfolio and notes, change them, and spend your AI budget. Sign-in is on
+  by default only in production (`FLASK_ENV=production` or `RENDER` set) and **off by default when you run it locally**. Do
+  not expose a local copy beyond localhost unless `WEBAPP_AUTH_ENABLED=true` and `WEBAPP_ADMIN_PASSWORD_HASH` are set, or an
+  authenticating reverse proxy is in front of it.
 
 ## Further documentation
 
