@@ -319,6 +319,10 @@ def _trading_file(env_name, filename):
 
 # Paper broker settings
 PAPER_STARTING_CASH = float(os.getenv("PAPER_STARTING_CASH", 100000))
+# Charged on every simulated buy and sell, as % of the order's value (0.1 = 10 basis points, as in the backtest).
+PAPER_TRANSACTION_COST_PCT = float(os.getenv("PAPER_TRANSACTION_COST_PCT", 0.1))
+if not 0 <= PAPER_TRANSACTION_COST_PCT < 100:
+    raise ValueError("PAPER_TRANSACTION_COST_PCT must be at least 0 and below 100.")
 PAPER_PORTFOLIO_PATH = _trading_file("PAPER_PORTFOLIO_PATH", ".paper_portfolio.json")
 
 TRADE_LOG_PATH = _trading_file("TRADE_LOG_PATH", "outputs/trade_log.csv")

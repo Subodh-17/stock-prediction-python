@@ -39,6 +39,8 @@ def paths(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "MAX_TRADES_PER_DAY", 10_000)
     monkeypatch.setattr(config, "MAX_POSITION_PCT", 1.0)
     monkeypatch.setattr(config, "MAX_ORDER_VALUE", 1e12)
+    # These tests count shares x price to find lost updates; test_v27_paper_costs.py covers the cost, also with two orders at once.
+    monkeypatch.setattr(config, "PAPER_TRANSACTION_COST_PCT", 0.0)
     return portfolio, log
 
 
@@ -443,12 +445,12 @@ def test_api_fill_with_failed_audit_log_is_reported_filled_with_a_warning(api, p
     assert disk_state(portfolio)["holdings"] == {"AAPL": 2}     # applied exactly once
 
 
-def test_successful_api_order_response_shape_is_unchanged(api, paths):
+def test_successful_api_order_response_shape(api, paths):
     client, price = api
     j = post(client(), "/api/v2/paper/order", {"symbol": "AAPL", "side": "BUY", "quantity": 1, "confirm": True}).get_json()
-    assert set(j) == {"simulated", "currency", "result", "price_used", "quote_freshness", "quote_source_ts", "quote_provider"}
+    assert set(j) == {"simulated", "currency", "result", "price_used", "market", "quote_freshness", "quote_source_ts", "quote_provider"}
     assert j["currency"] == "USD"
-    assert set(j["result"]) == {"status", "broker_order_id", "message"} and j["price_used"] == price
+    assert set(j["result"]) == {"status", "broker_order_id", "message", "fee", "cash_moved"} and j["price_used"] == price
 
 
 def test_executor_paper_fill_with_failed_audit_log_reports_executed(paths, offline_market, monkeypatch):

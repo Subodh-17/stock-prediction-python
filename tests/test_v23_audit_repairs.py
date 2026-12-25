@@ -186,7 +186,7 @@ def test_paper_broker_liquidates_position_cleanly_on_float_tolerance(tmp_path):
     assert res["status"] == "FILLED"
     assert "AAPL" not in b.state["holdings"]
     assert "AAPL" not in b.state["avg_price"]
-    assert b.state["cash"] == 10000.0 + 10 * 155.0
+    assert b.state["cash"] == pytest.approx(10000.0 + 10 * 155.0 - 1.55, abs=1e-9)      # 0.1% trading cost
 
 
 # ============================================================================

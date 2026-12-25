@@ -517,6 +517,16 @@ def benchmark_compare(series_r: np.ndarray, series_dates: List[str], bench_sym: 
 
 
 # --------------------------------------------------------------------------------------------------------- actual history
+def _logged_fee(row: dict, side: str, qty: int, px: float) -> float:
+    """The trading cost inside a filled row's order_value (see trade_log); 0 for rows written before costs existed."""
+    try:
+        fee = (float(row["order_value"]) - qty * px) * (1 if side == "BUY" else -1)
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    rounding = 0.005 + 0.00005 * qty + 1e-6             # the log keeps 2 decimals of the value and 4 of the price
+    return fee if rounding < fee < qty * px else 0.0
+
+
 def reconcile(state: dict, trades: List[dict]) -> dict:
     """Rebuild the paper portfolio's history from the trade log -- only if it provably matches the current state.
 
@@ -538,7 +548,8 @@ def reconcile(state: dict, trades: List[dict]) -> dict:
             return {"status": "inconsistent", "reason": "A filled paper trade in the log could not be read."}
         if act not in ("BUY", "SELL") or qty <= 0 or not math.isfinite(px) or px <= 0:
             return {"status": "inconsistent", "reason": "A filled paper trade in the log has an invalid side, quantity or price."}
-        fills.append({"date": day, "ticker": row.get("ticker", ""), "side": act, "qty": qty, "price": px})
+        fills.append({"date": day, "ticker": row.get("ticker", ""), "side": act, "qty": qty, "price": px,
+                      "fee": _logged_fee(row, act, qty, px)})
     held = {s: float(q) for s, q in state["holdings"].items() if float(q) > 0}
     if not fills:
         return {"status": "no_trades", "reason": "The trade log has no filled paper trades."}
@@ -556,11 +567,12 @@ def reconcile(state: dict, trades: List[dict]) -> dict:
         return {"status": "inconsistent", "reason": "The filled paper trades in the log do not add up to the current "
                 "holdings (the log may be incomplete, or trades were made through another portfolio file)."}
     window = fills[start:]
-    cash0 = float(state["cash"]) + sum(f["qty"] * f["price"] * (1 if f["side"] == "BUY" else -1) for f in window)
+    cash0 = float(state["cash"]) + sum(f["qty"] * f["price"] * (1 if f["side"] == "BUY" else -1) + f["fee"] for f in window)
     cash, hold, avg, realized = cash0, defaultdict(float), {}, 0.0
     tol_cash = 1e-3 * max(1.0, cash0) + 0.01 * len(window)       # the log stores prices to 4 decimals
     for f in window:
         v = f["qty"] * f["price"]
+        cash -= f["fee"]
         if f["side"] == "BUY":
             h0 = hold[f["ticker"]]
             avg[f["ticker"]] = (h0 * avg.get(f["ticker"], 0.0) + v) / (h0 + f["qty"])
@@ -581,7 +593,8 @@ def reconcile(state: dict, trades: List[dict]) -> dict:
         if s in held and abs(avg.get(s, -1) - float(a)) > 1e-3 + 1e-6 * abs(float(a)):
             return {"status": "inconsistent", "reason": f"The average cost of {s} rebuilt from the log does not match the "
                     "paper portfolio."}
-    return {"status": "reconciled", "start_cash": cash0, "fills": window, "realized_pnl": realized,
+    costs = sum(f["fee"] for f in window)
+    return {"status": "reconciled", "start_cash": cash0, "fills": window, "realized_pnl": realized - costs, "costs_paid": costs,
             "first_date": window[0]["date"], "trades": len(window)}
 
 
@@ -604,7 +617,7 @@ def actual_performance(rec: dict, histories: Dict[str, List[dict]], tot: dict, r
             f = fills[i]
             sgn = 1 if f["side"] == "BUY" else -1
             hold[f["ticker"]] += sgn * f["qty"]
-            cash -= sgn * f["qty"] * f["price"]
+            cash -= sgn * f["qty"] * f["price"] + f["fee"]
             i += 1
         if any(q > 1e-9 and d not in closes[s] for s, q in hold.items()):
             skipped += 1
@@ -623,7 +636,8 @@ def actual_performance(rec: dict, histories: Dict[str, List[dict]], tot: dict, r
     out = {"available": True, "status": "reconciled", "method": "time-weighted daily returns of the reconstructed paper "
            "equity (no external cash flows inside the window)", "window": {"start": rec["first_date"], "end": dates[-1],
            "observations": len(r), "skipped_dates": skipped}, "trades": rec["trades"], "start_equity": _r(rec["start_cash"], 2),
-           "realized_pnl": _r(rec["realized_pnl"], 2), "cumulative_return_pct": _r((vals[-1] / vals[0] - 1) * 100, 3),
+           "realized_pnl": _r(rec["realized_pnl"], 2), "costs_paid": _r(rec["costs_paid"], 2),
+           "cumulative_return_pct": _r((vals[-1] / vals[0] - 1) * 100, 3),
            "equity_curve": [{"t": d, "value": _r(v, 2)} for d, v in zip(dates, vals)],
            "monthly_returns": [{"month": k, "return_pct": _r((v - 1) * 100, 3)} for k, v in sorted(monthly.items())],
            "drawdown": drawdown_stats(r, dates)}

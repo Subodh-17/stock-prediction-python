@@ -13,6 +13,9 @@ It is a LEAF lock: nothing else is acquired while holding it (callers holding
 paper_broker's state lock may take it; never the other way round). The file
 format -- columns, header, CRLF row endings, platform-default encoding -- is
 unchanged.
+
+`order_value` of a filled paper order is the cash that moved: quantity x price plus the trading cost for a buy,
+minus it for a sale. Rows written before costs existed hold quantity x price, so their cost reads as 0.
 """
 
 import csv

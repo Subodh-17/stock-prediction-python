@@ -380,7 +380,11 @@ unreadable ledger blocks all live orders and is never overwritten.
 ### Paper portfolio
 
 `PaperBroker` writes are atomic (temp file + fsync + `os.replace`). Orders run check → fill → audit row
-under one process-wide lock. An unreadable portfolio file is refused, never overwritten. Details:
+under one process-wide lock. An unreadable portfolio file is refused, never overwritten.
+
+Every buy and sell pays `PAPER_TRANSACTION_COST_PCT` of its value (default 0.1%, the same as the backtest). The average
+price leaves the cost out. In the trade log, `order_value` is the cash that moved, cost included. An order placed while the
+market is closed still fills at the last price, and its message says so. Details:
 `trading/brokers/paper_broker.py` and [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
 ## Testing

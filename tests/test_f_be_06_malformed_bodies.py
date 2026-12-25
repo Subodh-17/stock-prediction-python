@@ -35,6 +35,8 @@ def v2_env(tmp_path, monkeypatch):
                 quality_flags=[],
                 currency="USD",
                 session="REGULAR",
+                timezone="America/New_York",
+                data_type="realtime",
                 to_dict=lambda: {
                     "price": 150.0,
                     "freshness": "live",

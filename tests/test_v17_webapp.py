@@ -194,7 +194,7 @@ def test_paper_order_uses_fresh_quote_and_is_labelled_simulated(env):
     j = r.get_json()
     assert r.status_code == 200 and j["simulated"] is True and j["price_used"] == 50.0 and j["quote_provider"] == "yahoo"
     p = c.get("/api/v2/portfolio").get_json()
-    assert "PAPER" in p["kind"] and p["positions"][0]["quantity"] == 10 and p["cash"] == pytest.approx(100000 - 500)
+    assert "PAPER" in p["kind"] and p["positions"][0]["quantity"] == 10 and p["cash"] == pytest.approx(100000 - 500 - 0.50)   # 0.1% trading cost
     assert p["live_account"]["connected_via_this_ui"] is False
 
 

@@ -21,6 +21,8 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - Every forecast now starts with whether it beat the naive guess (tomorrow's close = today's), before any price or signal. The pages already read a `beats_naive` value that was never set, so they always reported a failure; it is now computed (`evaluation.py`).
 - The headline is named after the models that have weight. With the default weights that is the LSTM alone, not an ensemble.
 - `POST /api/predict` and `POST /api/signal` return the naive comparison (`baseline`) and the model name (`model`).
+- Paper buys and sells now pay a trading cost of 0.1% (`PAPER_TRANSACTION_COST_PCT`), as the backtest already did; the portfolio page states it and Portfolio Intelligence shows the total paid. Trades made before this keep a cost of 0, and the file formats are unchanged (`trading/brokers/paper_broker.py`, `portfolio_analytics.py`).
+- A paper order says which price it used and when the market was closed (`market_data.fill_basis`).
 - Removed "real-time" from the page descriptions and the 12-instrument claim, which has no result file. `docs/V20_FINAL_VERIFICATION_REPORT.md` is marked as superseded.
 
 ### Reliability & Data Integrity

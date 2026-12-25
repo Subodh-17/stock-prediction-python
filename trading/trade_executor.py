@@ -193,6 +193,16 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
     buy_target_ccy = None
     buy_held_quotes: dict = {}
     exec_price = signal["current_price"]
+    price_note = ""
+    if isinstance(broker, PaperBroker) and signal["action"] == "SELL":
+        import market_data
+        import market_session
+        price_note = "Used the price saved with the forecast, not a new quote."
+        try:
+            if market_session.get_exchange_session(market_data.resolve_instrument(ticker)) != "regular":
+                price_note += " " + market_data.MARKET_CLOSED_NOTE
+        except market_data.InvalidSymbol:
+            pass
     if isinstance(broker, PaperBroker) and signal["action"] == "BUY":
         import market_data
         import portfolio_analytics
@@ -234,6 +244,7 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
             return {"executed": False, "reason": quote_err, "signal": signal}
         buy_target_ccy = portfolio_analytics.verified_quote_currency(buy_quote)
         exec_price = float(buy_quote.price)
+        price_note = market_data.fill_basis(buy_quote)[1]
 
     # Paper orders run from the daily-cap check through the audit row as ONE critical section under the
     # paper portfolio lock, so concurrent paper orders (classic /trade route, CLI) cannot both pass the checks
@@ -268,6 +279,9 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                     quantity = quantity_override
                 else:
                     quantity = risk_manager.compute_order_quantity(available_capital, exec_price)
+                    if mode == "paper":          # leave room for the trading cost
+                        quantity = min(quantity, int(available_capital // (
+                            exec_price * (1 + config.PAPER_TRANSACTION_COST_PCT / 100))))
 
                 # Portfolio exposure cap: existing position value + this
                 # proposed order must not exceed MAX_PORTFOLIO_EXPOSURE_PCT of
@@ -386,13 +400,15 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                 print(f"ERROR placing order: {e}")
             return {"executed": False, "reason": f"Unexpected error placing order: {e}", "signal": signal}
 
+        if result["status"] == "FILLED" and price_note:
+            result["message"] += " " + price_note
         audit_log_error = None
         try:
             trade_log.log_trade(
                 ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
                 predicted_pct_change=signal["predicted_pct_change"],
                 current_price=exec_price, predicted_price=signal["predicted_price"],
-                quantity=quantity, order_value=order_value,
+                quantity=quantity, order_value=result.get("cash_moved", order_value),
                 status=result["status"], broker_order_id=result["broker_order_id"], message=result["message"],
             )
         except (OSError, ValueError) as e:

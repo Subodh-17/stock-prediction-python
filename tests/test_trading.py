@@ -170,7 +170,7 @@ assert broker.get_position("AAPL") == 0
 
 result = broker.place_order("AAPL", "BUY", 10, price=100)
 assert result["status"] == "FILLED", result
-assert broker.get_available_capital() == 9000
+assert broker.get_available_capital() == 9000 - 1          # 0.1% trading cost on 1000
 assert broker.get_position("AAPL") == 10
 print("Test 15 (PaperBroker: BUY reduces cash, increases holdings) passed")
 
@@ -182,7 +182,7 @@ print("Test 16 (PaperBroker: BUY beyond available cash -> REJECTED) passed")
 result = broker.place_order("AAPL", "SELL", 5, price=110)
 assert result["status"] == "FILLED", result
 assert broker.get_position("AAPL") == 5
-assert broker.get_available_capital() == 9000 + 550
+assert abs(broker.get_available_capital() - (8999 + 550 - 0.55)) < 1e-9
 print("Test 17 (PaperBroker: SELL increases cash, decreases holdings) passed")
 
 result = broker.place_order("AAPL", "SELL", 999, price=110)  # more than held
