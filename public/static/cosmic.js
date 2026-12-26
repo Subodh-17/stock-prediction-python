@@ -1,4 +1,4 @@
-/* Cosmic Market Insights page: entertainment only. Talks to /api/v2/cosmic and nothing else, and shares no state with the
+/* Astrology Stock Insights page: entertainment only. Talks to /api/v2/cosmic and nothing else, and shares no state with the
    forecast, risk or trading code. ws.js registers it and passes its helpers in; all text goes through textContent. */
 (() => {
 'use strict';
@@ -9,6 +9,8 @@ const TEXT = '\uFE0E';   // asks the font for the plain symbol, not the emoji
 const SIGN_GLYPH = i => String.fromCodePoint(0x2648 + i) + TEXT;
 const GLYPH = { Sun: '☉', Moon: '☽', Mercury: '☿', Venus: '♀', Mars: '♂', Jupiter: '♃', Saturn: '♄', Uranus: '♅', Neptune: '♆', Pluto: '♇' };
 const DAY = { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' };
+const FULL_DAY = { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' };
+const CARD_BADGE = 'Symbolic sector theme — not a buy/sell recommendation';
 
 function svg(tag, attrs, ...kids) {
   const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -50,6 +52,7 @@ function wheel(sky, birth) {
 window.CosmicView = ui => {
   const { h, api, panel, bento, note, errBox, loading, table, msgLine, store, tsLocal } = ui;
   const deg = v => v == null ? 'Not known' : `${v.toFixed(1)}°`;
+  const fmtDate = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString(undefined, FULL_DAY);
   const body = b => h('span', {}, h('span', { class: 'cz-glyph', 'aria-hidden': 'true', text: GLYPH[b] + TEXT }), ' ', b);
   const field = (id, label, input, why) => {
     input.id = id; input.setAttribute('aria-describedby', id + '-why');
@@ -59,16 +62,23 @@ window.CosmicView = ui => {
   return async root => {
     const wheelBox = h('div', { class: 'cz-sky', 'aria-busy': 'true' }, loading('Calculating today’s sky…'));
     const today = h('div', { class: 'cz-today' }), week = h('div', {}), positions = h('div', {}), method = h('div', {});
+    const themesBox = h('div', { id: 'cz-themes', 'aria-busy': 'true' }, loading('Loading astrology-inspired sector themes…'));
+    const historyBox = h('div', { id: 'cz-history', 'aria-busy': 'true' }, loading('Loading historical sky records…'));
     const birthBox = h('div', {}, loading('Loading your birth profile…')), formBox = h('div', {}), watchBox = h('div', {});
-    let sky = null, mine = null;
+    let sky = null, mine = null, themesData = null, selectedDate = null, historyDays = 7;
+    let themesSeq = 0, historySeq = 0, drawHistoryRows = () => {};
+
     root.append(h('div', { class: 'cz' },
-      h('h1', { text: 'Cosmic Market Insights' }),
-      h('p', { class: 'sub', text: 'Today’s sky and what tradition reads into it. It is kept apart from your forecasts, risk limits and paper trades, and cannot change them.' }),
+      h('h1', { text: 'Astrology Stock Insights' }),
+      h('p', { class: 'sub', text: 'Real astronomical positions paired with traditional astrology themes for entertainment and reflection. Completely separate from Linear Regression, LSTM, ML confidence scores, risk limits and paper trades.' }),
       h('p', { class: 'cz-disclaimer', role: 'note', id: 'cz-disclaimer', text: DISCLAIMER }),
       h('section', { class: 'cz-hero', 'aria-label': 'Today’s sky' }, wheelBox, today),
-      bento(panel('The week ahead', week, 'Counted from planetary angles only. No market data is used.', null, 'c12'),
+      bento(
+        panel('Astrology-inspired market themes & stock suggestions', themesBox, 'Illustrative tickers are grouped strictly by traditional planet-to-sector links. Every symbol inside one sector shares the exact same symbolic text and is never ranked.', null, 'c12'),
+        panel('The week ahead', week, 'Counted from planetary angles only. No market data is used.', null, 'c12'),
         panel('Your birth chart', birthBox, null, null, 'c7'),
         panel('Birth details', formBox, null, null, 'c5'),
+        panel('Historical astrology insight records', historyBox, 'Recalculated deterministically from astronomy-engine for each UTC date. No personal birth data is stored in these records.', null, 'c12'),
         panel('Your watchlist in symbols', watchBox, 'Themes follow the sector, so stocks in one sector always read the same. They say nothing about how a stock will do.', null, 'c12'),
         panel('Planet positions today', positions, null, null, 'c7'),
         panel('How this works', method, null, null, 'c5'))));
@@ -109,7 +119,7 @@ window.CosmicView = ui => {
         h('h3', { text: 'Angles between planets' }), h('ul', { class: 'cz-list' }, sky.aspects.map(a => h('li', { text: `${a.text} ${a.orb.toFixed(1)}° from exact.` }))));
         const m = sky.methodology;
         method.replaceChildren(h('dl', { class: 'cz-method' }, [['Zodiac', m.zodiac], ['Positions', m.source], ['Houses', m.houses], ['Daily and weekly texts', m.reading],
-          ['Mood', m.mood], ['Time zones', m.timezones], ['Missing birth details', m.missing]].flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])));
+          ['Mood', m.mood], ['Sector themes', m.suggestions], ['Time zones', m.timezones], ['Missing birth details', m.missing]].flatMap(([k, v]) => v ? [h('dt', { text: k }), h('dd', { text: v })] : [])));
       } catch (e) {
         if (!wheelBox.isConnected) return;
         wheelBox.replaceChildren(errBox(e, loadSky)); today.replaceChildren();
@@ -117,19 +127,108 @@ window.CosmicView = ui => {
       } finally { wheelBox.setAttribute('aria-busy', 'false'); }
     }
 
+    /* ---- sector themes & non-ranked illustrative stock suggestions */
+    function drawThemes() {
+      if (!themesData || !themesBox.isConnected) return;
+      const personalSectors = new Set((!selectedDate && mine && mine.active_sectors) || []);
+      const bar = h('div', { class: 'cz-themes-bar' },
+        h('div', { class: 'cz-themes-meta' },
+          h('strong', { text: selectedDate ? `Viewing historical themes for ${fmtDate(themesData.date)}` : `Today’s sky themes (${fmtDate(themesData.date)})` }),
+          h('span', { class: 'dim', text: ` · ${themesData.mood.label} sky · Moon in ${themesData.moon_sign} (${themesData.moon_phase.name})` })),
+        selectedDate && h('button', { class: 'btn sm', type: 'button', text: 'Back to today', onclick: async () => { if (await loadThemes(null)) drawHistoryRows(); } }));
+      const grid = h('div', { class: 'cz-cards' }, themesData.sectors.map(s => {
+        const linked = personalSectors.has(s.sector);
+        return h('article', { class: `cz-card cz-tone-${s.mood.toLowerCase()}${linked ? ' cz-linked' : ''}`, 'data-sector': s.sector },
+          h('div', { class: 'cz-card-hd' },
+            h('div', {},
+              h('h3', { class: 'cz-card-title', text: s.sector }),
+              h('p', { class: 'cz-card-planet' },
+                h('span', { class: 'cz-glyph', 'aria-hidden': 'true', text: GLYPH[s.planet] + TEXT }),
+                ` ${s.planet} in ${s.sign} (${s.degree.toFixed(1)}°)${s.retrograde ? ' · Retrograde' : ''}`)),
+            h('span', { class: `cz-pill cz-pill-${s.mood.toLowerCase()}`, text: s.mood })),
+          h('p', { class: 'cz-card-badge', text: CARD_BADGE }),
+          linked && h('p', { class: 'cz-personal-chip', text: `Personal chart link: today’s ${s.planet} meets your birth chart` }),
+          h('p', { class: 'cz-card-text', text: s.explanation }),
+          h('div', { class: 'cz-tickers', 'aria-label': `Illustrative ${s.sector} symbols (not ranked)` },
+            s.symbols.map(sym => h('span', { class: 'cz-ticker', text: sym }))));
+      }));
+      themesBox.replaceChildren(bar, grid);
+    }
+    async function loadThemes(dateStr) {
+      const target = dateStr === undefined ? selectedDate : dateStr;
+      const seq = ++themesSeq;
+      themesBox.setAttribute('aria-busy', 'true');
+      const query = target ? `?date=${encodeURIComponent(target)}` : '';
+      try {
+        const next = await api('/cosmic/themes' + query);
+        if (!themesBox.isConnected || seq !== themesSeq) return false;
+        selectedDate = target;
+        themesData = next;
+        drawThemes();
+        return true;
+      } catch (e) {
+        if (!themesBox.isConnected || seq !== themesSeq) return false;
+        themesBox.replaceChildren(errBox(e, async () => { if (await loadThemes(target)) drawHistoryRows(); }));
+        return false;
+      } finally { if (seq === themesSeq) themesBox.setAttribute('aria-busy', 'false'); }
+    }
+
+    /* ---- historical astrology insight records */
+    async function loadHistory(days = historyDays) {
+      const seq = ++historySeq;
+      historyBox.setAttribute('aria-busy', 'true');
+      try {
+        const res = await api('/cosmic/history' + `?days=${encodeURIComponent(days)}`);
+        if (!historyBox.isConnected || seq !== historySeq) return;
+        historyDays = days;
+        const rangeBar = h('div', { class: 'cz-history-bar', role: 'group', 'aria-label': 'Historical window' },
+          h('span', { class: 'dim', text: 'Window:' }),
+          [7, 14, 30].map(n => h('button', {
+            class: `btn sm${n === historyDays ? ' pri' : ''}`, type: 'button',
+            'aria-pressed': String(n === historyDays),
+            text: `${n} days`,
+            onclick: () => loadHistory(n),
+          })));
+        const rows = res.records;
+        const listWrap = h('div', { class: 'cz-history-list' });
+        drawHistoryRows = () => {
+          listWrap.replaceChildren(table([
+            { h: 'Date (UTC)', f: r => fmtDate(r.date) },
+            { h: 'Sky mood', f: r => h('span', { class: `cz-pill cz-pill-${r.mood.toLowerCase()}`, text: r.mood }) },
+            { h: 'Moon', f: r => `${r.moon_sign} · ${r.moon_phase}` },
+            { h: 'Retrograde', f: r => r.retrograde_bodies.length ? r.retrograde_bodies.join(', ') : 'None' },
+            { h: 'Top angle', f: r => r.top_aspect || 'None within 3°' },
+            { h: 'Themes', f: r => h('button', {
+              class: `btn sm${selectedDate === r.date ? ' pri' : ''}`, type: 'button',
+              text: selectedDate === r.date ? 'Viewing' : 'Inspect themes',
+              onclick: async () => { if (await loadThemes(r.date)) { drawHistoryRows(); const el = document.getElementById('cz-themes'); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+            }) },
+          ], rows, { label: 'Historical astrology insight records' }));
+        };
+        drawHistoryRows();
+        historyBox.replaceChildren(rangeBar, listWrap);
+      } catch (e) {
+        if (!historyBox.isConnected || seq !== historySeq) return;
+        historyBox.replaceChildren(errBox(e, () => loadHistory(days)));
+      } finally { if (seq === historySeq) historyBox.setAttribute('aria-busy', 'false'); }
+    }
+
     /* ---- the optional birth profile */
     function drawBirth() {
       if (!mine) {
         birthBox.replaceChildren(h('p', { text: 'You have not added birth details, and you do not need to. Everything else on this page works without them.' }),
-          h('p', { class: 'dim', text: 'If you add them, this panel shows your birth chart and how today’s planets meet it.' }));
+          h('p', { class: 'dim', text: 'If you add them, this panel shows your birth chart, how today’s planets meet it, and which sector theme cards link to your active transits.' }));
         return;
       }
-      const c = mine.chart, asc = c.ascendant;
+      const c = mine.chart, asc = c.ascendant, linked = mine.active_sectors || [];
       birthBox.replaceChildren(
         !c.exact_moment && note('', `Your birth moment is known to within ${c.uncertain_hours} hours, so some values below are given as possible signs or left as not known.`),
         h('p', { class: 'cz-lead', text: `Sun in ${mine.sun_signs.join(' or ')}${asc ? `, ${asc.sign} rising` : ''}` }),
         asc ? asc.near_boundary && h('p', { class: 'dim', text: 'Your rising sign is close to the edge of a sign. A few minutes’ difference in birth time could change it.' })
           : h('p', { class: 'dim', text: c.ascendant_missing }),
+        linked.length ? h('div', { class: 'cz-linked-wrap' },
+          h('p', { class: 'cz-why', text: 'Sectors symbolically linked to your active transits today (highlighted above, not ranked):' }),
+          h('div', { class: 'cz-tickers' }, linked.map(sec => h('span', { class: 'cz-personal-chip', text: sec })))) : null,
         table([{ h: 'Body', f: b => body(b.body) }, { h: 'Sign', f: b => b.possible_signs.join(' or ') }, { h: 'Degree', num: 1, f: b => deg(b.degree) },
           ...(asc ? [{ h: 'House', num: 1, f: b => b.house }] : [])], c.bodies, { label: 'Your birth chart' }),
         h('h3', { text: 'Today meets your chart' }),
@@ -147,7 +246,10 @@ window.CosmicView = ui => {
       const consent = h('input', { type: 'checkbox', id: 'cz-consent', required: true });
       const save = h('button', { class: 'btn pri', type: 'submit', text: 'Save birth details' });
       const form = h('form', { class: 'cz-form', onsubmit: async e => {
-        e.preventDefault(); save.disabled = true; msg.clear();
+        e.preventDefault(); msg.clear();
+        const latEmpty = f.latitude.value === '', lonEmpty = f.longitude.value === '';
+        if (latEmpty !== lonEmpty) { msg.err('Enter both latitude and longitude, or leave both blank.'); return; }
+        save.disabled = true;
         const num = el => el.value === '' ? null : Number(el.value);
         try {
           const r = await api('/cosmic/profile', { consent: consent.checked, profile: { birth_date: f.birth_date.value, birth_time: f.birth_time.value || null, timezone: f.timezone.value || null,
@@ -181,7 +283,7 @@ window.CosmicView = ui => {
       wrap.append(ask);
       return wrap;
     }
-    function apply(r) { mine = r.personal; drawBirth(); drawForm(r.profile); if (sky) { drawWheel(); drawToday(); } }
+    function apply(r) { mine = r.personal; drawBirth(); drawForm(r.profile); if (sky) { drawWheel(); drawToday(); } drawThemes(); }
     async function loadProfile() {
       try { const r = await api('/cosmic/profile'); if (birthBox.isConnected) apply(r); }
       catch (e) { if (birthBox.isConnected) { birthBox.replaceChildren(errBox(e, loadProfile)); formBox.replaceChildren(h('div', { class: 'cz-done' }), h('p', { text: 'If the saved details are damaged you can delete them and start again.' }), deleteControl()); } }
@@ -199,7 +301,7 @@ window.CosmicView = ui => {
     } });
     watchBox.append(themes);
 
-    await Promise.all([loadSky(), loadProfile()]);
+    await Promise.all([loadSky(), loadProfile(), loadThemes(), loadHistory(7)]);
   };
 };
 })();

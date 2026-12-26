@@ -3,9 +3,9 @@
 This is the only file that knows both sides: it READS the default watchlist and already-cached sector names, and gives
 nothing back. No route here writes anything except the birth profile.
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 import config
 import fundamentals
@@ -80,3 +80,36 @@ def watchlist():
         sector = fundamentals.metric(known, "sector") if known else None
         items.append(insights.symbol_theme(symbol, (sector or {}).get("value"), _today()))
     return _reply(watchlist=(default or {}).get("name"), total=len(symbols), items=items)
+
+
+def _parse_date(raw, field="date"):
+    if raw is None or raw == "":
+        return _today()
+    if len(raw) != 10 or raw[4] != "-" or raw[7] != "-" or not (raw[:4] + raw[5:7] + raw[8:]).isdigit():
+        raise _Bad(f"{field} must be written as YYYY-MM-DD.")
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError:
+        raise _Bad(f"{field} must be written as YYYY-MM-DD.") from None
+    if not profile.EARLIEST <= parsed <= _today():
+        raise _Bad(f"{field} must be between 1900-01-01 and today.")
+    return parsed
+
+
+@bp.get("/themes")
+def themes():
+    return _reply(**insights.sector_themes(_parse_date(request.args.get("date"), "date")))
+
+
+@bp.get("/history")
+def history():
+    raw_days = request.args.get("days", "7")
+    if not (raw_days.isascii() and raw_days.isdigit()):
+        raise _Bad("days must be a whole number from 1 to 30.")
+    days = int(raw_days)
+    if not 1 <= days <= 30:
+        raise _Bad("days must be a whole number from 1 to 30.")
+    end_day = _parse_date(request.args.get("end"), "end")
+    if end_day - timedelta(days=days - 1) < profile.EARLIEST:
+        raise _Bad("The requested history window reaches before 1900-01-01.")
+    return _reply(**insights.history(end_day, days))
