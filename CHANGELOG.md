@@ -17,6 +17,8 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - Release packages also leave out downloaded research notes and the `.vercel` folder, which holds account and project IDs (`scripts/package_release.py`).
 
 ### Honest forecasts and quotes
+- A rate limit or an outage at Yahoo no longer turns a bare symbol into its Indian listing (`INFY` in New York into `INFY.NS` in Mumbai), through Yahoo itself or through Upstox and Groww. Only Yahoo's answer that it does not know the symbol does (`data_sources/`).
+- A forecast made from another listing than the one entered is never traded, and `/api/predict`, `/api/signal` and `/api/backtest` return the listing used (`resolved_ticker`).
 - Paper purchases work again when Yahoo refuses its summary call. The price it then sends has no stated delay; it is accepted under the same age limits as a delayed price and shown as "Delay not stated". Old prices are still refused (`market_data.py`).
 - Every forecast now starts with whether it beat the naive guess (tomorrow's close = today's), before any price or signal. The pages already read a `beats_naive` value that was never set, so they always reported a failure; it is now computed (`evaluation.py`).
 - The headline is named after the models that have weight. With the default weights that is the LSTM alone, not an ensemble.

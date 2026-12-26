@@ -13,7 +13,7 @@ from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from data_sources.base import period_to_daterange, standardize_dataframe, DataSourceError, \
+from data_sources.base import period_to_daterange, standardize_dataframe, DataSourceError, SymbolNotFound, \
     is_indian_ticker, is_clearly_non_indian_ticker
 from data_sources import upstox_source, groww_source
 import data_sources
@@ -174,7 +174,7 @@ with patch.object(data_sources.yfinance_source, "fetch", side_effect=DataSourceE
         print("Test 13 (resolver: non-Indian ticker never reaches Upstox/Groww) passed")
 
 # resolver: a bare/ambiguous symbol (no suffix) still gets the fallback treatment
-with patch.object(data_sources.yfinance_source, "fetch", side_effect=DataSourceError("no data")), \
+with patch.object(data_sources.yfinance_source, "fetch", side_effect=SymbolNotFound("no data")), \
      patch.object(data_sources.upstox_source, "fetch", return_value=fake_ohlcv) as mock_upstox, \
      patch.object(data_sources.config, "UPSTOX_CLIENT_ID", "fake_id"), \
      patch.object(data_sources.config, "GROWW_ACCESS_TOKEN", ""), \
@@ -212,7 +212,7 @@ with patch.object(groww_source, "get_access_token", side_effect=TimeoutError("ti
 
 # and the resolver itself must still fall through cleanly when the first
 # source raises something other than DataSourceError internally
-with patch.object(data_sources.yfinance_source, "fetch", side_effect=DataSourceError("no data")), \
+with patch.object(data_sources.yfinance_source, "fetch", side_effect=SymbolNotFound("no data")), \
      patch.object(upstox_source, "get_access_token", side_effect=ConnectionError("boom")), \
      patch.object(data_sources.groww_source, "fetch", return_value=fake_ohlcv) as mock_groww, \
      patch.object(data_sources.config, "UPSTOX_CLIENT_ID", "fake_id"), \

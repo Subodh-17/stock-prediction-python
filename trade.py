@@ -92,6 +92,7 @@ def main():
         auto_confirm=args.auto_confirm,
         verbose=True,
         idempotency_key=args.idempotency_key if args.mode == "live" else None,
+        data_ticker=result.get("resolved_ticker"),
     )
 
     print(f"\n{'=' * 60}")
