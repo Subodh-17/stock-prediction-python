@@ -570,12 +570,30 @@ def trading_status() -> dict:
                     if "quarantine_raw_b64" in t_snap:
                         t_status["has_quarantined_data"] = True
             except json_store.StoreError as e:
-                raw_size = os.path.getsize(config.TRADE_LOG_PATH) if os.path.exists(config.TRADE_LOG_PATH) else None
+                try:
+                    raw_size = os.path.getsize(config.TRADE_LOG_PATH)
+                except OSError:
+                    raw_size = None
                 t_status = {"exists": True, "readable": False, "error": e.code}
                 if raw_size is not None:
                     t_status["bytes"] = raw_size
 
     return {"paper_portfolio": p_status, "trade_log": t_status}
+
+
+def trading_readable() -> bool:
+    """For the public /api/ready: the portfolio is valid and the trade log opens. trading_status() is not used there because
+    it parses the whole log and calls one that is too big for a JSON backup unreadable, although the app still uses it."""
+    try:
+        with paper_broker._STATE_LOCK:
+            _read_paper_snapshot_locked()
+        with open(config.TRADE_LOG_PATH, "rb") as f:
+            f.read(1)
+    except FileNotFoundError:
+        return True
+    except (json_store.StoreError, OSError):
+        return False
+    return True
 
 
 def storage_status() -> dict:

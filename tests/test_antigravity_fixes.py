@@ -110,7 +110,7 @@ def test_results_cache_concurrent_store_and_read():
     def writer():
         try:
             for i in range(60):
-                webapp._store_result({"created_at": time.time() + i, "val": i})
+                webapp._store_result({"created_at": time.time(), "val": i})
         except Exception as exc:  # pragma: no cover
             errors.append(exc)
 

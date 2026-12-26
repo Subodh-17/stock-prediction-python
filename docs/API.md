@@ -2,9 +2,11 @@
 
 Base URL when running locally: `http://127.0.0.1:5000`
 
-All `POST` endpoints accept **either** a JSON body (`Content-Type:
-application/json`) **or** form-encoded data. Unknown fields are ignored
-rather than rejected, so adding a field to a client never breaks it.
+Legacy `/api/*` `POST` endpoints accept JSON or form-encoded data; `/api/v2/*`
+`POST`/`PUT`/`PATCH` endpoints require `Content-Type: application/json` (400
+otherwise). Some `/api/v2/*` write endpoints (watchlists, screener presets,
+alerts, research, restore, backtest) enforce explicit field allowlists and
+reject unknown fields with `400 invalid_input`.
 
 Responses are always JSON. No endpoint ever returns a Python traceback.
 
@@ -12,11 +14,22 @@ Responses are always JSON. No endpoint ever returns a Python traceback.
 
 ## Authentication
 
-The prediction and backtest endpoints are **unauthenticated** — they are
-read-only analysis over public market data and carry the same trust model as
-the CLI (bind to `127.0.0.1`, single user).
+The prediction and backtest endpoints are unauthenticated in **local development**
+(`WEBAPP_AUTH_ENABLED=false`) — they are read-only analysis over public market
+data and carry the same trust model as the CLI (bind to `127.0.0.1`, single user).
 
-**No `/api/*` endpoint can place a trade of any kind**, and `/api/v2` places
+In **production** (`FLASK_ENV=production` or `RENDER=true`), authentication defaults
+to **enabled** (`WEBAPP_AUTH_ENABLED=true`):
+- Browser sessions authenticate via `POST /login` or `POST /api/v2/auth/login`
+  against `WEBAPP_ADMIN_PASSWORD_HASH` (a Werkzeug `scrypt` or `pbkdf2` hash
+  supplied via deployment secrets; validated on startup by `wsgi.py` and
+  fail-closed with `503 misconfigured` if missing or malformed).
+- Scripts/CLI callers can authenticate via `X-API-Key: <WEBAPP_API_KEY>` or
+  `Authorization: Bearer <WEBAPP_API_KEY>`.
+- All `/api/v2/*` routes except `/api/v2/auth/*`, `/api/health`, and `/api/ready`
+  reject unauthenticated callers with `401 unauthorized`.
+
+**No `/api/*` endpoint can place a live trade**, and `/api/v2` places
 **paper** orders only (`/api/v2/paper/order`). Live trading is reachable only
 through the HTML routes (`/trade`, `/trade/confirm`, `/trade/execute`) and
 additionally requires `ENABLE_LIVE_TRADING=true` plus the
@@ -33,10 +46,28 @@ safety" section.
 Liveness check. Takes no input and returns no configuration or secrets.
 
 ```json
-{ "status": "ok", "service": "stock-prediction-ensemble" }
+{ "status": "ok", "service": "stock-prediction-ensemble", "commit": "<40-char lowercase hex git SHA or \"unknown\">" }
 ```
 
 `200` always, if the process is up.
+
+- `commit`: full 40-character lowercase hexadecimal Git SHA read from `RENDER_GIT_COMMIT` when valid (`[0-9a-f]{40}`); otherwise `"unknown"`.
+
+It says nothing about storage or saved data. Use `/api/ready` for that.
+
+---
+
+## `GET /api/ready`
+
+Readiness check. Public, takes no input, and gives a yes or no per check without paths or reasons.
+
+```json
+{ "status": "ready", "checks": { "storage_writable": true, "saved_data_readable": true, "sign_in_configured": true } }
+```
+
+`200` when every check is true, otherwise `503` with `"status": "not_ready"`. `saved_data_readable` is false when a saved file is damaged or
+cannot be opened. A trade log that is too long for a JSON backup is still readable. Do not use it as the host's restart check:
+a restart cannot repair a damaged file. Provider and worker status are in `GET /api/v2/health`.
 
 ---
 
@@ -60,6 +91,9 @@ Response (`200`):
 ```jsonc
 {
   "ticker": "AAPL",
+  "model": "Linear Regression + LSTM",   // the models with weight in final_ensemble
+  "baseline": { "beats_naive": false, "verdict": "Does not beat naive: ...", "naive_rmse": 2.98, "model_rmse": 3.02,
+                "n_obs": 99, "period": { "start": "...", "end": "..." } },
   "current_price": 227.51,
   "data_quality": { "ticker": "...", "n_rows": 320, "issues": [], "warnings": [], "is_valid": true },
   "linear_regression": {
@@ -99,7 +133,7 @@ training data.
 Fast path: skips the LLM panel and walk-forward validation.
 
 Accepts `ticker` (required), `period`, `epochs` — same validation as above.
-Returns `ticker`, `signal`, `final_ensemble`, `confidence`.
+Returns `ticker`, `baseline`, `model`, `signal`, `final_ensemble`, `confidence` (`baseline` and `model` as in `/api/predict`).
 
 ---
 
@@ -132,7 +166,7 @@ forecast.**
 
 ## Error schema
 
-Every error has the same shape and an appropriate status code:
+Every error under `/api/`, including 404, 405 and 413, has the same shape and an appropriate status code:
 
 ```json
 { "error": "invalid_period", "message": "'period' must be one of [...]." }
@@ -146,7 +180,11 @@ Every error has the same shape and an appropriate status code:
 | `422` | `all_models_failed` | No component model produced a usable prediction. |
 | `422` | `backtest_error` | Not enough overlapping data, or `weighting_mode=dynamic` without walk-forward fold data. |
 | `502` | `data_source_error` | Upstream market-data failure. Bodies are redacted and truncated. |
+| `500` | `forecast_error`, `backtest_error` | The calibrated forecast or backtest failed inside the server. Before 2026-12-24 this was a `400`. |
 | `500` | `internal_error` | Deliberately generic. Details go to the server log, never the response. |
+
+Every response carries `X-Request-ID`. The server log has the same value, so send it with a bug report. A client may choose
+the value: 1 to 64 letters, digits, `-` or `_`.
 
 No error response contains an API key, a broker credential, an environment
 variable, a filesystem path, or a stack trace.
@@ -170,6 +208,7 @@ JSON, same-origin. `GET` routes are read-only and never return secrets. Every `P
 A `csrf_token` field in a JSON body is accepted as a fallback only when the body is at most 16 KB; a larger body without
 the header gets `403 {"error":"csrf"}` and is not parsed.
 Expensive routes are rate limited per IP (`WEBAPP_EXPENSIVE_RPM`, default 12/min) and return `429` + `Retry-After`.
+Sign-in has the same limit, but a browser that has signed in before (signed `known_device` cookie, 180 days) is counted on its own.
 Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route can place a live order.
 
 | Method | Path | Purpose |
@@ -240,7 +279,7 @@ lower-freshness fallback answered.
 
 ## Classic `/predict` and `/api/predict` are now background jobs (bounded wait)
 The pipeline no longer runs inside the web request. The route submits a job and waits at most
-`LEGACY_PREDICT_WAIT_SECONDS` (default 2 s):
+`LEGACY_PREDICT_WAIT_SECONDS` (default 120.0 s in `config.py`):
 * finished in time -> exactly the old behaviour (`/predict`: redirect to `/results`; `/api/predict`: `200` + JSON);
 * otherwise -> **`202`**. `/predict` returns a page that polls `GET /api/v2/jobs/<id>` with a bounded schedule and then
   loads `GET /predict/claim/<id>`; `/api/predict` returns `{status:"running", job_id, status_url, result_url}`.
@@ -250,7 +289,7 @@ The pipeline no longer runs inside the web request. The route submits a job and 
   one, so an older forecast is never shown as the result of a newer request.
 * `GET /api/v2/jobs/<id>` -> `{id, kind, status: queued|running|done|failed|cancelled|timeout, stage, elapsed_seconds,
   timed_out?, error?, result_key?}`; a running job older than `JOB_TIMEOUT_SECONDS` is reported as `timeout`.
-`/api/signal` and `/api/backtest` remain synchronous (rate limited, read-only compute; they cannot place orders).
+`/api/signal` and `/api/backtest` also dispatch through the background job runner (`_api_dispatch`, rate limited, read-only compute; they cannot place orders).
 
 CSRF on the legacy compute API (`/api/predict`, `/api/signal`, `/api/backtest`): a caller with **no session cookie**
 (curl, scripts) needs no token. A caller that holds a session (it fetched `/api/v2/meta`, logged in, or used the HTML
@@ -567,3 +606,24 @@ Export & large-log contract:
   `.bak-<UTC>` archives (earliest origin copy + newest 4; post-commit pruning only), atomically promotes `cp1252` logs to UTF-8 BOM on
   Windows Unicode append/restore, and rolls back on errors or `BaseException`.
 Excluded from backups: quotes/market data, broker credentials/tokens, AI keys, `.live_order_ledger.json`, server `.env`, and file paths.
+
+
+# Cosmic Market Insights API (`/api/v2/cosmic*`)
+
+Off by default: every route here answers `404 not_found` unless the server has `COSMIC_ENABLED=true`.
+`GET /meta` reports the setting as `features.cosmic_enabled`.
+
+Entertainment only: see [COSMIC_INSIGHTS.md](COSMIC_INSIGHTS.md). Nothing here affects a forecast, risk figure or order.
+Every answer includes `disclaimer` and `generated_at`. Sign-in and CSRF rules are the same as for the rest of `/api/v2`, with
+a limit of 120 requests a minute.
+
+| Route | Answer |
+|---|---|
+| `GET /cosmic` | Today's `positions`, `moon_phase`, `aspects`, `mood`, `signs` and `week`, plus `methodology` |
+| `GET /cosmic/watchlist` | A symbolic theme for up to 12 symbols of the default watchlist. Uses cached sector names only |
+| `GET /cosmic/profile` | `profile` and `personal`, both `null` when nothing is saved |
+| `PUT /cosmic/profile` | Body `{"profile": {...}, "consent": true}`. Without consent: `400 consent_required` |
+| `DELETE /cosmic/profile` | Deletes the profile. Works even if the file is damaged. Answers `deleted: true` or `false` |
+
+Profile fields: `birth_date` (`YYYY-MM-DD`, required), `birth_time` (`HH:MM`), `timezone` (such as `Asia/Kolkata`),
+`birthplace`, and `latitude` with `longitude`. Validation errors name the field and never repeat the value.

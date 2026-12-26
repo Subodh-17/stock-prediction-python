@@ -98,10 +98,12 @@ def test_health_endpoint_auth_schema_and_telemetry_error_isolation(monkeypatch):
     webapp_app, pwd = _enable_prod_auth(monkeypatch)
     anon = webapp_app.app.test_client()
 
-    # Readiness route stays open and strictly minimal (no runtime RSS telemetry).
+    # Readiness route stays open and strictly minimal (no runtime RSS telemetry). V24 T2b adds only the deployed
+    # commit, "unknown" when Render's RENDER_GIT_COMMIT is absent (tests/test_v24_health_commit.py covers the rest).
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
     r_ready = anon.get("/api/health")
     assert r_ready.status_code == 200
-    assert r_ready.get_json() == {"status": "ok", "service": "stock-prediction-ensemble"}
+    assert r_ready.get_json() == {"status": "ok", "service": "stock-prediction-ensemble", "commit": "unknown"}
 
     # Detailed telemetry health endpoint rejects anonymous requests cleanly.
     r_anon = anon.get("/api/v2/health")
@@ -221,6 +223,8 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
         "public/static/theme-init.js": b"ti",
         "webapp/static/ws.js": b"js",
         "webapp/static/ws.css": b"css",
+        "webapp/static/theme-init.js": b"ti",
+        **{f"{d}/static/cosmic.{e}": b"cz" for d in ("public", "webapp") for e in ("js", "css")},
     }
 
     def run_check(host_responses, *extra_args):
@@ -239,6 +243,8 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
         "/static/ws.js": (200, b"js"),
         "/static/ws.css": (200, b"css"),
         "/static/theme-init.js": (200, b"ti"),
+        "/static/cosmic.js": (200, b"cz"),
+        "/static/cosmic.css": (200, b"cz"),
         "/api/health": (200, b'{"status":"ok","service":"stock-prediction-ensemble"}'),
         "/api/v2/auth/status": (200, b'{"auth_enabled":true,"authenticated":false,"csrf_token":"tok123"}'),
         "/api/v2/meta": (401, b'{"error":"unauthorized","message":"Authentication required."}'),

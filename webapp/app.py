@@ -1,7 +1,7 @@
 """
 webapp/app.py
 --------------
-A Flask website for the Multi-AI Stock Prediction Ensemble -- a browser
+A Flask website for the Stock Prediction Research Workstation -- a browser
 front end for exactly the same pipeline.py / trading modules the CLI
 (main.py, trade.py) already uses. Nothing about the underlying prediction
 or trading logic is duplicated or reimplemented here; this file only adds
@@ -10,8 +10,8 @@ code.
 
 SECURITY NOTES (read before exposing this beyond your own machine):
   - Binds to 127.0.0.1 (localhost only) by default. This app can execute
-    REAL trades when ENABLE_LIVE_TRADING=true -- it has no authentication
-    layer, so it must not be exposed on a network without adding one.
+    REAL trades only when ENABLE_LIVE_TRADING=true and live-trading token
+    checks pass; authentication (WEBAPP_AUTH_ENABLED) defaults ON in production.
   - Flask's debug mode (interactive in-browser debugger) is OFF by default
     and should stay off in any environment where live trading could be
     enabled -- Werkzeug's debugger is a known code-execution risk if ever
@@ -29,7 +29,6 @@ Then open http://127.0.0.1:5000
 """
 
 import base64
-import io
 import json
 import os
 import re
@@ -43,28 +42,33 @@ from urllib.parse import urlparse
 
 import datetime
 from flask import g, Flask, render_template, request, redirect, url_for, session, Response, jsonify
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 import config
 import logging_utils
-import pipeline
-import visualize
 import export_utils
 import backtest as backtest_mod
 from data_loader import InsufficientDataError
 from data_sources.base import DataSourceError
+import ensemble
 from ensemble import AllModelsFailedError
 from trading.trade_executor import execute_trade_decision, CONFIRMATION_PHRASE
 from trading.signal_generator import generate_signal
-from trading import order_ledger, trade_log
+from trading import order_ledger
+from webapp.cosmic_api import bp as cosmic_bp
 from webapp.api_v2 import bp as api_v2_bp, safe_request_json, CSRF_BODY_TOKEN_MAX_BYTES
 import forecast_service
 import perf
+import portfolio_backup
+import workstation_backup
 
 log = logging_utils.get_logger("webapp")
+access_log = logging_utils.get_logger("access")
 
 app = Flask(__name__)
 # `or`, not a getenv default: a BLANK value (copied from .env.example) is "" and used to leave Flask
@@ -91,12 +95,10 @@ app.permanent_session_lifetime = datetime.timedelta(seconds=int(getattr(config, 
 # later trips it and forces proper extension/size/traversal handling.
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("WEBAPP_MAX_CONTENT_LENGTH_BYTES", 256 * 1024))
 
-try:
-    from werkzeug.middleware.proxy_fix import ProxyFix
-    if config.is_production():
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
-except Exception:
-    pass
+if config.is_production():
+    # Only the last WEBAPP_PROXY_HOPS addresses of X-Forwarded-For were written by the host's own proxies; anything before
+    # them is whatever the client sent. X-Forwarded-Prefix is not trusted: neither Render nor Vercel sets it.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=config.WEBAPP_PROXY_HOPS, x_proto=1, x_host=1)
 
 
 @app.after_request
@@ -124,13 +126,25 @@ def _security_headers(response):
     # Never let a browser or proxy cache a page containing prediction state
     # or a live-trade confirmation.
     response.headers.setdefault("Cache-Control", "no-store")
+    if config.is_production():
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response
 
 
-@app.errorhandler(413)
-def _payload_too_large(e):
-    return render_template("error.html",
-                            message="That request was too large to process."), 413
+@app.errorhandler(HTTPException)
+def _http_error(e):
+    """API callers always get JSON; pages keep HTML."""
+    if e.code is None or e.code < 400:
+        return e
+    if request.path.startswith("/api/"):
+        resp = jsonify({"error": e.name.lower().replace(" ", "_"), "message": e.description or e.name})
+        resp.status_code = e.code
+        if getattr(e, "valid_methods", None):
+            resp.headers["Allow"] = ", ".join(e.valid_methods)
+        return resp
+    message = {404: "Page not found.", 413: "That request was too large to process.",
+               500: "Something went wrong on the server."}.get(e.code)
+    return (render_template("error.html", message=message), e.code) if message else e
 
 
 # ---------------------------------------------------------------------------
@@ -165,11 +179,16 @@ def _get_csrf_token() -> str:
     return token
 
 
+def _same_secret(a: str, b: str) -> bool:
+    """compare_digest raises TypeError on non-ASCII str, which would turn a bad credential into a 500."""
+    return secrets.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
+
+
 def _csrf_token_valid(submitted) -> bool:
     expected = session.get("csrf_token")
     if not expected or not submitted:
         return False
-    return secrets.compare_digest(str(submitted), str(expected))
+    return _same_secret(str(submitted), str(expected))
 
 
 @app.context_processor
@@ -186,9 +205,29 @@ def _has_valid_api_key() -> bool:
         if auth_hdr.startswith("Bearer "):
             api_key = auth_hdr[7:].strip()
     cfg_key = getattr(config, "WEBAPP_API_KEY", "") or os.getenv("WEBAPP_API_KEY", "")
-    if cfg_key and api_key and secrets.compare_digest(api_key, cfg_key):
+    if cfg_key and api_key and _same_secret(api_key, cfg_key):
         return True
     return False
+
+
+def _admin_auth_state() -> tuple[bool, str]:
+    """Return (configured_ok, error_message) for admin password verification."""
+    pwd_hash = getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", "")
+    plain = getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", "")
+    if pwd_hash:
+        if not config.is_valid_password_hash(pwd_hash):
+            log.error("WEBAPP_ADMIN_PASSWORD_HASH is malformed; refusing login (fail-closed 503).")
+            return False, (
+                "Authentication is misconfigured: WEBAPP_ADMIN_PASSWORD_HASH is malformed. "
+                "Server access is locked (fail-closed)."
+            )
+        return True, ""
+    if plain:
+        return True, ""
+    return False, (
+        "Authentication is enabled, but no administrator password or password hash "
+        "has been configured. Server access is locked (fail-closed)."
+    )
 
 
 def _verify_admin_password(candidate_password: str) -> bool:
@@ -200,7 +239,7 @@ def _verify_admin_password(candidate_password: str) -> bool:
             return False
     plain = getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", "")
     if plain:
-        return secrets.compare_digest(candidate_password, plain)
+        return _same_secret(candidate_password, plain)
     return False
 
 
@@ -237,19 +276,27 @@ _AUTH_EXEMPT_ROUTES = (
     "/api/v2/auth/logout",
     "/api/v2/auth/status",
     "/api/health",
+    "/api/ready",
 )
 
 
 @app.before_request
 def _perf_start():
     g._perf_t0 = time.perf_counter()
+    given = request.headers.get("X-Request-ID", "")
+    g.request_id = given if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", given) else uuid.uuid4().hex
 
 
 @app.after_request
 def _perf_end(resp):
     t0 = getattr(g, "_perf_t0", None)
     if t0 is not None and request.endpoint and request.endpoint != "static":
-        perf.record(f"http.{request.endpoint}", (time.perf_counter() - t0) * 1000)
+        ms = (time.perf_counter() - t0) * 1000
+        perf.record(f"http.{request.endpoint}", ms)
+        # Path only: a query string or body can hold private values. %r stops a crafted path from faking a log line.
+        access_log.info("%s %r %s %.0fms request_id=%s", request.method, request.path, resp.status_code, ms, g.request_id)
+    if getattr(g, "request_id", None):
+        resp.headers["X-Request-ID"] = g.request_id
     return resp
 
 
@@ -264,66 +311,73 @@ def _throttle_expensive_legacy():
     return None
 
 
-def is_origin_allowed(origin: str, host: str) -> bool:
+def _effective_port(scheme: str, port):
+    if port is not None:
+        return port
+    return 443 if scheme == "https" else 80
+
+
+def _origin_parts(value: str):
+    """(scheme, host, port) with the default port filled in, or None unless `value` is exactly scheme://host[:port]."""
+    try:
+        u = urlparse(value.strip())
+        port = u.port
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower().rstrip(".")
+    if (u.scheme not in ("http", "https") or not host or u.username is not None or u.password is not None
+            or u.path not in ("", "/") or u.params or u.query or u.fragment):
+        return None
+    return u.scheme, host, _effective_port(u.scheme, port)
+
+
+def _cors_origin_match(origin: str, host: str, scheme: str = None) -> str:
+    """'exact', 'wildcard' (a bare "*", never given credentials) or '' for *origin*. It must have the scheme, host and port
+    of the request itself or of an entry in CORS_ALLOWED_ORIGINS; an entry without a scheme means https."""
     if not origin:
-        return True
-    try:
-        parsed = urlparse(origin.strip())
-        origin_port = parsed.port
-    except ValueError:
-        return False
-    if (
-        parsed.scheme not in ("http", "https")
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path not in ("", "/")
-        or parsed.params
-        or parsed.query
-        or parsed.fragment
-    ):
-        return False
-    origin_host = (parsed.hostname or "").lower().rstrip(".")
-    try:
-        target_parsed = urlparse("http://" + (host or "").strip())
-        target_port = target_parsed.port
-    except ValueError:
-        return False
-    target_host = (target_parsed.hostname or "").lower().rstrip(".")
-    if not origin_host or not target_host:
-        return False
-    if origin_host == target_host and (origin_port is None or target_port is None or origin_port == target_port):
-        return True
-    allowed = os.getenv("CORS_ALLOWED_ORIGINS", "")
-    if allowed:
-        for pattern in allowed.split(","):
-            p = pattern.strip()
-            if not p:
-                continue
-            if p == "*":
-                return True
-            p_clean = p.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower().rstrip(".")
-            if not p_clean:
-                continue
-            if origin_host == p_clean:
-                return True
-            # Subdomain wildcards are an explicit opt-in ("https://*.example.com"). There is deliberately no
-            # implicit vercel.app rule: one used to trust EVERY *.vercel.app site (anyone can deploy there)
-            # as soon as any configured origin merely contained "vercel.app". The Vercel frontend calls this
-            # API same-origin through its /api rewrite, so it never depends on CORS. tests/test_s1_deploy_consistency.py
-            if p_clean.startswith("*.") and (origin_host.endswith(p_clean[1:]) or origin_host == p_clean[2:]):
-                return True
-    return False
+        return "exact"
+    got = _origin_parts(origin)
+    if got is None:
+        return ""
+    if got == _origin_parts(f"{scheme or got[0]}://{(host or '').strip()}"):
+        return "exact"
+    star = False
+    for entry in os.getenv("CORS_ALLOWED_ORIGINS", "").split(","):
+        entry = entry.strip()
+        if entry == "*":
+            star = True
+            continue
+        want = _origin_parts(entry if "://" in entry else f"https://{entry}")
+        if want is None:
+            continue
+        if got == want:
+            return "exact"
+        # Subdomain wildcards are an explicit opt-in ("https://*.example.com"). No implicit vercel.app rule.
+        if want[1].startswith("*.") and (got[0], got[2]) == (want[0], want[2]) and (
+                got[1].endswith(want[1][1:]) or got[1] == want[1][2:]):
+            return "exact"
+    return "wildcard" if star else ""
+
+
+def is_origin_allowed(origin: str, host: str, scheme: str = None) -> bool:
+    return bool(_cors_origin_match(origin, host, scheme))
+
+
+def site_scheme() -> str:
+    """Production is reached over https only (the host redirects http), whatever the proxy headers say."""
+    return "https" if config.is_production() else request.scheme
 
 
 @app.before_request
 def _handle_cors_preflight():
     if request.method == "OPTIONS":
         origin = request.headers.get("Origin")
-        if origin and is_origin_allowed(origin, request.host):
+        match = _cors_origin_match(origin, request.host, site_scheme()) if origin else ""
+        if match:
             res = Response(status=204)
-            res.headers["Access-Control-Allow-Origin"] = origin
-            res.headers["Access-Control-Allow-Credentials"] = "true"
+            res.headers["Access-Control-Allow-Origin"] = origin if match == "exact" else "*"
+            if match == "exact":
+                res.headers["Access-Control-Allow-Credentials"] = "true"
             res.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token, X-CSRFToken, Authorization"
             res.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             res.headers["Access-Control-Max-Age"] = "86400"
@@ -332,10 +386,13 @@ def _handle_cors_preflight():
 
 @app.after_request
 def _add_cors_headers(response):
+    response.vary.add("Origin")
     origin = request.headers.get("Origin")
-    if origin and is_origin_allowed(origin, request.host):
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
+    match = _cors_origin_match(origin, request.host, site_scheme()) if origin else ""
+    if match:
+        response.headers["Access-Control-Allow-Origin"] = origin if match == "exact" else "*"
+        if match == "exact":
+            response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token, X-CSRFToken, Authorization"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
     return response
@@ -347,7 +404,7 @@ def _enforce_csrf():
         return None
     # Cross-origin protection: reject mismatching Origin on state-changing requests
     origin = request.headers.get("Origin")
-    if origin and not is_origin_allowed(origin, request.host):
+    if origin and not is_origin_allowed(origin, request.host, site_scheme()):
         if request.path.startswith("/api/") or request.is_json:
             return jsonify({"error": "csrf", "message": "Cross-origin request refused."}), 403
         return render_template("error.html", message="Cross-origin request refused."), 403
@@ -490,7 +547,7 @@ def _check_operator_secret(submitted: str) -> bool:
     expected = config.WEBAPP_LIVE_TRADING_TOKEN
     if not expected or not submitted:
         return False
-    return secrets.compare_digest(str(submitted), str(expected))
+    return _same_secret(str(submitted), str(expected))
 
 
 # ---------------------------------------------------------------------------
@@ -705,22 +762,28 @@ def _fig_to_base64(plot_fn, *args, **kwargs) -> str:
 # Routes
 # ---------------------------------------------------------------------------
 app.register_blueprint(api_v2_bp)
+app.register_blueprint(cosmic_bp)
+
+
+def _local_target(target) -> str:
+    """The page to open after sign-in: a path on this site, or the home page. Browsers drop tabs and newlines and read
+    a backslash as a slash, so "/\t/evil.example" would leave the site if only "//" were refused."""
+    return target if target and re.fullmatch(r"/(?!/)[^\\\x00-\x1f\x7f]*", target) else url_for("index")
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
         if _is_authenticated() and session.get("authenticated"):
-            next_url = request.args.get("next") or url_for("index")
-            return redirect(next_url)
+            return redirect(_local_target(request.args.get("next")))
         return render_template(
             "login.html",
             default_user=getattr(config, "WEBAPP_ADMIN_USERNAME", "admin"),
             next_url=request.args.get("next", ""),
         )
 
-    from webapp.api_v2 import check_rate
-    rate_resp = check_rate("auth:login")
+    from webapp.api_v2 import check_login_rate, remember_device
+    rate_resp = check_login_rate()
     if rate_resp:
         return rate_resp
 
@@ -729,14 +792,8 @@ def login():
     next_url = request.form.get("next") or request.args.get("next") or url_for("index")
 
     configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
-    has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))
-    has_plain = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", ""))
-
-    if not (has_hash or has_plain):
-        error_msg = (
-            "Authentication is enabled, but no administrator password or password hash "
-            "has been configured. Server access is locked (fail-closed)."
-        )
+    auth_ok, error_msg = _admin_auth_state()
+    if not auth_ok:
         if request.is_json:
             return jsonify({"error": "misconfigured", "message": error_msg}), 503
         return render_template("login.html", error=error_msg, default_user=username, next_url=next_url), 503
@@ -749,10 +806,8 @@ def login():
         session["csrf_token"] = secrets.token_hex(32)
 
         if request.is_json:
-            return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": session["csrf_token"]})
-        if next_url.startswith("/") and not next_url.startswith("//"):
-            return redirect(next_url)
-        return redirect(url_for("index"))
+            return remember_device(jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": session["csrf_token"]}))
+        return remember_device(redirect(_local_target(next_url)))
 
     error_msg = "Invalid username or password."
     if request.is_json:
@@ -784,6 +839,7 @@ def _compute_legacy_predict(p: dict) -> str:
     the same user-facing messages/status codes the synchronous version returned."""
     ticker, run_backtest = p["ticker"], p["run_backtest"]
     try:
+        import pipeline   # loads scikit-learn, so only when a forecast is run
         result = pipeline.run_pipeline(
             ticker=ticker, period=p["period"], epochs=p["epochs"],
             source=p["source"], skip_llm=p["skip_llm"], verbose=False,
@@ -813,6 +869,7 @@ def _compute_legacy_predict(p: dict) -> str:
             except ValueError:
                 pass  # not enough overlapping data for this model -- skip it quietly
 
+    import visualize   # loads matplotlib
     chart_comparison = _fig_to_base64(
         visualize.plot_model_comparison,
         result["lr_dates_test"], result["y_test"], result["lr_eval"]["predictions"],
@@ -848,6 +905,7 @@ def _compute_legacy_predict(p: dict) -> str:
                       if k not in ("predictions", "predictions_scaled", "actual",
                                    "actual_return", "predicted_return")},
         "evaluation": evaluation_data,
+        "model_label": ensemble.model_label(result["final_ensemble"].get("weights_used") or {}),
         "llm_results": result["llm_results"],
         "llm_panel_summary": result["llm_panel_summary"],
         "walk_forward_lr": result.get("walk_forward_lr"),
@@ -964,7 +1022,7 @@ def export_pdf():
         return redirect(url_for("index"))
     try:
         pdf_bytes = export_utils.build_pdf(cached)
-    except Exception as e:
+    except Exception:
         log.exception("PDF export failed")
         return render_template("error.html", message="Could not generate the PDF report."), 500
     filename = f"{cached['ticker']}_prediction.pdf"
@@ -1084,7 +1142,7 @@ def trade_execute():
     if claim_as == "cancelled":
         return render_template("trade_result.html", outcome={
             "executed": False,
-            "reason": f"Confirmation phrase did not match exactly -- order cancelled.",
+            "reason": "Confirmation phrase did not match exactly -- order cancelled.",
         }, ticker=intent["ticker"], mode="live")
 
     bound = _bound_result(rec)
@@ -1099,16 +1157,6 @@ def trade_execute():
         idempotency_key=rec["idempotency_key"],
     )
     return render_template("trade_result.html", outcome=outcome, ticker=intent["ticker"], mode="live")
-
-
-@app.errorhandler(404)
-def not_found(e):
-    return render_template("error.html", message="Page not found."), 404
-
-
-@app.errorhandler(500)
-def server_error(e):
-    return render_template("error.html", message="Something went wrong on the server."), 500
 
 
 # ---------------------------------------------------------------------------
@@ -1227,6 +1275,7 @@ def _run_pipeline_for_api(ticker, period, epochs, source, skip_llm, walk_forward
     Returns (result_dict_or_None, error_response_or_None).
     """
     try:
+        import pipeline   # loads scikit-learn, so only when a forecast is run
         result = pipeline.run_pipeline(
             ticker=ticker, period=period, epochs=epochs, source=source,
             skip_llm=skip_llm, verbose=False, walk_forward=walk_forward,
@@ -1248,12 +1297,43 @@ def _run_pipeline_for_api(ticker, period, epochs, source, skip_llm, walk_forward
 
 @app.route("/api/health", methods=["GET"])
 def api_health():
-    return jsonify({"status": "ok", "service": "stock-prediction-ensemble"})
+    # The deployed commit (Render sets RENDER_GIT_COMMIT) lets a release prove what is live. Only a full hex SHA is
+    # echoed: this endpoint is public, so it must never repeat arbitrary environment text.
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        commit = "unknown"
+    return jsonify({"status": "ok", "service": "stock-prediction-ensemble", "commit": commit})
+
+
+@app.route("/api/ready", methods=["GET"])
+def api_ready():
+    """Can this server do its job right now? /api/health only says the process answers. Public, so it returns yes/no per
+    check and never a path or a reason. Not used as the host's health check: a restart cannot repair a damaged file."""
+    dirs = sorted({os.path.dirname(os.path.abspath(p)) for p in (
+        config.WATCHLIST_PATH, config.SCREENER_PRESETS_PATH, config.ALERTS_PATH, config.RESEARCH_PATH, config.COSMIC_PROFILE_PATH,
+        config.PAPER_PORTFOLIO_PATH, config.TRADE_LOG_PATH, config.LIVE_ORDER_LEDGER_PATH, config.AI_MONTHLY_SPEND_PATH)})
+    writable = True
+    for directory in dirs:
+        try:
+            os.makedirs(directory, exist_ok=True)
+            with tempfile.TemporaryFile(dir=directory) as f:
+                f.write(b"x")
+        except OSError:
+            writable = False
+            break
+    ws_readable = all(s["readable"] for s in workstation_backup.storage_status()["stores"].values())
+    tr_readable = portfolio_backup.trading_readable()
+    checks = {"storage_writable": writable,
+              "saved_data_readable": ws_readable and tr_readable,
+              "sign_in_configured": not _is_auth_enabled() or _admin_auth_state()[0]}
+    ready = all(checks.values())
+    return jsonify({"status": "ready" if ready else "not_ready", "checks": checks}), 200 if ready else 503
 
 
 def _pipeline_or_task_error(**kw):
     """Run the pipeline on the background worker; map every failure to a TaskError carrying the API's error code/status."""
     try:
+        import pipeline   # loads scikit-learn, so only when a forecast is run
         return pipeline.run_pipeline(verbose=False, **kw)
     except InsufficientDataError as e:
         raise forecast_service.TaskError(str(e), 422, "insufficient_data")
@@ -1266,6 +1346,19 @@ def _pipeline_or_task_error(**kw):
         raise forecast_service.TaskError("Prediction failed unexpectedly. Check server logs.", 500, "internal_error")
 
 
+def _naive_comparison(result) -> dict:
+    """The held-out comparison with "tomorrow's close = today's", for the two older APIs."""
+    import evaluation
+    try:
+        ev = evaluation.build_evaluation(result)
+    except Exception as e:  # noqa: BLE001 - the forecast is still returned, without a claim about its quality
+        log.warning("Could not build the naive comparison: %s", e)
+        return {"beats_naive": False, "verdict": "The comparison with naive could not be computed.", "naive_rmse": None, "model_rmse": None}
+    rmse = {m["model"]: m["rmse"] for m in ev["models"]}
+    return {"beats_naive": ev["beats_naive"], "verdict": ev["verdict"], "naive_rmse": rmse.get("naive"),
+            "model_rmse": rmse.get("lr_lstm_ensemble"), "n_obs": ev["n_obs"], "period": ev["period"]}
+
+
 def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward, dynamic_weights, run_backtest_after, job):
     """Background half of /api/predict: returns the JSON-able body (stored on the job); raises TaskError(code=...)."""
     result = _pipeline_or_task_error(
@@ -1273,7 +1366,8 @@ def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward,
         ensemble_weighting_mode="dynamic" if dynamic_weights else None, for_backtest=run_backtest_after)
     signal = generate_signal(result["final_ensemble"])
     job["_payload"] = {
-        "ticker": ticker, "current_price": result["current_price"], "data_quality": result["data_quality"],
+        "ticker": ticker, "baseline": _naive_comparison(result), "model": ensemble.model_label(result["final_ensemble"]["weights_used"]),
+        "current_price": result["current_price"], "data_quality": result["data_quality"],
         "linear_regression": {"next_day_prediction": result["lr_next_price"], "metrics": _public_metrics(result["lr_eval"])},
         "lstm": {"next_day_prediction": result["lstm_next_price"], "metrics": _public_metrics(result["lstm_eval"])},
         "llm_panel": result["llm_panel_summary"], "final_ensemble": result["final_ensemble"],
@@ -1285,7 +1379,8 @@ def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward,
 
 def _compute_api_signal(ticker, period, epochs, job):
     result = _pipeline_or_task_error(ticker=ticker, period=period, epochs=epochs, source=config.DATA_SOURCE, skip_llm=True)
-    job["_payload"] = {"ticker": ticker, "signal": generate_signal(result["final_ensemble"]),
+    job["_payload"] = {"ticker": ticker, "baseline": _naive_comparison(result),
+                       "model": ensemble.model_label(result["final_ensemble"]["weights_used"]), "signal": generate_signal(result["final_ensemble"]),
                        "final_ensemble": result["final_ensemble"], "confidence": result["confidence"]}
     return "api_signal"
 
@@ -1393,12 +1488,14 @@ def api_backtest():
     epochs, err = _validate_epochs(data.get("epochs"))
     if err:
         return err
-    model = data.get("model") or "ensemble"
-    if model not in _VALID_API_MODELS:
+    raw_model = data.get("model")
+    model = "ensemble" if (raw_model is None or raw_model == "") else raw_model
+    if not isinstance(model, str) or model not in _VALID_API_MODELS:
         return jsonify({"error": "invalid_model",
                          "message": f"'model' must be one of {sorted(_VALID_API_MODELS)}."}), 400
-    weighting_mode = data.get("weighting_mode") or "auto"
-    if weighting_mode not in ("auto", "fixed", "dynamic"):
+    raw_mode = data.get("weighting_mode")
+    weighting_mode = "auto" if (raw_mode is None or raw_mode == "") else raw_mode
+    if not isinstance(weighting_mode, str) or weighting_mode not in ("auto", "fixed", "dynamic"):
         return jsonify({"error": "invalid_weighting_mode",
                          "message": "'weighting_mode' must be one of ['auto', 'fixed', 'dynamic']."}), 400
     dynamic_weights = str(data.get("dynamic_weights", "")).lower() in ("1", "true", "on", "yes")

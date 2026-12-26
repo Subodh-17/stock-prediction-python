@@ -1,7 +1,7 @@
 """
 main.py
 --------
-End-to-end pipeline for the Multi-AI Stock Prediction Ensemble:
+End-to-end pipeline for the Stock Prediction Research Workstation:
 
   1. Fetch historical stock data (yfinance, with Upstox/Groww fallback for
      Indian stocks)
@@ -36,7 +36,7 @@ from ensemble import AllModelsFailedError
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Multi-AI Stock Prediction Ensemble")
+    parser = argparse.ArgumentParser(description="Stock Prediction Research Workstation")
     parser.add_argument("--ticker", type=str, default=config.TICKER)
     parser.add_argument("--period", type=str, default=config.PERIOD)
     parser.add_argument("--epochs", type=int, default=config.LSTM_EPOCHS)
@@ -85,7 +85,7 @@ def main():
                       f"lookback={c['lookback']:3d} saved={c['saved_at']}")
         return None
 
-    print(f"\n{'=' * 60}\nMulti-AI Stock Prediction Ensemble -- {args.ticker}\n{'=' * 60}\n")
+    print(f"\n{'=' * 60}\nStock Prediction Research Workstation -- {args.ticker}\n{'=' * 60}\n")
 
     weighting_mode = "dynamic" if args.dynamic_weights else None
     result = pipeline.run_pipeline(

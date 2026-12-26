@@ -1,16 +1,18 @@
-# Multi-AI Stock Prediction & Trading Ensemble (Python)
+# Stock Prediction Research Workstation (Python)
 
-A research tool that produces a next-day closing-price forecast from three sources and can turn the
-forecast into a BUY / SELL / HOLD decision:
+A research tool that forecasts the next daily close of a stock, shows how that forecast did against the simplest possible
+guess ("tomorrow = today"), and can turn it into a BUY / SELL / HOLD decision on a simulated paper account.
 
-1. **Linear Regression** on lagged prices and simple technical features.
-2. **LSTM** trained on 30-day windows of price history (predicts the next-day return by default).
-3. **LLM panel** (Claude, ChatGPT, Gemini, Grok, DeepSeek, plus optional free-tier providers): each is asked
-   for a direction, rough % change and confidence. Every response is validated; malformed or implausible
-   answers are dropped, and one provider failing never breaks a run.
+**The forecast is an LSTM neural network alone.** In [the recorded comparison](docs/V20_1_MODEL_INVESTIGATION.md) (4 US stocks,
+99 days) no model here beat the simple guess, so treat every forecast as an experiment. Two other sources are available but
+have weight 0 in the forecast unless you change it:
 
-The decision is executed against a **simulated paper broker by default**. Real orders through Upstox or
-Groww are possible only after deliberate configuration (see [Trading and live-order safety](#trading-and-live-order-safety)).
+- **Linear Regression** on lagged prices and simple technical features. Shown in Model Evaluation for comparison.
+- **LLM panel** (Claude, ChatGPT, Gemini, Grok, DeepSeek and optional free providers) for research commentary. Each answer is
+  validated, malformed ones are dropped, and one provider failing never breaks a run.
+
+Decisions run against a **simulated paper broker**. Real orders through Upstox or Groww are switched off, and are possible only
+after deliberate configuration (see [Trading and live-order safety](#trading-and-live-order-safety)).
 
 > **Not financial advice.** Nothing in this project can predict the market. LR and the LSTM are fit to past
 > prices; the LLM panel is qualitative opinion. Backtests are simulations over held-out history under stated
@@ -29,6 +31,7 @@ Groww are possible only after deliberate configuration (see [Trading and live-or
 | Watchlist condition alerts (price, RSI, SMA/EMA crosses, Bollinger breakouts, volume vs average; completed daily bars, evaluated on request), saved screener presets, screener CSV export, workstation backup/restore | Implemented; offline unit, API and Playwright tests. Alerts are read-only and never place orders; there is no background scheduler |
 | Portfolio Intelligence (read-only analytics of the paper portfolio: holdings, P&L, allocation, concentration, hypothetical risk of today's weights, benchmark comparison, actual performance when the trade log reconciles) | Implemented; offline numerical, API and Playwright tests. Paper portfolio only; no currency conversion |
 | Research Workspace (provider fundamentals with period/basis/source, rule-based technical context, research notes, structured theses with revision history, snapshots, comparison of 2–4 symbols, watchlist research status) | Implemented; offline unit, API and Playwright tests. Yahoo fundamentals (unofficial); no FX conversion; research notes are local files (not durable on the Render free plan) |
+| Cosmic Market Insights: optional astrology page for entertainment, with an optional birth profile | Off by default (`COSMIC_ENABLED=true` switches it on). Planet positions checked against NASA JPL Horizons. Not a financial signal, and isolated from every financial calculation. See [docs/COSMIC_INSIGHTS.md](docs/COSMIC_INSIGHTS.md) |
 | Paper trading (portfolio file, risk limits, audit log, thread-safe atomic persistence) | Implemented and tested |
 | Live trading via Upstox / Groww (CLI and classic web flow only) | Implemented **behind opt-in gates**; tested only against mock brokers. **Never exercised against a real broker account by this project's tests** |
 | Live-order idempotency, server-side confirmations, explicit order states, operator reconciliation | Implemented (this release); mock-broker tested |
@@ -59,14 +62,17 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 ├── alerts.py screener_presets.py json_store.py workstation_backup.py   alerts, presets, shared JSON store, backup
 ├── portfolio_analytics.py   read-only portfolio intelligence (metrics contract: docs/SPRINT5_PORTFOLIO_INTELLIGENCE.md)
 ├── fundamentals.py research_store.py research_workspace.py   research workspace (docs/SPRINT6_RESEARCH_INTELLIGENCE.md)
+├── cosmic/                  astrology for entertainment; may not import, or be imported by, any financial module
 ├── trading/
 │   ├── signal_generator.py  risk_manager.py  trade_log.py
 │   ├── trade_executor.py    the only code path that can place an order
 │   ├── order_ledger.py      live-order idempotency ledger + operator CLI
 │   └── brokers/             base_broker.py, paper_broker.py, upstox_broker.py, groww_broker.py
-├── webapp/                  app.py (classic routes, CSRF, live gates), api_v2.py, templates/, static/
-├── public/                  static mirror of the workstation shell (Vercel frontend)
+├── webapp/                  app.py (classic routes, CSRF, live gates), api_v2.py, cosmic_api.py, templates/, static/
+├── public/                  static mirror of the workstation shell; public/demo/ is the read-only demo Vercel serves
 ├── wsgi.py  render.yaml  Procfile  vercel.json      deployment (single gunicorn worker, 4 threads)
+├── scripts/export_demo.py   records public/demo/ from invented prices
+├── scripts/restore_drill.py  proves that a backup can be restored, in a temporary folder
 ├── scripts/verify_deploy_parity.py   read-only check that Render and Vercel serve a given release commit
 ├── tests/                   pytest suite + script-style tests
 └── docs/                    API.md, METHODOLOGY.md, version change logs
@@ -74,22 +80,21 @@ data_sources/ (yfinance -> Upstox -> Groww, retries)  ->  data_loader.py (leakag
 
 ## Setup
 
-Python 3.11 (CI) or 3.12 (the Linux dependency lock). From the repository root:
+Python 3.11 (CI and Render deployment runtime). From the repository root:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate                 # Windows: .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt -r webapp/requirements.txt
-pip install -r requirements-dev.txt       # to run the tests
+pip install -r requirements-full-local.txt -r webapp/requirements.txt -c requirements-constraints-py311.txt
+pip install -r requirements-dev.txt -c requirements-constraints-py311.txt   # to run the tests
 cp .env.example .env                      # Windows: Copy-Item .env.example .env
 ```
 
-`requirements-lock.txt` / `requirements-dev-lock.txt` pin the verified Linux set;
-`requirements-lock-windows-py311-legacy.txt` is an older Windows lock. See `docs/V18_CHANGES.md` for details.
+`requirements-constraints-py311.txt` pins the verified Python 3.11 runtime/CI constraint set used by both Render (`render.yaml`) and GitHub Actions (`.github/workflows/ci.yml`). `requirements-lock.txt` / `requirements-dev-lock.txt` remain for CPython 3.12 / Linux (`numpy==2.5.4`, which requires Python >=3.12); `requirements-lock-windows-py311-legacy.txt` is the legacy V16 Windows snapshot.
 
 ## Configuration
 
-All settings are environment variables read by `config.py`; every one is documented in `.env.example`.
+All settings are environment variables read by `config.py`; `.env.example` documents most of them.
 No key is required for paper trading on yfinance data with `--skip-llm`.
 
 | Setting | Default | Purpose |
@@ -101,15 +106,17 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `MAX_POSITION_PCT` / `MAX_ORDER_VALUE` / `MAX_TRADES_PER_DAY` | 0.10 / 10000 / 5 | Always-on risk limits |
 | `STOP_LOSS_PCT`, `TAKE_PROFIT_PCT`, `MAX_PORTFOLIO_EXPOSURE_PCT`, `DAILY_LOSS_LIMIT_PCT` | 0 (off) | Optional limits (paper broker only for stop-loss/take-profit/daily loss) |
 | `DUPLICATE_ORDER_WINDOW_SECONDS` | 60 | Refuse an identical live order acknowledged within this window |
-| `LIVE_ORDER_LEDGER_PATH` | `.live_order_ledger.json` | Live-order ledger (see below) |
+| `LIVE_ORDER_LEDGER_PATH` | `.live_order_ledger.json` in `WORKSTATION_DATA_DIR` | Live-order ledger (see below) |
 | `LIVE_CONFIRMATION_TTL_SECONDS` | 300 | Lifetime of a web live-trade confirmation |
 | `LIVE_IDEMPOTENCY_KEY_TTL_SECONDS` / `LIVE_PENDING_STALE_SECONDS` | 86400 / 120 | Key expiry; when an in-flight order is presumed interrupted |
-| `PAPER_PORTFOLIO_PATH` / `TRADE_LOG_PATH` | `.paper_portfolio.json` / `outputs/trade_log.csv` | Local state |
-| `WORKSTATION_DATA_DIR` | empty (working directory) | Folder for the watchlist, preset and alert files. Point it at a persistent disk in production |
+| `PAPER_PORTFOLIO_PATH` / `TRADE_LOG_PATH` / `AI_MONTHLY_SPEND_PATH` | in `WORKSTATION_DATA_DIR`: `.paper_portfolio.json` / `outputs/trade_log.csv` / `.ai_monthly_spend.json` | Per-file override. A value here wins over the folder, so leave these unset on a server with a persistent disk |
+| `WORKSTATION_DATA_DIR` | empty (working directory) | Folder for every saved file, including the paper portfolio, trade log, live-order ledger and AI spend. Point it at a persistent disk in production |
 | `WORKSTATION_STORAGE_DURABLE` | empty (unknown) | `true` once that folder is on persistent storage; `false` forces the "not persistent" warning |
 | `WATCHLIST_PATH` / `SCREENER_PRESETS_PATH` / `ALERTS_PATH` | in `WORKSTATION_DATA_DIR`: `.watchlists.json` / `.screener_presets.json` / `.alerts.json` | Per-file override |
 | `WATCHLIST_MAX_LISTS` / `WATCHLIST_MAX_SYMBOLS` / `SCREENER_MAX_PRESETS` | 20 / 50 / 50 | Store limits |
 | `RESEARCH_PATH` / `RESEARCH_MAX_BYTES` | `.research.json` in `WORKSTATION_DATA_DIR` / 1000000 | Research notes, theses and snapshots (one JSON document, included in the backup) and its size cap |
+| `COSMIC_ENABLED` | false | Shows the astrology page (entertainment only). When off there is no link and `/api/v2/cosmic*` answers 404 |
+| `COSMIC_PROFILE_PATH` | `.cosmic_profile.json` in `WORKSTATION_DATA_DIR` | Optional birth profile. Private: written only after consent and never part of a backup |
 | `FUNDAMENTALS_TTL_SECONDS` / `FUNDAMENTALS_DEGRADED_TTL_SECONDS` / `FUNDAMENTALS_FAILURE_TTL_SECONDS` / `FUNDAMENTALS_CONCURRENCY` | 43200 / 1800 / 120 / 3 | Fundamentals cache, shorter cache when the provider summary was unavailable, failure back-off, provider calls in flight |
 | `RESEARCH_MAX_NOTES` / `_PER_SYMBOL` / `RESEARCH_MAX_THESES` / `_PER_SYMBOL` / `RESEARCH_MAX_REVISIONS` / `RESEARCH_COMPARE_MAX_SYMBOLS` | 1000 / 200 / 200 / 20 / 50 / 4 | Research limits |
 | `PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT` | 0 | Default annual risk-free rate for Portfolio Intelligence Sharpe ratios (a request may pass `rf`) |
@@ -117,10 +124,14 @@ No key is required for paper trading on yfinance data with `--skip-llm`.
 | `SCREENER_MAX_SYMBOLS` / `SCREENER_MAX_FETCHES` / `SCREENER_CONCURRENCY` / `SCREENER_SCAN_DEADLINE_SECONDS` | 50 / 30 / 3 / 90 | Screener request limits (symbols per scan, new downloads per scan, downloads in flight, time limit) |
 | `SCREENER_CUSTOM_UNIVERSE` | empty | Optional operator-defined universe (comma-separated symbols, capped at `SCREENER_MAX_SYMBOLS`) |
 | `WEBAPP_SECRET_KEY` | random per process | Required (32+ chars) in production; `wsgi.py` refuses to start otherwise |
+| `CORS_ALLOWED_ORIGINS` | empty | Other addresses that may call the API, comma-separated. Scheme, host and port must match exactly; no scheme means `https` |
+| `WEBAPP_PROXY_HOPS` | 1 | Proxies of the host itself that add to `X-Forwarded-For` (production only). See `docs/DEPLOYMENT_AND_RECOVERY.md` before changing it |
+| `WEBAPP_AUTH_ENABLED` | `false` locally / `true` in production | Enforces session/API-key auth across UI and `/api/*` when active |
+| `WEBAPP_ADMIN_PASSWORD_HASH` | empty | Werkzeug `scrypt`/`pbkdf2` password hash (Render `sync: false`); required in production when auth is enabled (`wsgi.py` refuses missing or malformed hashes) |
 
 Local state files (`.env`, `.paper_portfolio.json`, `.live_order_ledger.json`, `.watchlists.json`,
-`.screener_presets.json`, `.alerts.json`, broker token caches, `outputs/`, `checkpoints/`) are git-ignored and must never be
-committed.
+`.screener_presets.json`, `.alerts.json`, `.research.json`, `.cosmic_profile.json`, broker token caches, `outputs/`,
+`checkpoints/`) are git-ignored and must never be committed. Neither must a downloaded backup or a password hash.
 
 ## Usage
 
@@ -130,6 +141,8 @@ python main.py --ticker AAPL --walk-forward --dynamic-weights --backtest
 python trade.py --ticker AAPL --skip-llm                      # forecast, then paper-trade the signal
 python webapp/app.py                                          # http://127.0.0.1:5000
 ```
+
+New to the app? Start with the [user guide](docs/USER_GUIDE.md).
 
 The web app serves the **Quant Workstation** at `/` (market overview, research, watchlists, market screener, forecast
 lab, evaluation, backtesting, AI research, paper portfolio, risk, health, settings, alerts) backed by `/api/v2/*`, plus the classic
@@ -215,8 +228,8 @@ restart or idle spin-down — such as the current Render **free** web service, w
 are lost with the disk. The app says so (Settings → *Workstation data & backup*, and a warning on Watchlists and Alerts)
 and offers **Download backup / Restore backup** of exactly these stores (since Sprint 6 also the research notes, theses and snapshots). To make them durable without code
 changes: move the Render service to a paid instance, attach a persistent disk (e.g. mounted at `/var/data`) and set
-`WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; existing files in the working directory are copied
-there on first use. `render.yaml` is unchanged in this release because a disk requires a paid plan.
+`WORKSTATION_DATA_DIR=/var/data` and `WORKSTATION_STORAGE_DURABLE=true`; this also moves the paper portfolio, trade log,
+live-order ledger and AI spend counter there. Existing files in the working directory are copied on first use. `render.yaml` remains on the free plan (no persistent disk added; updated for `autoDeployTrigger: 'off'`, `WEBAPP_ADMIN_PASSWORD_HASH`, and `-c requirements-constraints-py311.txt`).
 
 ## Portfolio Intelligence
 
@@ -258,24 +271,36 @@ Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGE
 
 ## Deployment
 
-- **Live Demo Frontend (Vercel):** [https://stockpredictionpython.vercel.app](https://stockpredictionpython.vercel.app) (`HTTP 200` on `2026-12-07`; not auto-linked to Git and static assets lag behind `main`).
-- **Live Demo API (Render):** `https://stock-prediction-python-api-ga16.onrender.com` (`/api/health` timed out after `25s` on `2026-12-07` due to free-tier cold start/inactivity; local disk resets on deploy/restart, so download backups in Settings first).
-- **Connect / Redeploy Vercel:** Connect the repository in the Vercel dashboard, or deploy an LF export of the release commit
-  (see [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGENCE.md#12a-release-procedure-frontend-and-backend)).
-- **Check both hosts with:** `python scripts/verify_deploy_parity.py --ref <sha>`.
-- **CI Status Note (`2026-12-07`):** On `main` (`04ce571`), the `Security, CSRF and route tests` job passes, while the full `pytest` suite reports 3 pre-existing failures (`1,618 passed, 11 skipped` in `tests/test_research_workspace.py` and `tests/test_sprint7_phase2_1b_quotes.py`); open PR `#2` (`fix/ci-quote-date-and-log-isolation`) resolves those 3 failures and passes both CI jobs.
+**Static demo.** `vercel.json` serves `public/demo/`, which needs no server: Overview, Instrument Research, Forecast Lab, Model
+Evaluation and Portfolio answer from recorded data. Every price is invented (Yahoo's may not be published), a banner says so on
+every page, and nothing can be saved. After changing the page or an API answer, record it again:
+`python scripts/export_demo.py`.
+
+The demo is at <https://stock-prediction-python.vercel.app/demo>. The full app on the same address is behind a sign-in, cannot
+make forecasts there (no TensorFlow on the free plan) and does not keep saved data; run it locally to use it.
+
+[docs/DEPLOYMENT_AND_RECOVERY.md](docs/DEPLOYMENT_AND_RECOVERY.md) covers the required settings, the checks before and
+after a deploy, rollback and restoring data. On the free Render plan every deploy erases the saved data, so back up and
+run the restore drill first:
+
+```bash
+python scripts/restore_drill.py path/to/backup.json     # restores into a temporary folder and compares
+python scripts/verify_deploy_parity.py --ref <commit>   # after a deploy: do both hosts serve this commit?
+```
 
 ## API overview
 
 Full request/response schemas and status codes: [`docs/API.md`](docs/API.md).
 
-- Legacy JSON API: `GET /api/health`, `POST /api/predict`, `POST /api/signal`, `POST /api/backtest`.
+- Checks: `GET /api/health` (the process is running) and `GET /api/ready` (storage, saved data and sign-in work). Every
+  answer carries an `X-Request-ID` that also appears in the server log.
+- Legacy JSON API: `POST /api/predict`, `POST /api/signal`, `POST /api/backtest`.
 - Workstation API (`/api/v2`): `meta`, `health`, `quote(s)`, `history`, `chart`, `chart/compare`,
   `chart/capabilities` (read-only), `watchlists` (CRUD), `screener/capabilities`, `screener/scan` (background job),
   `screener/result`, `screener/result.csv`, `screener/presets` (CRUD), `alerts` (CRUD, `evaluate` job, history),
   `workstation/storage`, `workstation/backup`, `workstation/restore`, `portfolio/analytics` (read-only), `news`, background `forecast` jobs
   (`/jobs/<id>`), calibrated `forecast/calibrated` and `backtest/calibrated`, `ai/*`, `portfolio`,
-  `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`.
+  `paper/order`, `paper/reset`, `risk`, `settings`, `auth/*`, `cosmic` (entertainment only, off by default).
 - State-changing requests from a browser need the CSRF token (`X-CSRF-Token`); see `tests/test_csrf_contract.py`.
 - **Paper orders only.** No HTTP JSON endpoint places live orders.
 
@@ -364,7 +389,11 @@ unreadable ledger blocks all live orders and is never overwritten.
 ### Paper portfolio
 
 `PaperBroker` writes are atomic (temp file + fsync + `os.replace`). Orders run check → fill → audit row
-under one process-wide lock. An unreadable portfolio file is refused, never overwritten. Details:
+under one process-wide lock. An unreadable portfolio file is refused, never overwritten.
+
+Every buy and sell pays `PAPER_TRANSACTION_COST_PCT` of its value (default 0.1%, the same as the backtest). The average
+price leaves the cost out. In the trade log, `order_value` is the cash that moved, cost included. An order placed while the
+market is closed still fills at the last price, and its message says so. Details:
 `trading/brokers/paper_broker.py` and [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
 ## Testing
@@ -382,7 +411,8 @@ python -m pytest tests/test_chart_analytics.py tests/test_chart_e2e.py   # chart
 python -m pytest tests/test_screener_watchlists.py tests/test_screener_e2e.py   # watchlists, screener, API, browser
 python -m pytest tests/test_alerts_presets_export.py tests/test_alerts_presets_e2e.py   # alerts, presets, CSV, backup
 python -m pytest tests/test_portfolio_analytics.py tests/test_portfolio_intelligence_e2e.py   # portfolio intelligence
-python webapp/test_app.py                          # classic web routes and live-trade gates (52 checks)
+python -m pytest tests/test_v25_platform_hardening.py tests/test_v25_cosmic.py tests/test_v25_ui_e2e.py   # readiness, restore drill, astrology, dashboard
+python webapp/test_app.py                          # classic web routes and live-trade gates (58 checks)
 python tests/test_trading.py                       # script-style trading checks
 python tests/test_brokers.py                       # Upstox/Groww request building, mocked
 ```
@@ -395,7 +425,7 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
 - Secrets live only in `.env` / environment and are redacted from logs, errors and exports (`security.py`,
   `logging_utils.py`). Upstream error bodies are redacted and truncated before display.
 - CSRF tokens on every state-changing browser request; exact-match CORS; `HttpOnly`, `SameSite=Lax` cookies;
-  restrictive CSP and `no-store` caching; 256 KB request cap; no file-upload routes.
+  restrictive CSP and `no-store` caching; 256 KB request cap (8.0 MB route override on `/api/v2/workstation/restore`); no file-upload routes.
 - Checkpoints are loaded without pickle and with Keras safe mode; names cannot escape the checkpoint directory.
 - Live-trading gates as above; the operator secret is compared in constant time and never stored.
   More detail: [docs/METHODOLOGY.md#security](docs/METHODOLOGY.md#security).
@@ -443,12 +473,17 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   disk (paid) or a backup restore is used. Storage is single-user and single-host.
 - Market-data and AI providers have not been verified against live endpoints by this repository's tests
   (`scripts/verify_providers.py` checks them with your own credentials).
-- The web app's operator secret is a single shared secret, not a user-account system. Do not expose the app
-  beyond localhost without an authenticating reverse proxy.
+- The web app has one shared administrator login and one operator secret for live orders, not user accounts. Anyone who can
+  reach a copy without sign-in can read your portfolio and notes, change them, and spend your AI budget. Sign-in is on
+  by default only in production (`FLASK_ENV=production` or `RENDER` set) and **off by default when you run it locally**. Do
+  not expose a local copy beyond localhost unless `WEBAPP_AUTH_ENABLED=true` and `WEBAPP_ADMIN_PASSWORD_HASH` are set, or an
+  authenticating reverse proxy is in front of it.
 
 ## Further documentation
 
 - [`docs/API.md`](docs/API.md): JSON API contract.
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), [`docs/DEPLOYMENT_AND_RECOVERY.md`](docs/DEPLOYMENT_AND_RECOVERY.md),
+  [`docs/COSMIC_INSIGHTS.md`](docs/COSMIC_INSIGHTS.md): using the app, hosting it, and the astrology page's privacy notes.
 - [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md): validation, LSTM target, ensemble and backtest methodology,
   security details, design notes, and the V17–V20 release notices.
 - `docs/V17_CHANGES.md` … `docs/V22_*`: per-version change logs and audits.

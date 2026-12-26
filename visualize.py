@@ -10,7 +10,6 @@ import os
 import matplotlib
 matplotlib.use("Agg")  # headless-safe backend
 import matplotlib.pyplot as plt
-import numpy as np
 
 import config
 

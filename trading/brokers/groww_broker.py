@@ -19,7 +19,6 @@ from a broker regardless of which one is in use.
 
 import requests
 
-import config
 import security
 from data_sources.groww_source import get_access_token
 from .base_broker import BaseBroker

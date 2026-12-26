@@ -1,0 +1,65 @@
+/* Cosmic Market Insights. Its own look (an engraved brass sky wheel on night indigo, almanac serif) so nobody mistakes it for
+   the analytical pages. Layout, panels, buttons and tables come from ws.css; everything here is scoped to .cz. */
+.cz {
+  color-scheme: dark;
+  --cz-ground: #14143a; --cz-ink: #ece9ff; --cz-soft: #b9b4e6; --cz-brass: #e0bd6a; --cz-line: #5d5aa0;
+  --cz-easy: #7fd6c6; --cz-hard: #ff9db0; --cz-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+:root[data-theme="light"] .cz {
+  color-scheme: light;
+  --cz-ground: #e9e8fb; --cz-ink: #201d52; --cz-soft: #4b4789; --cz-brass: #7a5510; --cz-line: #8d89c7;
+  --cz-easy: #0b6b5d; --cz-hard: #a8213f;
+}
+.cz h1 { font-family: var(--cz-serif); font-size: 28px; font-weight: 600; letter-spacing: 0; }
+.cz h3 { font-size: 13px; margin: 16px 0 6px; color: var(--tx); }
+.cz p { margin: 0 0 10px; max-width: 72ch; }
+.cz p.cz-disclaimer { max-width: none; padding: 14px 16px; margin: 0 0 14px; border: 2px solid var(--warn); border-radius: var(--r); background: var(--amber-dim); color: var(--tx); font-size: 14px; line-height: 1.55; }
+
+.cz-hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 28px; align-items: center; padding: 24px; margin-bottom: 14px; background: var(--cz-ground); color: var(--cz-ink); border: 1px solid var(--cz-line); border-radius: var(--r-lg); }
+.cz-hero h2 { font: 600 26px/1.25 var(--cz-serif); color: var(--cz-ink); margin: 0 0 10px; letter-spacing: 0; }
+.cz-hero p { font-size: 14px; line-height: 1.6; }
+.cz-hero .dim, .cz-hero label { color: var(--cz-soft); }
+.cz-hero .cz-stamp { font-size: 12px; margin: 14px 0 0; }
+.cz-hero .fld { margin: 16px 0 12px; max-width: 260px; }
+.cz-hero .empty { background: transparent; color: var(--cz-soft); }
+.cz-sky { min-height: 300px; display: grid; place-items: center; min-width: 0; }
+.cz .cz-lead { font: 400 18px/1.5 var(--cz-serif); }
+
+.cz-wheel { width: 100%; max-width: 540px; height: auto; display: block; }
+.cz-key { font-size: 12px; margin: 10px 0 0; text-align: center; }
+.cz-ring { fill: none; stroke: var(--cz-brass); stroke-width: 1.2; }
+.cz-tick, .cz-cusp { stroke: var(--cz-brass); stroke-width: .8; }
+.cz-tick { opacity: .6; }
+.cz-sign { fill: var(--cz-brass); font: 22px "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", "Noto Sans Symbols", sans-serif; }
+.cz-body, .cz-natal, .cz-glyph { font-family: "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", "Noto Sans Symbols", sans-serif; }
+.cz-body { fill: var(--cz-ink); font-size: 21px; }
+.cz-natal { fill: var(--cz-soft); font-size: 15px; }
+.cz-asc { stroke: var(--cz-ink); stroke-width: 2; }
+.cz-aspect { stroke: var(--cz-soft); stroke-width: 1.4; }
+.cz-aspect.cz-flowing { stroke: var(--cz-easy); }
+.cz-aspect.cz-tense { stroke: var(--cz-hard); stroke-dasharray: 6 4; }
+.cz-glyph { display: inline-block; width: 1.5em; font-size: 15px; }
+
+.cz-week { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cz-day { display: flex; flex-direction: column; gap: 4px; padding: 4px 12px; border-left: 1px solid var(--line); font-size: 13px; }
+.cz-day:first-child { border-left: 0; padding-left: 0; }
+.cz-mood { font: 600 17px var(--cz-serif); }
+.cz-list { margin: 0; padding-left: 18px; line-height: 1.6; }
+.cz-method { margin: 0; line-height: 1.55; }
+.cz-method dt { font-weight: 600; }
+.cz-method dd { margin: 0 0 10px; color: var(--mut); }
+.cz-form { display: flex; flex-direction: column; gap: 12px; }
+.cz-form p, .cz-why { margin: 0; }
+.cz-why { color: var(--mut); font-size: 12px; line-height: 1.5; }
+.cz-form .inp:not([type="checkbox"]), .cz-form .sel { width: 100%; min-width: 0; }
+.cz-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cz-consent { align-items: flex-start; font-size: 13px; }
+.cz-delete { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+@media (max-width: 1100px) { .cz-hero { grid-template-columns: 1fr; } }
+@media (max-width: 860px) {
+  .cz-hero { padding: 14px; gap: 12px; }
+  .cz-week { grid-template-columns: 1fr; }
+  .cz-day { display: grid; grid-template-columns: 1fr 1fr; padding: 8px 0; border-left: 0; border-top: 1px solid var(--line); }
+  .cz-day:first-child { border-top: 0; }
+}

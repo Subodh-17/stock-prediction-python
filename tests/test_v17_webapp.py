@@ -48,8 +48,8 @@ def test_every_page_and_asset_renders(env):
     assert "Run Prediction" in html and 'name="ticker"' in html and 'name="csrf-token"' in html
     for href in re.findall(r'href="#/(\w+)"', html):
         assert href in {"overview", "research", "workspace", "watchlists", "screener", "alerts", "forecast", "evaluation",
-                        "backtest", "ai", "portfolio", "intelligence", "risk", "health", "settings"}
-    assert len(set(re.findall(r'href="#/(\w+)"', html))) == 15      # Sprint 3: 2 views; Sprint 4: Alerts; Sprint 5: Portfolio Intelligence; Sprint 6: Research Workspace
+                        "backtest", "ai", "portfolio", "intelligence", "risk", "cosmic", "health", "settings"}
+    assert len(set(re.findall(r'href="#/(\w+)"', html))) == 16      # Sprint 3: 2 views; Sprint 4: Alerts; Sprint 5: Portfolio Intelligence; Sprint 6: Research Workspace; V25: Cosmic Insights
     js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
     for view in set(re.findall(r'href="#/(\w+)"', html)):
         assert f"VIEWS.{view} =" in js, f"nav link #{view} has no implementation"
@@ -194,7 +194,7 @@ def test_paper_order_uses_fresh_quote_and_is_labelled_simulated(env):
     j = r.get_json()
     assert r.status_code == 200 and j["simulated"] is True and j["price_used"] == 50.0 and j["quote_provider"] == "yahoo"
     p = c.get("/api/v2/portfolio").get_json()
-    assert "PAPER" in p["kind"] and p["positions"][0]["quantity"] == 10 and p["cash"] == pytest.approx(100000 - 500)
+    assert "PAPER" in p["kind"] and p["positions"][0]["quantity"] == 10 and p["cash"] == pytest.approx(100000 - 500 - 0.50)   # 0.1% trading cost
     assert p["live_account"]["connected_via_this_ui"] is False
 
 

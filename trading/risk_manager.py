@@ -159,6 +159,50 @@ def check_daily_loss_limit(portfolio_value_now: float, portfolio_value_day_start
         )
 
 
+def paper_portfolio_value(broker, symbol: str, price: float, held_quotes: dict) -> tuple:
+    """(cash + every holding at its current price, value already held in `symbol`).
+
+    Raises RiskLimitError when a holding has no usable quote or state values are non-finite:
+    a limit measured against a guessed or NaN total is not a limit.
+    """
+    import math
+    import portfolio_analytics as pa
+    if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+        raise RiskLimitError(f"No usable price for {symbol}, so the portfolio limits cannot be checked. Try again later.")
+    cash = broker.get_available_capital()
+    if isinstance(cash, bool) or not isinstance(cash, (int, float)) or not math.isfinite(cash):
+        raise RiskLimitError("Paper cash balance is invalid, so the portfolio limits cannot be checked.")
+    same_value = other_value = 0.0
+    for sym, qty in broker.state["holdings"].items():
+        if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not math.isfinite(qty):
+            raise RiskLimitError(f"Invalid holding quantity for {sym}, so the portfolio limits cannot be checked.")
+        if qty <= 0:
+            continue
+        if pa._same_holding(sym, {symbol}, symbol):
+            same_value += qty * float(price)
+        elif pa.is_usable_quote(held_quotes.get(sym)):
+            other_value += qty * float(held_quotes[sym]["price"])
+        else:
+            raise RiskLimitError(f"No usable price for {sym}, so the portfolio limits cannot be checked. Try again later.")
+    return cash + same_value + other_value, same_value
+
+
+def check_paper_buy_limits(broker, symbol: str, price: float, quantity: int, held_quotes: dict,
+                           refuse_on_exit_trigger: bool = False):
+    """The optional portfolio limits, applied to every paper BUY whichever route it came from."""
+    if refuse_on_exit_trigger:
+        trigger = check_stop_loss_take_profit(broker.get_avg_entry_price(symbol), price)
+        if trigger:
+            raise RiskLimitError(f"{trigger} has been reached for {symbol}: sell the position before buying more.")
+    if config.DAILY_LOSS_LIMIT_PCT <= 0 and config.MAX_PORTFOLIO_EXPOSURE_PCT <= 0:
+        return
+    total, existing = paper_portfolio_value(broker, symbol, price, held_quotes)
+    if config.DAILY_LOSS_LIMIT_PCT > 0:
+        # shortcut: "today's start" is the value at the first BUY attempt of the day, record it at the open if a scheduler is added.
+        check_daily_loss_limit(total, broker.get_day_start_value(total))
+    check_portfolio_exposure(quantity * price, existing, total)
+
+
 def validate_order(quantity: int, current_price: float, available_capital: float,
                     action: str = "BUY", held_quantity: float = 0,
                     max_position_pct: float = None, max_order_value: float = None):

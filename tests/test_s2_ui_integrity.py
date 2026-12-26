@@ -10,6 +10,7 @@ Root causes pinned here (all observed in a real browser before the fix):
   * The UI carried a third-party brand ("Bloomberg Edition") as its product name.
   * The Vercel copy (public/) and the Flask copy (webapp/static) are maintained by hand and must not drift.
 """
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -19,7 +20,6 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-STATIC_FILES = ["ws.js", "ws.css", "style.css", "tokens.css", "theme-init.js", "job_poll.js"]
 PAGES = [ROOT / "public" / "index.html", ROOT / "webapp" / "templates" / "workstation.html"]
 WS_JS = ROOT / "public" / "static" / "ws.js"
 
@@ -28,11 +28,29 @@ def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", STATIC_FILES)
-def test_vercel_and_flask_static_copies_are_identical(name):
-    a, b = ROOT / "public" / "static" / name, ROOT / "webapp" / "static" / name
-    assert a.exists() and b.exists(), name
-    assert _read(a).replace("\r\n", "\n") == _read(b).replace("\r\n", "\n"), f"{name} drifted between public/ and webapp/static/"
+TEXT_SUFFIXES = {".js", ".css", ".html", ".json", ".svg", ".txt", ".map"}
+
+
+def _tree_digests(root: Path) -> dict:
+    """SHA-256 of every file under root, keyed by its relative path. Text files are hashed with CRLF folded to LF,
+    which is the Git blob that ships: a Windows checkout (autocrlf) would otherwise differ from CI for no reason."""
+    out = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            data = p.read_bytes()
+            out[p.relative_to(root).as_posix()] = hashlib.sha256(
+                data.replace(b"\r\n", b"\n") if p.suffix.lower() in TEXT_SUFFIXES else data).hexdigest()
+    return out
+
+
+def test_vercel_and_flask_static_trees_are_identical():
+    # V24 T2 (AC-FE-01): every file, not a hand-kept list, so a file added to one copy only is caught too.
+    pub, fla = _tree_digests(ROOT / "public" / "static"), _tree_digests(ROOT / "webapp" / "static")
+    assert "ws.js" in pub, "public/static/ws.js missing: wrong ROOT?"
+    assert sorted(pub) == sorted(fla), {"only in public/static": sorted(set(pub) - set(fla)),
+                                        "only in webapp/static": sorted(set(fla) - set(pub))}
+    drifted = sorted(name for name in pub if pub[name] != fla[name])
+    assert not drifted, f"drifted between public/static and webapp/static: {drifted}"
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)

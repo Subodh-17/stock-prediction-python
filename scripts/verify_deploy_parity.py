@@ -1,8 +1,8 @@
 """
 verify_deploy_parity.py -- check that production serves a given release (read-only; GET requests only).
 
-Why: Render deploys `main` from GitHub automatically, but the Vercel project for the static frontend is NOT connected to
-the repository (no Vercel check or deployment record exists on any commit), so a push does not update it. A release is
+Why: the frontend (Vercel) and the API (Render) are deployed separately, so one can be updated without the other. On
+2026-12-25 neither was hosted and both addresses below answered 404: replace them when the new hosts exist. A release is
 live only when BOTH hosts serve the release commit's files. Deployed bytes are compared with the Git blobs of that commit
 (LF line endings), not with the working tree (which may be checked out with CRLF).
 
@@ -21,16 +21,21 @@ import subprocess
 import sys
 import urllib.request
 
-VERCEL = "https://stockpredictionpython.vercel.app"
-RENDER = "https://stock-prediction-python-api-ga16.onrender.com"
+VERCEL = "https://stock-prediction-python.vercel.app"
+RENDER = "https://stock-prediction-python-api-wxbu.onrender.com"
 # (host label, URL path, file in the repository at the release commit)
 FILES = (
     ("vercel", "/", "public/index.html"),
     ("vercel", "/static/ws.js", "public/static/ws.js"),
     ("vercel", "/static/ws.css", "public/static/ws.css"),
     ("vercel", "/static/theme-init.js", "public/static/theme-init.js"),
+    ("vercel", "/static/cosmic.js", "public/static/cosmic.js"),
+    ("vercel", "/static/cosmic.css", "public/static/cosmic.css"),
     ("render", "/static/ws.js", "webapp/static/ws.js"),
     ("render", "/static/ws.css", "webapp/static/ws.css"),
+    ("render", "/static/theme-init.js", "webapp/static/theme-init.js"),
+    ("render", "/static/cosmic.js", "webapp/static/cosmic.js"),
+    ("render", "/static/cosmic.css", "webapp/static/cosmic.css"),
 )
 
 
@@ -67,6 +72,8 @@ def main(argv=None) -> int:
     ap.add_argument("--render", default=RENDER)
     ap.add_argument("--require-auth", action="store_true",
                     help="fail if /api/v2/auth/status reports auth_enabled=false")
+    ap.add_argument("--require-commit", action="store_true",
+                    help="fail if /api/health commit does not match git rev-parse --ref")
     a = ap.parse_args(argv)
     sha = subprocess.run(["git", "rev-parse", a.ref], check=True, capture_output=True, text=True).stdout.strip()
     hosts = {"vercel": a.vercel.rstrip("/"), "render": a.render.rstrip("/")}
@@ -83,10 +90,14 @@ def main(argv=None) -> int:
     for host in hosts:
         h_status, h_body = _get(hosts[host] + "/api/health")
         h_json = _json_dict(h_body)
-        h_ok = h_status == 200 and h_json is not None and h_json.get("status") == "ok"
+        h_commit = (h_json or {}).get("commit")
+        commit_ok = (not a.require_commit) or (isinstance(h_commit, str) and h_commit == sha)
+        h_ok = h_status == 200 and h_json is not None and h_json.get("status") == "ok" and commit_ok
         ok &= h_ok
-        rows.append({"host": host, "path": "/api/health", "http": h_status, "expected": "200 + ok",
-                     "served": "ok" if h_ok else "-", "match": h_ok})
+        served_health = (f"ok ({h_commit[:12]})" if isinstance(h_commit, str) else "ok") if h_ok else (f"commit={h_commit}" if h_commit and not commit_ok else "-")
+        rows.append({"host": host, "path": "/api/health", "http": h_status,
+                     "expected": f"200 + {sha[:12]}" if a.require_commit else "200 + ok",
+                     "served": served_health, "match": h_ok})
 
         a_status, a_body = _get(hosts[host] + "/api/v2/auth/status")
         a_json = _json_dict(a_body)

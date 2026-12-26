@@ -22,6 +22,12 @@ import numpy as np
 import config
 
 
+def model_label(weights: dict) -> str:
+    """Name what produced the headline number: only the models whose weight is above zero."""
+    names = {"linear_regression": "Linear Regression", "lstm": "LSTM", "llm_panel": "AI panel"}
+    return " + ".join(n for k, n in names.items() if (weights.get(k) or 0) > 0) or "No model"
+
+
 def blend_llm_panel(llm_results: list, current_price: float) -> dict:
     """
     Combines individual LLM predictions into one panel estimate.

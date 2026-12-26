@@ -22,7 +22,7 @@ environment:
 
 In short: seeding here makes runs *reproducible in practice* for the LR and
 LSTM models on CPU (the default environment for this project, given
-tensorflow-cpu in requirements.txt), not a formal determinism guarantee.
+tensorflow-cpu in requirements-full-local.txt), not a formal determinism guarantee.
 """
 
 import os

@@ -42,40 +42,30 @@ Causal & Integrity Guarantees:
   - Test observations are never seen during model training, calibration, or threshold scaling.
 """
 
-from abc import ABC, abstractmethod
-import copy
 from dataclasses import dataclass, field
-import datetime
 import math
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import warnings
 
 import numpy as np
 import pandas as pd
 import scipy.stats as stats
-from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
-    confusion_matrix,
     log_loss,
     precision_recall_fscore_support,
 )
 
-import data_loader
 from data_loader import (
     compute_directional_targets,
     reconstruct_price_from_log_return,
-    STATIONARY_LR_FEATURE_COLUMNS,
 )
 from models.regularized_regression import (
     BaseLogReturnEstimator,
     RidgeLogReturnPredictor,
-    ElasticNetLogReturnPredictor,
-    ZeroReturnBaseline,
-    HistoricalMeanReturnBaseline,
 )
 from models.directional_classification import (
     BaseDirectionalClassifier,
@@ -1131,8 +1121,6 @@ def walk_forward_ensemble_evaluation(
         # 2. Standalone RidgeCV
         ridge = RidgeLogReturnPredictor(purge_gap=purge_gap)
         ridge.fit(X_tr, y_tr_ret, feature_names=feature_names)
-        pred_tr_ridge = ridge.predict_log_return(X_tr)
-        sigma_err = float(np.std(y_tr_ret - pred_tr_ridge, ddof=1)) if len(y_tr_ret) > 1 else 0.01
 
         pred_val_ridge = ridge.predict_log_return(X_val)
         ridge_rmse = float(np.sqrt(np.mean((y_val_ret - pred_val_ridge) ** 2)))

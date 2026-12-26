@@ -25,9 +25,13 @@
 </div>
 {% endif %}
 
+<div class="callout {{ 'info' if r.evaluation and r.evaluation.beats_naive else 'warn' }}">
+    <strong>{{ r.evaluation.verdict if r.evaluation else "This forecast could not be compared with naive (tomorrow's close = today's close)." }}</strong>
+</div>
+
 <p class="lede">
     Current price: <strong>{{ "%.2f"|format(r.final_ensemble.current_price) }}</strong>
-    &nbsp;&middot;&nbsp; Predicted next: <strong>{{ "%.2f"|format(r.final_ensemble.final_predicted_price) }}</strong>
+    &nbsp;&middot;&nbsp; {{ r.model_label or "Model" }} forecast for the next close: <strong>{{ "%.2f"|format(r.final_ensemble.final_predicted_price) }}</strong>
     ({{ "%+.2f"|format(r.final_ensemble.predicted_pct_change) }}%)
 </p>
 
@@ -148,7 +152,7 @@
 <div class="callout {{ 'warn' if not r.evaluation.beats_naive else 'info' }}">
     <strong>Statistical Verdict:</strong> {{ r.evaluation.conclusion }}
     {% if not r.evaluation.beats_naive %}
-    <br><span class="hint">Neither the individual models nor the ensemble achieved a statistically significant improvement over naive persistence at 99% bootstrap confidence on this held-out period. Statistical uncertainty is not guaranteed future accuracy or profitability.</span>
+    <br><span class="hint">The forecast shown did not achieve a statistically significant improvement over naive persistence at 99% bootstrap confidence on this held-out period. Statistical uncertainty is not guaranteed future accuracy or profitability.</span>
     {% endif %}
 </div>
 {% endif %}

@@ -384,17 +384,14 @@ def run_backtest(dates, actual_prices, predicted_prices,
         sharpe_ratio = float((np.mean(daily_returns) - daily_rf) / np.std(daily_returns)
                               * np.sqrt(config.TRADING_DAYS_PER_YEAR))
 
-    # Sortino ratio: like Sharpe, but only penalizes DOWNSIDE volatility
-    # (the standard deviation of negative daily returns), since an
-    # investor generally doesn't mind upside volatility -- only the risk of
-    # loss. Undefined (None) when there are no negative daily returns at
-    # all in the sample (nothing to divide by).
+    # Sortino ratio: like Sharpe, but divided by the downside deviation: the root mean square of the shortfalls below the
+    # risk-free rate, over ALL days (days without a shortfall count as zero). None when no day fell short.
     sortino_ratio = None
     if len(daily_returns) >= 2:
         daily_rf = config.BACKTEST_RISK_FREE_RATE_ANNUAL_PCT / 100 / config.TRADING_DAYS_PER_YEAR
-        downside_returns = daily_returns[daily_returns < 0]
-        if len(downside_returns) > 0 and np.std(downside_returns) > 0:
-            sortino_ratio = float((np.mean(daily_returns) - daily_rf) / np.std(downside_returns)
+        downside_deviation = np.sqrt(np.mean(np.minimum(daily_returns - daily_rf, 0.0) ** 2))
+        if downside_deviation > 0:
+            sortino_ratio = float((np.mean(daily_returns) - daily_rf) / downside_deviation
                                    * np.sqrt(config.TRADING_DAYS_PER_YEAR))
 
     # Calmar ratio: annualized return / max drawdown magnitude -- how much

@@ -21,7 +21,8 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, current_app, g, jsonify, request, session
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 import config
 import security
@@ -171,10 +172,10 @@ def state_changing(fn):
             if not sent and request.form:
                 sent = request.form.get("csrf_token", "")
         expected = session.get("csrf_token")
-        if not expected or not sent or not secrets.compare_digest(sent, expected):
+        if not expected or not sent or not secrets.compare_digest(sent.encode("utf-8", "surrogatepass"), expected.encode()):
             return _err("csrf", "Missing or invalid CSRF token. Reload the page.", 403)
         origin = request.headers.get("Origin")
-        if origin and not webapp_app.is_origin_allowed(origin, request.host):
+        if origin and not webapp_app.is_origin_allowed(origin, request.host, webapp_app.site_scheme()):
             return _err("csrf", "Cross-origin request refused.", 403)
         return fn(*a, **kw)
     return wrapper
@@ -202,11 +203,11 @@ def prune_rate_limits(now: float = None) -> int:
         return len(to_delete)
 
 
-def check_rate(bucket: str, limit: int = None):
-    """Sliding 60 s window per (client IP, bucket). Returns a 429 response, or None if allowed.
+def check_rate(bucket: str, limit: int = None, who: str = None):
+    """Sliding 60 s window per (`who` or client IP, bucket). Returns a 429 response, or None if allowed.
     `limit` overrides config.WEBAPP_EXPENSIVE_RPM for cheap-but-writing routes (watchlist edits)."""
     global _last_limiter_prune
-    ip, now = request.remote_addr or "?", time.monotonic()
+    ip, now = who or request.remote_addr or "?", time.monotonic()
     with _hits_lock:
         # Opportunistic eviction: prune empty keys if table grows (>100) or 30s elapsed
         if now - _last_limiter_prune > 30.0 or len(_hits) > 100:
@@ -230,6 +231,33 @@ def check_rate(bucket: str, limit: int = None):
             return r
         q.append(now)
     return None
+
+
+# Behind Vercel every visitor can reach the server from the same address, so a stranger's wrong passwords would use up the
+# owner's sign-in limit. A browser that has signed in before holds a signed cookie and gets a limit of its own.
+_DEVICE_COOKIE, _DEVICE_MAX_AGE = "known_device", 180 * 86400
+
+
+def _known_device() -> str | None:
+    try:
+        return "device:" + _device_signer().loads(request.cookies.get(_DEVICE_COOKIE, ""), max_age=_DEVICE_MAX_AGE)
+    except BadSignature:
+        return None
+
+
+def _device_signer():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="known-device")
+
+
+def check_login_rate():
+    return check_rate("auth:login", who=_known_device())
+
+
+def remember_device(response):
+    """Call only after a correct password."""
+    response.set_cookie(_DEVICE_COOKIE, _device_signer().dumps(secrets.token_urlsafe(16)), max_age=_DEVICE_MAX_AGE,
+                        httponly=True, samesite="Lax", secure=current_app.config["SESSION_COOKIE_SECURE"])
+    return response
 
 
 def rate_limited(fn):
@@ -269,12 +297,17 @@ def _val(e):
     return _err("invalid_input", str(e), 400)
 
 
+@bp.errorhandler(OverflowError)
+def _overflow(e):
+    return _err("invalid_input", "A number in the request is too large.", 400)
+
+
 @bp.errorhandler(Exception)
 def _unexpected(e):
     from werkzeug.exceptions import HTTPException
     if isinstance(e, HTTPException):
         return _err(e.name.lower().replace(" ", "_"), e.description or e.name, e.code)
-    _log.exception("api_v2 error")                 # project logger: redaction filter covers the traceback
+    _log.exception("api_v2 error request_id=%s", g.get("request_id"))                 # project logger: redaction filter covers the traceback
     return _err("internal_error", "Unexpected server error. See server logs.", 500)
 
 
@@ -293,7 +326,8 @@ def meta():
                     "forecasting": {"enabled": fc_ok, "local_only_in_production": True,
                                     "reason": None if fc_ok else config.FORECASTING_DISABLED_MESSAGE},
                     "features": {"ai_configured_count": ai_cfg, "news_feeds_configured": news_cfg,
-                                 "broker_feeds_allowed": config.is_broker_market_data_allowed()},
+                                 "broker_feeds_allowed": config.is_broker_market_data_allowed(),
+                                 "cosmic_enabled": config.is_cosmic_enabled()},
                     "server_time_utc": market_data.datetime.now(market_data.timezone.utc).isoformat()})
 
 
@@ -1069,7 +1103,7 @@ def forecast_submit():
     market_data.resolve_instrument(raw)
     try:
         job = forecast_service.submit_forecast(raw, period, body.get("epochs"),
-                                               walk_forward=bool(body.get("walk_forward")))
+                                               walk_forward=_strict_bool(body, "walk_forward", False))
     except market_data.ProviderError as e:
         return _err("data_unavailable", str(e), 502)
     except market_data.RateLimited as e:
@@ -1081,7 +1115,7 @@ def forecast_submit():
 def job_status(job_id):
     job = forecast_service.get_job(job_id)
     if not job:
-        return _err("not_found", "Unknown job.", 404)
+        return _err("not_found", "Job was not found — if the server restarted or the job expired, run it again.", 404)
     return jsonify(_job_json(job))
 
 
@@ -1154,8 +1188,8 @@ def forecast_calibrated():
         return _err("invalid_symbol", str(e), 400)
 
     period = body.get("period", "2y")
-    if not isinstance(period, str) or not period.strip():
-        return _err("invalid_parameter", "period must be a non-empty string.", 400)
+    if not isinstance(period, str) or not market_data.PERIOD_RE.fullmatch(period):
+        return _err("invalid_parameter", market_data.PERIOD_HELP, 400)
     raw_ct = body.get("conviction_threshold", 0.40)
     if isinstance(raw_ct, bool):
         return _err("invalid_parameter", "conviction_threshold must be a valid float.", 400)
@@ -1174,6 +1208,8 @@ def forecast_calibrated():
     try:
         svc = market_data.get_service()
         hist = svc.get_history(inst.yahoo_symbol, period)
+        if not hist["bars"]:
+            raise data_loader.InsufficientDataError("No price history for this symbol and period.")
         import pandas as pd
         df = pd.DataFrame(hist["bars"]).rename(
             columns={"t": "Date", "o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
@@ -1202,9 +1238,11 @@ def forecast_calibrated():
         return _err("data_unavailable", str(e), 502)
     except market_data.RateLimited as e:
         return _err("rate_limited", str(e), 429)
+    except data_loader.InsufficientDataError as e:
+        return _err("insufficient_data", str(e), 422)
     except Exception as e:
         _log.error("calibrated forecast failed: %s", security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
-        return _err("forecast_error", str(e), 400)
+        return _err("forecast_error", "Calibrated forecast failed due to an internal error.", 500)
 
 
 @bp.post("/backtest/calibrated")
@@ -1226,8 +1264,8 @@ def backtest_calibrated():
         return _err("invalid_symbol", str(e), 400)
 
     period = body.get("period", "2y")
-    if not isinstance(period, str) or not period.strip():
-        return _err("invalid_parameter", "period must be a non-empty string.", 400)
+    if not isinstance(period, str) or not market_data.PERIOD_RE.fullmatch(period):
+        return _err("invalid_parameter", market_data.PERIOD_HELP, 400)
     raw_ct = body.get("conviction_threshold", 0.40)
     raw_cap = body.get("initial_capital", 100000.0)
     raw_cost = body.get("cost_bps", 5.0)
@@ -1254,6 +1292,8 @@ def backtest_calibrated():
     try:
         svc = market_data.get_service()
         hist = svc.get_history(inst.yahoo_symbol, period)
+        if not hist["bars"]:
+            raise data_loader.InsufficientDataError("No price history for this symbol and period.")
         import pandas as pd
         df = pd.DataFrame(hist["bars"]).rename(
             columns={"t": "Date", "o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
@@ -1263,6 +1303,8 @@ def backtest_calibrated():
         q = svc.get_quote(inst.yahoo_symbol)
         from market_session import drop_partial_bar
         df, dropped = drop_partial_bar(df, inst, q.session)
+        if not df.index.is_monotonic_increasing or df.index.has_duplicates:
+            df = df[~df.index.duplicated(keep="last")].sort_index()
 
         from models.calibrated_pipeline import CalibratedEnsemblePipeline
         from models.backtesting import RealisticBacktestEngine, CostModel
@@ -1282,7 +1324,8 @@ def backtest_calibrated():
             target_type=target_type,
         )
         dataset = data_loader.prepare_log_return_regression_data(
-            df, as_dataset=True, target_type=target_type, purge_gap=pipeline.purge_gap
+            df, as_dataset=True, target_type=target_type, purge_gap=pipeline.purge_gap,
+            split_ratio=config.TRAIN_TEST_SPLIT,
         )
         sig = pipeline.gated_.predict(dataset.X_test)
         opens_test = (
@@ -1290,7 +1333,8 @@ def backtest_calibrated():
             if "Open" in df.columns
             else dataset.base_prices_test
         )
-        closes_test = df.loc[dataset.target_dates_test, "Close"].to_numpy(dtype=float)
+        # Same day as the open: for two-day targets the target date is one day later than the fill.
+        closes_test = df.loc[dataset.entry_dates_test, "Close"].to_numpy(dtype=float)
         dates_test = dataset.entry_dates_test
 
         result = engine.run(
@@ -1330,13 +1374,15 @@ def backtest_calibrated():
         return _err("data_unavailable", str(e), 502)
     except market_data.RateLimited as e:
         return _err("rate_limited", str(e), 429)
+    except data_loader.InsufficientDataError as e:
+        return _err("insufficient_data", str(e), 422)
     except Exception as e:
         _log.error("calibrated backtest failed: %s", security.redact(f"{type(e).__name__}: {e}"), exc_info=True)
-        return _err("backtest_error", str(e), 400)
+        return _err("backtest_error", "Calibrated backtest failed due to an internal error.", 500)
 
 
 _AI_SPEND_ESTIMATE_PER_CALL = 0.02
-_AI_MONTHLY_SPEND_FILE = os.path.join(os.path.dirname(__file__), "..", ".ai_monthly_spend.json")
+_AI_MONTHLY_SPEND_FILE = config.AI_MONTHLY_SPEND_PATH
 _spend_lock = threading.Lock()
 _SPEND_MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 _SPEND_REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.15)
@@ -1635,11 +1681,14 @@ def _broker():
     return PaperBroker()
 
 
-def _portfolio_snapshot():
+def _portfolio_snapshot_context():
+    """Return (broker, positions, meta) enforcing single-currency and usable-quote equity rules (V24-N2)."""
+    import portfolio_analytics
     from trading.brokers.paper_broker import PaperBroker
     b = PaperBroker.read_only()
     svc = market_data.get_service()
-    positions, equity = [], b.get_available_capital()
+    cash = float(b.get_available_capital())
+    positions = []
     for sym, qty in b.state["holdings"].items():
         if qty <= 0:
             continue
@@ -1647,26 +1696,70 @@ def _portfolio_snapshot():
             q = svc.get_quote(sym).to_dict()
         except Exception as e:
             q = {"price": None, "freshness": "unavailable", "source_ts": None, "provider": "unknown", "error": str(e)}
-        px = q["price"] if q.get("price") and q["freshness"] != "unavailable" else None
+        usable = portfolio_analytics.is_usable_quote(q)
+        px = float(q["price"]) if usable else None
+        ccy = portfolio_analytics.resolve_symbol_currency(sym, q)
         avg = b.get_avg_entry_price(sym)
         val = qty * px if px is not None else None
-        if val is not None:
-            equity += val
-        positions.append({"symbol": sym, "quantity": qty, "avg_entry": avg, "price": px, "market_value": val,
-                          "unrealized_pnl": (px - avg) * qty if px and avg else None,
+        positions.append({"symbol": sym, "currency": ccy, "quantity": qty, "avg_entry": avg, "price": px,
+                          "market_value": val, "unrealized_pnl": (px - avg) * qty if px and avg else None,
                           "quote_freshness": q["freshness"], "quote_source_ts": q.get("source_ts"),
                           "quote_provider": q.get("provider")})
-    return b, positions, equity
+
+    if not positions:
+        meta = {"currency": None, "equity": cash, "equity_available": True, "incomplete": False,
+                "equity_reason": None,
+                "cash_currency_note": "Paper cash is unitless until a position is opened."}
+        return b, positions, meta
+
+    priced = [p for p in positions if p["market_value"] is not None]
+    unpriced = [p["symbol"] for p in positions if p["market_value"] is None]
+    held_ccys = sorted({p["currency"] for p in positions if p["currency"]})
+    unknown_priced = [p["symbol"] for p in priced if not p["currency"]]
+
+    if len(held_ccys) > 1:
+        meta = {"currency": None, "equity": None, "equity_available": False, "incomplete": False,
+                "equity_reason": ("Holdings are in more than one currency (" + ", ".join(held_ccys)
+                                  + ") and this workstation does not convert currencies, so they cannot be added up."),
+                "cash_currency_note": "Paper cash has no currency of its own; equity is unavailable for mixed-currency holdings."}
+    elif not priced:
+        meta = {"currency": held_ccys[0] if len(held_ccys) == 1 else None, "equity": None,
+                "equity_available": False, "incomplete": True,
+                "equity_reason": "No usable quote for held position(s): " + ", ".join(unpriced[:10]) + ".",
+                "cash_currency_note": "Paper cash has no currency of its own; all holdings lack usable quotes."}
+    elif unknown_priced:
+        meta = {"currency": None, "equity": None, "equity_available": False, "incomplete": False,
+                "equity_reason": "The quote provider did not report a currency for: " + ", ".join(unknown_priced[:10]) + ".",
+                "cash_currency_note": "Paper cash has no currency of its own."}
+    else:
+        ccy = held_ccys[0]
+        eq = cash + sum(p["market_value"] for p in priced)
+        reason = (f"Partial equity in {ccy}: excluded unpriced/stale holding(s): {', '.join(unpriced[:10])}."
+                  if unpriced else None)
+        meta = {"currency": ccy, "equity": eq, "equity_available": True, "incomplete": bool(unpriced),
+                "equity_reason": reason,
+                "cash_currency_note": f"Paper cash has no currency of its own; counted in {ccy} alongside holdings."}
+    return b, positions, meta
+
+
+def _portfolio_snapshot():
+    b, positions, meta = _portfolio_snapshot_context()
+    return b, positions, meta["equity"]
 
 
 @bp.get("/portfolio")
 def portfolio():
-    b, positions, equity = _portfolio_snapshot()
+    b, positions, meta = _portfolio_snapshot_context()
+    equity = meta["equity"]
     from trading.trade_log import count_trades_today
     return jsonify({"kind": "PAPER (simulated) -- not a real account", "cash": b.get_available_capital(),
                     "starting_cash_config": config.PAPER_STARTING_CASH, "positions": positions,
-                    "equity_estimate": equity,
-                    "equity_note": "Positions with no usable quote are excluded from equity.",
+                    "cost_pct": config.PAPER_TRANSACTION_COST_PCT,
+                    "currency": meta["currency"], "equity_estimate": equity,
+                    "equity_available": meta["equity_available"], "incomplete": meta["incomplete"],
+                    "equity_reason": meta["equity_reason"],
+                    "cash_currency_note": meta["cash_currency_note"],
+                    "equity_note": meta["equity_reason"] or "Positions with no usable quote or mixed currencies are never summed.",
                     "trades_today": count_trades_today(), "retrieved_ts": market_data.datetime.now(market_data.timezone.utc).isoformat(),
                     "live_account": {"connected_via_this_ui": False,
                                      "message": "Real broker balances are not displayed here. Live orders use the separate, gated classic flow."}})
@@ -1762,18 +1855,52 @@ def paper_order():
     qty = _strict_int(body.get("quantity"), "quantity")
     if side not in ("BUY", "SELL") or qty <= 0 or body.get("confirm") is not True:
         raise _Bad("side must be BUY or SELL, quantity positive, and confirm must be true")
-    q = market_data.get_service().get_quote(raw, force=True)
-    if q.price is None or q.freshness in ("unavailable", "stale") or "served_cached_during_outage" in q.quality_flags:
-        return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
-                    f"{q.error or ''}", 409)
+    import portfolio_analytics
+    svc = market_data.get_service()
+    held_quotes = {}      # currencies of the other holdings: fetched outside the lock, and before the fill price so it stays fresh
+    if side == "BUY":
+        from trading.brokers.paper_broker import PaperBroker
+        held_quotes = portfolio_analytics.fetch_held_quote_currencies(
+            PaperBroker.read_only().state["holdings"], inst.yahoo_symbol, svc=svc, target_symbol=raw,
+        )
+    q = svc.get_quote(raw, force=True)
+    if side == "BUY":
+        quote_err = market_data.validate_quote_for_buy(q)
+        if quote_err is not None:
+            px_log = q.price if isinstance(q.price, (int, float)) else 0.0
+            trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
+                                predicted_pct_change=0.0, current_price=px_log, predicted_price=px_log,
+                                quantity=qty, order_value=qty * px_log, status="BLOCKED", message=quote_err)
+            return _err("no_fresh_quote", quote_err, 409)
+        target_ccy = portfolio_analytics.verified_quote_currency(q)
+    else:
+        if (q.price is None or not math.isfinite(q.price) or q.price <= 0
+                or q.freshness in ("unavailable", "stale")
+                or "served_cached_during_outage" in q.quality_flags):
+            return _err("no_fresh_quote", f"No usable quote ({q.freshness}); a simulated order needs a current price. "
+                        f"{q.error or ''}", 409)
+        target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict(), inst=inst)
+    market, price_note = market_data.fill_basis(q)      # before the fill: an error must not follow a filled order
     b = _broker()
     audit_warning = None
-    # Admission is one critical section (the quote was fetched above, outside it): daily-cap check, risk
+    # Admission is one critical section (the quotes were fetched above, outside it): daily-cap check, risk
     # validation against the CURRENT cash/holdings, fill and audit row cannot interleave with another order.
     with b.transaction():
+        if side == "BUY":
+            conflict = portfolio_analytics.paper_buy_currency_conflict(
+                raw, inst.yahoo_symbol, target_ccy, b.state["holdings"], held_quotes,
+            )
+            if conflict is not None:
+                code, msg = conflict
+                trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
+                                    predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
+                                    quantity=qty, order_value=qty * q.price, status="BLOCKED", message=msg)
+                return _err(code, msg, 409)
         try:
             risk_manager.check_daily_trade_limit()
             held = b.get_position(inst.yahoo_symbol)
+            if side == "BUY":
+                risk_manager.check_paper_buy_limits(b, inst.yahoo_symbol, q.price, qty, held_quotes, refuse_on_exit_trigger=True)
             risk_manager.validate_order(qty, q.price, b.get_available_capital(), action=side, held_quantity=held)
         except (risk_manager.RiskLimitError, ValueError) as e:
             trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
@@ -1781,10 +1908,12 @@ def paper_order():
                                 quantity=qty, order_value=qty * q.price, status="BLOCKED", message=str(e))
             return _err("risk_blocked", str(e), 422)
         res = b.place_order(inst.yahoo_symbol, side, qty, price=q.price)
+        if res["status"] == "FILLED":
+            res["message"] += " " + price_note
         try:
             trade_log.log_trade(ticker=inst.yahoo_symbol, action=side, mode="paper", broker="paper",
                                 predicted_pct_change=0.0, current_price=q.price, predicted_price=q.price,
-                                quantity=qty, order_value=qty * q.price, status=res["status"],
+                                quantity=qty, order_value=res.get("cash_moved", qty * q.price), status=res["status"],
                                 broker_order_id=res["broker_order_id"], message=res["message"])
         except (OSError, ValueError) as e:
             # The order outcome stands (a fill already happened): report it truthfully instead of a 500,
@@ -1793,8 +1922,8 @@ def paper_order():
                        security.redact(f"{type(e).__name__}: {e}"))
             audit_warning = (f"The order result is {res['status']}, but it could not be written to the audit log "
                              f"({type(e).__name__}). Today's trade count may be understated.")
-    out = {"simulated": True, "result": res, "price_used": q.price, "quote_freshness": q.freshness,
-           "quote_source_ts": q.source_ts, "quote_provider": q.provider}
+    out = {"simulated": True, "currency": target_ccy, "result": res, "price_used": q.price, "market": market,
+           "quote_freshness": q.freshness, "quote_source_ts": q.source_ts, "quote_provider": q.provider}
     if audit_warning:
         out["audit_log_warning"] = audit_warning
     return jsonify(out)
@@ -1804,10 +1933,12 @@ def paper_order():
 def risk():
     import numpy as np
     from trading.trade_log import count_trades_today
-    b, positions, equity = _portfolio_snapshot()
+    b, positions, meta = _portfolio_snapshot_context()
+    equity = meta["equity"]
     svc = market_data.get_service()
+    weights_valid = equity is not None and equity > 0 and not meta["incomplete"]
     for p in positions:
-        p["weight_pct"] = (p["market_value"] / equity * 100) if p["market_value"] and equity else None
+        p["weight_pct"] = (p["market_value"] / equity * 100) if weights_valid and p["market_value"] is not None else None
         try:
             bars = svc.get_history(p["symbol"], "1y")["bars"]
             c = np.array([x["c"] for x in bars])
@@ -1817,9 +1948,14 @@ def risk():
             p["max_drawdown_1y_pct"] = float(dd * 100)
         except Exception:  # noqa: BLE001 - risk page must still render
             p["vol_annualized_pct"] = p["max_drawdown_1y_pct"] = None
-    return jsonify({"equity_estimate": equity, "cash": b.get_available_capital(),
-                    "cash_weight_pct": (b.get_available_capital() / equity * 100) if equity else None,
-                    "largest_position_pct": max([p["weight_pct"] or 0 for p in positions], default=0),
+    weights = [p["weight_pct"] for p in positions if p["weight_pct"] is not None]
+    largest = max(weights) if (weights_valid and weights) else None
+    cash_val = b.get_available_capital()
+    return jsonify({"currency": meta["currency"], "equity_estimate": equity,
+                    "equity_available": meta["equity_available"], "incomplete": meta["incomplete"],
+                    "equity_reason": meta["equity_reason"], "cash": cash_val,
+                    "cash_weight_pct": (cash_val / equity * 100) if weights_valid else None,
+                    "largest_position_pct": largest,
                     "positions": positions,
                     "limits": {"max_position_pct_of_capital": config.MAX_POSITION_PCT * 100,
                                "max_order_value": config.MAX_ORDER_VALUE, "max_trades_per_day": config.MAX_TRADES_PER_DAY,
@@ -1832,24 +1968,44 @@ def risk():
 
 @bp.get("/risk/size")
 def risk_size():
+    import portfolio_analytics
     from trading import risk_manager
     raw, _ = _symbol()
     try:
         risk_pct, stop_pct = float(request.args["risk_pct"]), float(request.args["stop_pct"])
     except (KeyError, ValueError):
         raise _Bad("risk_pct and stop_pct (percent numbers) are required")
-    if not (0 < risk_pct <= 10 and 0 < stop_pct <= 50):
+    if not (math.isfinite(risk_pct) and math.isfinite(stop_pct)) or not (0 < risk_pct <= 10 and 0 < stop_pct <= 50):
         raise _Bad("risk_pct must be in (0,10] and stop_pct in (0,50]")
     q = market_data.get_service().get_quote(raw)
-    if q.price is None or q.price <= 0:
-        return _err("no_quote", f"No positive quote available ({q.price}): {q.error or ''}", 409)
-    b, _, equity = _portfolio_snapshot()
+    if not portfolio_analytics.is_usable_quote(q.to_dict()):
+        return _err("no_quote", f"No positive usable quote available ({q.price}, {q.freshness}): {q.error or ''}", 409)
+    target_ccy = portfolio_analytics.resolve_symbol_currency(raw, q.to_dict())
+    if not target_ccy:
+        return _err("unknown_currency", f"Currency could not be determined for {raw}.", 409)
+    b, positions, meta = _portfolio_snapshot_context()
+    equity = meta["equity"]
+    held_map = {p["symbol"]: (p.get("currency") or portfolio_analytics.resolve_symbol_currency(p["symbol"])) for p in positions}
+    unknown_held = [sym for sym, ccy in held_map.items() if not ccy]
+    if unknown_held:
+        return _err("unknown_currency",
+                    f"Currency could not be determined for held position(s): {', '.join(unknown_held[:10])}.", 409)
+    held_ccys = sorted({ccy for ccy in held_map.values() if ccy})
+    if len(held_ccys) > 1:
+        return _err("mixed_currency", f"Holdings are in more than one currency ({', '.join(held_ccys)}) and cannot be sized together without FX conversion.", 409)
+    if held_ccys and held_ccys[0] != target_ccy:
+        return _err("mixed_currency", f"Cannot size {raw} ({target_ccy}) against existing {held_ccys[0]} holdings without FX conversion.", 409)
+    if equity is None or meta["incomplete"]:
+        return _err("equity_unavailable", "Portfolio equity is unavailable or incomplete for position sizing.", 409)
     denom = q.price * stop_pct / 100
     by_risk = int(max(0.0, equity) * risk_pct / 100 // denom) if denom > 0 else 0
     cap = risk_manager.compute_order_quantity(max(0.0, b.get_available_capital()), q.price)
-    return jsonify({"price": q.price, "quote_freshness": q.freshness, "equity": equity,
-                    "quantity_by_risk": by_risk, "quantity_cap_by_limits": cap, "suggested_quantity": max(0, min(by_risk, cap)),
-                    "formula": "floor(equity * risk% / (price * stop%)), then capped by MAX_POSITION_PCT / MAX_ORDER_VALUE / cash"})
+    out = {"currency": target_ccy, "price": q.price, "quote_freshness": q.freshness, "equity": equity,
+           "quantity_by_risk": by_risk, "quantity_cap_by_limits": cap, "suggested_quantity": max(0, min(by_risk, cap)),
+           "formula": "floor(equity * risk% / (price * stop%)), then capped by MAX_POSITION_PCT / MAX_ORDER_VALUE / cash"}
+    if not positions:
+        out["cash_currency_note"] = f"Paper cash is unitless; sizing assumes cash is denominated in {target_ccy}."
+    return jsonify(out)
 
 
 # ---------------------------------------------------------------- settings (read-only)
@@ -1895,7 +2051,7 @@ def auth_status():
 @bp.post("/auth/login")
 def api_auth_login():
     from webapp import app as webapp_app
-    rate_resp = check_rate("auth:login")
+    rate_resp = check_login_rate()
     if rate_resp:
         return rate_resp
     body = _json_body()
@@ -1903,11 +2059,9 @@ def api_auth_login():
     password = _opt_str(body, "password", "")
 
     configured_user = getattr(config, "WEBAPP_ADMIN_USERNAME", "admin")
-    has_hash = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD_HASH", "") or os.getenv("WEBAPP_ADMIN_PASSWORD_HASH", ""))
-    has_plain = bool(getattr(config, "WEBAPP_ADMIN_PASSWORD", "") or os.getenv("WEBAPP_ADMIN_PASSWORD", ""))
-
-    if not (has_hash or has_plain):
-        return _err("misconfigured", "Server authentication is enabled but no password is configured.", 503)
+    auth_ok, auth_err = webapp_app._admin_auth_state()
+    if not auth_ok:
+        return _err("misconfigured", auth_err, 503)
 
     if username == configured_user and webapp_app._verify_admin_password(password):
         session.clear()
@@ -1916,7 +2070,7 @@ def api_auth_login():
         session.permanent = True
         new_token = secrets.token_hex(32)
         session["csrf_token"] = new_token
-        return jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": new_token})
+        return remember_device(jsonify({"status": "ok", "authenticated": True, "user": username, "csrf_token": new_token}))
     return _err("unauthorized", "Invalid username or password.", 401)
 
 

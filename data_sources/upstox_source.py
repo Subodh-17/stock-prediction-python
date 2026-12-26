@@ -162,8 +162,18 @@ def _load_instrument_map(exchange: str = "NSE") -> dict:
         for inst in instruments
         if inst.get("instrument_type") == "EQ" and inst.get("trading_symbol")
     }
-    with open(cache_file, "w") as f:
-        json.dump(symbol_map, f)
+    cache_dir = os.path.dirname(os.path.abspath(cache_file)) or "."
+    os.makedirs(cache_dir, exist_ok=True)
+    import tempfile
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_upstox_", suffix=".json", dir=cache_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(symbol_map, f)
+        os.replace(tmp_path, cache_file)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
     return symbol_map
 
 

@@ -277,7 +277,7 @@ def _end(job, name):
 
 
 def _run_pipeline_and_evaluate(job, raw_symbol, inst, period, epochs, svc, walk_forward=False):
-    import checkpoints as ck
+    import ensemble
     import evaluation
     import pipeline
     import data_loader
@@ -317,7 +317,7 @@ def _run_pipeline_and_evaluate(job, raw_symbol, inst, period, epochs, svc, walk_
                    "currency": q.currency},
         "components": fe["component_predictions"], "weights_used": fe["weights_used"],
         "final_price": fe["final_predicted_price"], "pct_change": fe["predicted_pct_change"],
-        "excluded_components": fe["excluded_components"],
+        "excluded_components": fe["excluded_components"], "model_label": ensemble.model_label(fe["weights_used"]),
         "interval": interval,
         "heuristic_confidence_legacy": {"label": result["confidence"]["confidence_label"],
                                         "note": "Legacy HEURISTIC from model agreement + RMSE. Not a probability; do not read it as accuracy."},
