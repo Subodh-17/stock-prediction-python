@@ -271,7 +271,9 @@ Details: [docs/SPRINT6_RESEARCH_INTELLIGENCE.md](docs/SPRINT6_RESEARCH_INTELLIGE
 
 ## Deployment
 
-**Static demo.** `vercel.json` serves `public/demo/`, which needs no server: Overview, Instrument Research, Forecast Lab, Model
+**Vercel and Render.** `vercel.json` serves `public/demo/` and `/static` itself and forwards every other page to the Render server.
+
+**Static demo.** `public/demo/` needs no server: Overview, Instrument Research, Forecast Lab, Model
 Evaluation and Portfolio answer from recorded data. Every price is invented (Yahoo's may not be published), a banner says so on
 every page, and nothing can be saved. After changing the page or an API answer, record it again:
 `python scripts/export_demo.py`.

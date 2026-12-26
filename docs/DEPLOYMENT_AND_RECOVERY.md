@@ -9,7 +9,7 @@ written is in `reports/audit/PRODUCTION_DEPLOYMENT_VERIFICATION.md`.
 |---|---|---|
 | API and app | Render web service, one Gunicorn worker with 4 threads | `render.yaml` |
 | Read-only demo with invented prices | Vercel, no server needed | `vercel.json`, `public/demo/` |
-| Static frontend for the full app | Vercel, forwards `/api` to Render. Needs the change below | `vercel.json`, `public/` |
+| Public address of the full app | Vercel serves `/static` and forwards every other page to Render | `vercel.json`, `public/` |
 | Data | JSON and CSV files, all in one folder | `WORKSTATION_DATA_DIR` |
 
 Keep one worker. Background jobs, forecast results and rate limits live in that process, so a second worker would not see
@@ -24,15 +24,12 @@ When it is on, a push to the linked branch that changes `render.yaml` creates or
 deleted by hand is created again. Before merging a change to `render.yaml`, open Blueprints in the Render dashboard and turn
 Auto Sync off. An existing Blueprint also ignores new `sync: false` secrets, so add `WEBAPP_ADMIN_PASSWORD_HASH` by hand.
 
-**`vercel.json` serves the demo, not the full app.** `/` leads to `/demo`, and nothing is forwarded to a server. To put the full app
-on Vercel instead, create the Render service first and copy its address from the dashboard. Then replace the `redirects` block
-with the block below, and only then deploy. Passwords go to whatever server answers there.
+**`vercel.json` holds the Render address.** Passwords go to whatever server answers there, so change it only together with
+`scripts/verify_deploy_parity.py`; a test compares the two. The Python app is not deployed on Vercel (`.vercelignore`).
 
-```json
-  "rewrites": [
-    { "source": "/api/:path*", "destination": "https://YOUR-SERVICE.onrender.com/api/:path*" }
-  ],
-```
+**A merge can publish the Vercel part by itself.** Vercel builds this repository from Git, and a merge into its production
+branch goes live at once. Render does not follow, so deploy Render straight after a merge that changes `webapp/` or `public/`,
+or the page files and the server will be from different versions. Preview addresses also forward to the live Render server.
 
 ## Keep the data across deploys
 
