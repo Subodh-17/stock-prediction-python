@@ -1,10 +1,10 @@
 """
 verify_deploy_parity.py -- check that production serves a given release (read-only; GET requests only).
 
-Why: the frontend (Vercel) and the API (Render) are deployed separately, so one can be updated without the other. On
-2026-12-25 neither was hosted and both addresses below answered 404: replace them when the new hosts exist. A release is
-live only when BOTH hosts serve the release commit's files. Deployed bytes are compared with the Git blobs of that commit
-(LF line endings), not with the working tree (which may be checked out with CRLF).
+Why: the frontend (Vercel) and the API (Render) are deployed separately, so one can be updated without the other.
+Vercel serves only /demo and /static itself and forwards the rest to Render (vercel.json). A release is live only when BOTH
+hosts serve the release commit's files. Deployed bytes are compared with the Git blobs of that commit (LF line endings), not
+with the working tree (which may be checked out with CRLF).
 
     python scripts/verify_deploy_parity.py                 # compare production with HEAD
     python scripts/verify_deploy_parity.py --ref d6f0f6a   # or with a specific commit
@@ -25,7 +25,6 @@ VERCEL = "https://stock-prediction-python.vercel.app"
 RENDER = "https://stock-prediction-python-api-wxbu.onrender.com"
 # (host label, URL path, file in the repository at the release commit)
 FILES = (
-    ("vercel", "/", "public/index.html"),
     ("vercel", "/static/ws.js", "public/static/ws.js"),
     ("vercel", "/static/ws.css", "public/static/ws.css"),
     ("vercel", "/static/theme-init.js", "public/static/theme-init.js"),

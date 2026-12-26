@@ -25,6 +25,9 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 - A paper order says which price it used and when the market was closed (`market_data.fill_basis`).
 - Removed "real-time" from the page descriptions and the 12-instrument claim, which has no result file. `docs/V20_FINAL_VERIFICATION_REPORT.md` is marked as superseded.
 
+### Hosting
+- `vercel.json` now holds the setup of the live site: Vercel serves the demo and `/static` and forwards the rest to Render. Before, a merge could have replaced the live site with a second copy of the app that ran on Vercel with its own saved data.
+
 ### Static read-only demo
 - `vercel.json` now serves `public/demo/`, which works with no server. It replays answers this app gave to invented prices, shows a "synthetic prices" banner on every page, and answers every save with "Read-only demo". The full application is unchanged. `/api` is no longer forwarded to the deleted Render address (`scripts/export_demo.py`, `public/demo/`, `vercel.json`).
 
