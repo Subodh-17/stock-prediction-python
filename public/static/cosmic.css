@@ -1,4 +1,4 @@
-/* Cosmic Market Insights. Its own look (an engraved brass sky wheel on night indigo, almanac serif) so nobody mistakes it for
+/* Astrology Stock Insights. Its own look (an engraved brass sky wheel on night indigo, almanac serif) so nobody mistakes it for
    the analytical pages. Layout, panels, buttons and tables come from ws.css; everything here is scoped to .cz. */
 .cz {
   color-scheme: dark;
@@ -40,6 +40,28 @@
 .cz-aspect.cz-tense { stroke: var(--cz-hard); stroke-dasharray: 6 4; }
 .cz-glyph { display: inline-block; width: 1.5em; font-size: 15px; }
 
+.cz-themes-bar, .cz-history-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.cz-history-bar { justify-content: flex-start; }
+.cz-themes-meta { font-size: 13px; }
+.cz-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.cz-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface, transparent); min-width: 0; }
+.cz-card.cz-linked { border-color: var(--cz-brass); box-shadow: inset 0 0 0 1px var(--cz-brass); }
+.cz-card-hd { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.cz .cz-card-title { margin: 0; font: 600 16px/1.25 var(--cz-serif); color: var(--tx); }
+.cz .cz-card-planet { margin: 3px 0 0; font-size: 12px; color: var(--mut); }
+.cz .cz-card-badge { margin: 0; font-size: 11px; color: var(--mut); font-style: italic; }
+.cz .cz-card-text { margin: 0; font-size: 13px; line-height: 1.5; max-width: none; }
+.cz-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); white-space: nowrap; }
+.cz-pill-flowing { color: var(--cz-easy); border-color: var(--cz-easy); }
+.cz-pill-tense { color: var(--cz-hard); border-color: var(--cz-hard); }
+.cz-pill-mixed { color: var(--cz-brass); border-color: var(--cz-brass); }
+.cz-pill-quiet { color: var(--mut); border-color: var(--line); }
+.cz-tickers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.cz-ticker { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--tx); }
+.cz .cz-personal-chip { margin: 0; display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--cz-brass); color: var(--cz-brass); font-size: 11px; line-height: 1.35; max-width: 100%; }
+.cz-linked-wrap { margin: 10px 0 12px; }
+.cz-history-list { overflow-x: auto; }
+
 .cz-week { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .cz-day { display: flex; flex-direction: column; gap: 4px; padding: 4px 12px; border-left: 1px solid var(--line); font-size: 13px; }
 .cz-day:first-child { border-left: 0; padding-left: 0; }
@@ -59,6 +81,7 @@
 @media (max-width: 1100px) { .cz-hero { grid-template-columns: 1fr; } }
 @media (max-width: 860px) {
   .cz-hero { padding: 14px; gap: 12px; }
+  .cz-cards { grid-template-columns: 1fr; }
   .cz-week { grid-template-columns: 1fr; }
   .cz-day { display: grid; grid-template-columns: 1fr 1fr; padding: 8px 0; border-left: 0; border-top: 1px solid var(--line); }
   .cz-day:first-child { border-top: 0; }
