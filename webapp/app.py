@@ -10,8 +10,8 @@ code.
 
 SECURITY NOTES (read before exposing this beyond your own machine):
   - Binds to 127.0.0.1 (localhost only) by default. This app can execute
-    REAL trades when ENABLE_LIVE_TRADING=true -- it has no authentication
-    layer, so it must not be exposed on a network without adding one.
+    REAL trades only when ENABLE_LIVE_TRADING=true and live-trading token
+    checks pass; authentication (WEBAPP_AUTH_ENABLED) defaults ON in production.
   - Flask's debug mode (interactive in-browser debugger) is OFF by default
     and should stay off in any environment where live trading could be
     enabled -- Werkzeug's debugger is a known code-execution risk if ever
