@@ -466,14 +466,14 @@ def compute_backtest_performance_metrics(
     if sample_std > 1e-9:
         sharpe_ratio = float((np.mean(excess_returns) / sample_std) * np.sqrt(trading_days_per_year))
 
-    # Sortino ratio (downside volatility relative to risk-free rate)
+    # Sortino ratio (downside deviation relative to risk-free rate over ALL days;
+    # days without a shortfall count as zero).
     sortino_ratio: Optional[float] = None
     if sample_std > 1e-9:
-        downside_returns = excess_returns[excess_returns < 0.0]
-        if len(downside_returns) > 0:
-            downside_std = float(np.sqrt(np.mean(downside_returns ** 2)))
-            if downside_std > 1e-9:
-                sortino_ratio = float((np.mean(excess_returns) / downside_std) * np.sqrt(trading_days_per_year))
+        downside_shortfalls = np.minimum(excess_returns, 0.0)
+        downside_std = float(np.sqrt(np.mean(downside_shortfalls ** 2)))
+        if downside_std > 1e-9:
+            sortino_ratio = float((np.mean(excess_returns) / downside_std) * np.sqrt(trading_days_per_year))
 
     # Drawdown and duration
     running_peaks = np.maximum.accumulate(values)
@@ -852,7 +852,7 @@ class RealisticBacktestEngine:
                             # Compute trade PnL
                             if current_trade.side == 1:
                                 current_trade.gross_pnl = (exec_price - current_trade.entry_raw_price) * current_trade.shares
-                                current_trade.net_pnl = (gross_exit_proceeds - exit_comm) - (current_trade.cost_basis or 0.0)
+                                current_trade.net_pnl = (gross_exit_proceeds - exit_comm) - ((current_trade.cost_basis or 0.0) + current_trade.entry_commission)
                             else:  # Short
                                 current_trade.gross_pnl = (current_trade.entry_raw_price - exec_price) * current_trade.shares
                                 entry_net = (current_trade.cost_basis or 0.0) - current_trade.entry_commission
@@ -937,7 +937,7 @@ class RealisticBacktestEngine:
                                         gross_shares = n_shares
                                     else:  # Short
                                         cash += (entry_notional - entry_comm)
-                                        gross_cash -= n_shares * exec_price
+                                        gross_cash += n_shares * exec_price
                                         shares = -n_shares
                                         gross_shares = -n_shares
 
@@ -1012,7 +1012,7 @@ class RealisticBacktestEngine:
 
                     if current_trade.side == 1:
                         current_trade.gross_pnl = (final_raw_px - current_trade.entry_raw_price) * current_trade.shares
-                        current_trade.net_pnl = (gross_exit_proceeds - exit_comm) - (current_trade.cost_basis or 0.0)
+                        current_trade.net_pnl = (gross_exit_proceeds - exit_comm) - ((current_trade.cost_basis or 0.0) + current_trade.entry_commission)
                     else:
                         current_trade.gross_pnl = (current_trade.entry_raw_price - final_raw_px) * current_trade.shares
                         entry_net = (current_trade.cost_basis or 0.0) - current_trade.entry_commission

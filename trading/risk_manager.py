@@ -162,20 +162,29 @@ def check_daily_loss_limit(portfolio_value_now: float, portfolio_value_day_start
 def paper_portfolio_value(broker, symbol: str, price: float, held_quotes: dict) -> tuple:
     """(cash + every holding at its current price, value already held in `symbol`).
 
-    Raises RiskLimitError when a holding has no usable quote: a limit measured against a guessed total is not a limit.
+    Raises RiskLimitError when a holding has no usable quote or state values are non-finite:
+    a limit measured against a guessed or NaN total is not a limit.
     """
+    import math
     import portfolio_analytics as pa
+    if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+        raise RiskLimitError(f"No usable price for {symbol}, so the portfolio limits cannot be checked. Try again later.")
+    cash = broker.get_available_capital()
+    if isinstance(cash, bool) or not isinstance(cash, (int, float)) or not math.isfinite(cash):
+        raise RiskLimitError("Paper cash balance is invalid, so the portfolio limits cannot be checked.")
     same_value = other_value = 0.0
     for sym, qty in broker.state["holdings"].items():
+        if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not math.isfinite(qty):
+            raise RiskLimitError(f"Invalid holding quantity for {sym}, so the portfolio limits cannot be checked.")
         if qty <= 0:
             continue
         if pa._same_holding(sym, {symbol}, symbol):
-            same_value += qty * price
+            same_value += qty * float(price)
         elif pa.is_usable_quote(held_quotes.get(sym)):
             other_value += qty * float(held_quotes[sym]["price"])
         else:
             raise RiskLimitError(f"No usable price for {sym}, so the portfolio limits cannot be checked. Try again later.")
-    return broker.get_available_capital() + same_value + other_value, same_value
+    return cash + same_value + other_value, same_value
 
 
 def check_paper_buy_limits(broker, symbol: str, price: float, quantity: int, held_quotes: dict,
