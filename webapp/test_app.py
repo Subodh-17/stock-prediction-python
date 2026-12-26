@@ -58,9 +58,9 @@ def _fake_pipeline_result(ticker="TESTX", skip_llm=True):
     hand-faked -- just fast and offline.
 
     IMPORTANT: this must be called and its result captured BEFORE
-    app.pipeline.run_pipeline is patched with it, since app.py's `import
+    pipeline.run_pipeline is patched with it, since app.py's `import
     pipeline` and this file's `import pipeline as pipeline_module` are the
-    same shared module object -- patching app.pipeline.run_pipeline also
+    same shared module object -- patching pipeline.run_pipeline also
     changes what pipeline_module.run_pipeline points to. Calling the real
     one from inside a side_effect that has already been substituted for
     itself would recurse forever.
@@ -123,7 +123,7 @@ check(b"ticker symbol" in resp.data.lower(), "POST /predict empty ticker shows a
 # Test 3: a full real prediction, through the actual route, with the data
 # fetch mocked (so it's fast/offline) but the LR+LSTM math genuinely runs
 # ---------------------------------------------------------------------------
-with patch("app.pipeline.run_pipeline", return_value=_PRECOMPUTED_RESULT):
+with patch("pipeline.run_pipeline", return_value=_PRECOMPUTED_RESULT):
     resp = client.post("/predict", data={
         "ticker": "TESTX", "period": "2y", "epochs": "3", "source": "yfinance", "skip_llm": "on",
         "csrf_token": _csrf(client),
@@ -181,7 +181,18 @@ config.LIVE_ORDER_LEDGER_PATH = "/tmp/webapp_test_live_order_ledger.json"
 if os.path.exists(config.PAPER_PORTFOLIO_PATH):
     os.remove(config.PAPER_PORTFOLIO_PATH)
 
-resp = client.post("/trade", data={"mode": "paper", "csrf_token": _csrf(client)}, follow_redirects=True)
+from datetime import datetime, timezone
+import market_data
+class _ClassicStubQuoteSvc:
+    def get_quote(self, sym, force=False):
+        return market_data.Quote(
+            provider="stub", symbol=sym, exchange="US/UNSPECIFIED",
+            price=float(_PRECOMPUTED_RESULT["final_ensemble"]["current_price"]),
+            currency="USD", freshness="delayed", data_type="delayed", delay_seconds=900.0,
+            source_ts=datetime.now(timezone.utc).isoformat(),
+        )
+with patch("market_data.get_service", return_value=_ClassicStubQuoteSvc()):
+    resp = client.post("/trade", data={"mode": "paper", "csrf_token": _csrf(client)}, follow_redirects=True)
 check(resp.status_code == 200, "POST /trade (paper) -> 200")
 check(b"Trade Result" in resp.data, "Paper trade shows the trade result page")
 
@@ -299,6 +310,37 @@ config.WEBAPP_LIVE_TRADING_TOKEN = original_token
 resp = client.get("/this-route-does-not-exist")
 check(resp.status_code == 404, "Unknown route -> 404")
 check(b"Traceback" not in resp.data, "404 page does not leak a Python traceback")
+
+# ---------------------------------------------------------------------------
+# Test 10: /api/health returns status, service and validated commit
+# ---------------------------------------------------------------------------
+resp = client.get("/api/health")
+check(resp.status_code == 200, "GET /api/health -> 200")
+h_json = resp.get_json()
+check(isinstance(h_json, dict) and h_json.get("status") == "ok" and "commit" in h_json,
+      "/api/health reports status=ok and commit field")
+
+# ---------------------------------------------------------------------------
+# Test 11: /api/backtest rejects malformed non-string model / weighting_mode (400)
+# ---------------------------------------------------------------------------
+with patch.object(config, "is_forecasting_enabled", return_value=True):
+    csrf_hdr = {"X-CSRF-Token": _csrf(client)}
+    resp = client.post("/api/backtest", json={"ticker": "AAPL", "model": ["lr"]}, headers=csrf_hdr)
+    check(resp.status_code == 400 and resp.get_json()["error"] == "invalid_model",
+          "POST /api/backtest rejects list model with 400 invalid_model")
+    resp = client.post("/api/backtest", json={"ticker": "AAPL", "weighting_mode": {"w": 1}}, headers=csrf_hdr)
+    check(resp.status_code == 400 and resp.get_json()["error"] == "invalid_weighting_mode",
+          "POST /api/backtest rejects dict weighting_mode with 400 invalid_weighting_mode")
+
+# ---------------------------------------------------------------------------
+# Test 12: /api/v2/portfolio and /api/v2/risk handle empty & valid cash safely
+# ---------------------------------------------------------------------------
+resp = client.get("/api/v2/portfolio")
+check(resp.status_code == 200 and "equity_available" in resp.get_json(),
+      "GET /api/v2/portfolio exposes equity_available contract")
+resp = client.get("/api/v2/risk")
+check(resp.status_code == 200 and "equity_available" in resp.get_json(),
+      "GET /api/v2/risk exposes equity_available contract")
 
 print(f"\n========================================")
 print(f"ALL {n_pass} WEBAPP TESTS PASSED")

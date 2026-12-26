@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "phase2/**", "v24/**", "fix/**", "feat/**"]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 env:
   ENABLE_LIVE_TRADING: "false"
@@ -12,8 +15,7 @@ env:
 
 jobs:
   security:
-    # Fast release gate. Files are listed explicitly: if any of them is deleted or renamed, pytest exits non-zero
-    # ("file or directory not found") instead of silently running fewer tests.
+    # Fast release gate (required status check on main). Files are listed explicitly so deletions fail loudly.
     name: Security, CSRF and route tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -29,9 +31,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r webapp/requirements.txt pytest
+          pip install -r requirements-full-local.txt -r webapp/requirements.txt pytest -c requirements-constraints-py311.txt
+          pip check
 
-      - name: Run security and route tests
+      - name: Run security, hardening and route tests
         run: |
           pytest -p no:cacheprovider -rfEs \
             tests/test_csrf_contract.py \
@@ -42,10 +45,61 @@ jobs:
             tests/test_v19_routes.py \
             tests/test_v19_session.py \
             tests/test_hardening.py \
-            tests/test_v17_webapp.py
+            tests/test_v17_webapp.py \
+            tests/test_v24_n2_currency.py \
+            tests/test_v24_fuzz_post.py \
+            tests/test_v24_health_commit.py \
+            tests/test_v24_shell_parity.py \
+            tests/test_v24_vercel_headers.py \
+            tests/test_v25_platform_hardening.py \
+            tests/test_v25_cosmic.py \
+            tests/test_s2_ui_integrity.py \
+            tests/test_v19_static_analysis.py
+
+      - name: Run classic webapp functional test script
+        run: python webapp/test_app.py
+
+  browser-smoke:
+    name: Deterministic browser smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies & Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-full-local.txt -r webapp/requirements.txt pytest playwright -c requirements-constraints-py311.txt
+          python -m playwright install chromium --with-deps
+
+      - name: Run deterministic browser smoke checks
+        env:
+          STOCK_E2E: "1"
+        shell: bash      # pipefail: a pytest failure must not be hidden by tee
+        # Tests are selected by ID: a -k filter would apply to every file listed. These tests skip themselves when no
+        # browser starts, so a skip fails the job instead of passing it with nothing checked.
+        run: |
+          pytest -p no:cacheprovider -rfEs \
+            tests/test_v24_render_race.py \
+            tests/test_phase2_ui_contracts.py \
+            tests/test_v25_ui_e2e.py \
+            tests/test_v28_static_demo.py \
+            tests/test_ux1_shell_e2e.py::test_stage22c_landmarks_topbar_pills_and_portfolio_ux \
+            tests/test_ux1_shell_e2e.py::test_stage22d_screener_alerts_backtest_settings_ai_and_health_ergonomics \
+            | tee "$RUNNER_TEMP/browser.txt"
+          if grep -qE '[0-9]+ skipped' "$RUNNER_TEMP/browser.txt"; then
+            echo "::error::Browser tests were skipped"; exit 1
+          fi
 
   full:
-    # The complete suite. Nothing is deselected; a failure anywhere fails CI.
+    # The complete suite; a failure anywhere fails CI. Playwright is not installed here, so browser tests skip themselves
+    # (listed by -rs): the browser-smoke job runs the forecast-race and UI-contract ones.
     name: Full pytest suite
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -61,7 +115,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r webapp/requirements.txt pytest
+          pip install -r requirements-full-local.txt -r webapp/requirements.txt pytest -c requirements-constraints-py311.txt
 
       - name: Run full test suite
         run: pytest tests -q -p no:cacheprovider -rfEs

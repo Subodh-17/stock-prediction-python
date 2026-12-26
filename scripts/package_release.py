@@ -6,7 +6,7 @@ and SHA-256 (also written to <zip>.manifest.json and <zip>.sha256 next to the ar
     python scripts/package_release.py --out /path/stock_prediction_python_v23_1_FINAL.zip
     python scripts/package_release.py --verify /path/stock_prediction_python_v23_1_FINAL.zip
 """
-import argparse, fnmatch, hashlib, json, os, re, sys, zipfile
+import argparse, fnmatch, hashlib, json, os, re, stat, sys, zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 TOP = "stock_prediction_python"
@@ -14,12 +14,21 @@ FIXED_DATETIME = (2026, 1, 1, 0, 0, 0)
 
 EXCLUDE_DIRS = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".git", ".venv", "venv", "env",
-    "node_modules", "outputs", "checkpoints", ".ipynb_checkpoints", "htmlcov"
+    "node_modules", "outputs", "checkpoints", ".ipynb_checkpoints", "htmlcov", "backups",
+    ".vercel",                              # account and project IDs of the linked Vercel project
 }
 
 EXCLUDE_GLOBS = [
     "*.pyc", "*.pyo", "*.zip", "*.log", ".env", ".env.*", "*.sqlite", "*.sqlite3", "*.db",
-    "*.keras", "*.h5", "*.pkl", ".upstox_instruments_cache_*.json", ".paper_portfolio.json",
+    "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal",
+    "*.sqlite3-wal", "*.sqlite3-shm", "*.sqlite3-journal",
+    "*.keras", "*.h5", "*.pkl", ".upstox_instruments_cache_*.json",
+    # Saved user data, backups, keys and broker tokens: never part of a release.
+    ".paper_portfolio.json*", ".cosmic_profile.json*", ".watchlists.json*", ".screener_presets.json*", ".alerts.json*",
+    ".research.json*", ".live_order_ledger.json*", ".ai_monthly_spend.json*", ".upstox_token_cache.json*",
+    ".groww_token_cache.json*", "trade_log.csv*", "*.bak", "*.bak-*", "*.tmp", "*.pem", "*.key",
+    "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
+    "credentials.json", "secrets.json", "*.secret", "workstation-*backup*.json*", "trade-log*.csv*", "research-*-20??-??-??*.md",
     ".coverage", "*.swp", ".DS_Store", "Thumbs.db",
     "*.manifest.json", "*.sha256", "*.sha512", "*.md5", "*.sig", "*.tar", "*.tar.gz", "*.tgz"
 ]
@@ -36,14 +45,18 @@ REQUIRED = [
     "reports/V23_BASELINE_AUDIT.md", "reports/V23_DEFECT_REGISTER.md", "reports/V23_TEST_REPORT.md",
     "reports/V23_RUNTIME_ACCEPTANCE.md", "reports/V23_RELEASE_REPORT.md", "reports/V23_1_RELEASE_REPORT.md",
     "tests/test_v23_audit_repairs.py",
+    "wsgi.py", "render.yaml", "vercel.json", "public/index.html", "public/static/ws.js",
+    "requirements-constraints-py311.txt", "docs/DEPLOYMENT_AND_RECOVERY.md", "docs/USER_GUIDE.md",
+    "scripts/restore_drill.py", "scripts/verify_deploy_parity.py",
     "scripts/release_gate.py", "scripts/package_release.py"
 ]
 
 SECRET_PATTERNS = [
-    r"AIza[0-9A-Za-z_\-]{30,}", r"sk-[A-Za-z0-9]{30,}", r"sk-ant-[A-Za-z0-9_\-]{20,}",
-    r"gsk_[A-Za-z0-9]{30,}", r"xai-[A-Za-z0-9]{30,}", r"ghp_[A-Za-z0-9]{30,}",
+    r"AIza[0-9A-Za-z_\-]{30,}", r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{20,}",
+    r"gsk_[A-Za-z0-9]{30,}", r"xai-[A-Za-z0-9]{30,}", r"gh[po]_[A-Za-z0-9]{30,}", r"github_pat_\w{30,}", r"xox[bp]-[0-9A-Za-z\-]{20,}",
     r"AKIA[0-9A-Z]{16}", r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
-    r"(?i)(api[_-]?key|secret|token|password)\s*=\s*['\"]?[A-Za-z0-9_\-]{24,}['\"]?\s*$"
+    r"(?:scrypt|pbkdf2):[a-z0-9:]+\$[^\s'\"]+",
+    r"(?i)(api[_-]?key|secret|token|password)['\"]?\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{24,}['\"]?\s*[,}]?\s*$"
 ]
 TEXT_EXT = {".py", ".md", ".txt", ".json", ".js", ".css", ".html", ".example", ".yml", ".yaml", ".cfg", ".ini", ".toml", ""}
 SECRET_SCAN_SKIP = ("tests/",)             # test fixtures contain deliberately fake keys to prove redaction works
@@ -51,22 +64,24 @@ SECRET_SCAN_SKIP = ("tests/",)             # test fixtures contain deliberately 
 
 def excluded(rel: str) -> bool:
     parts = rel.split("/")
-    if any(p in EXCLUDE_DIRS for p in parts[:-1]):
+    if any(p.lower() in EXCLUDE_DIRS for p in parts[:-1]):
         return True
-    name = parts[-1]
+    name = parts[-1].lower()
     if name in KEEP:
         return False
     if name.endswith(".manifest.json") or name.endswith(".sha256") or name.endswith(".zip"):
         return True
-    return any(fnmatch.fnmatch(name, g) for g in EXCLUDE_GLOBS)
+    return any(fnmatch.fnmatchcase(name, g.lower()) for g in EXCLUDE_GLOBS)
 
 
 def collect(root):
     out = []
     for d, dirs, files in os.walk(root):
-        dirs[:] = sorted(x for x in dirs if x not in EXCLUDE_DIRS)
+        dirs[:] = sorted(x for x in dirs if x.lower() not in EXCLUDE_DIRS)
         for f in sorted(files):
             rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
+            if os.path.islink(os.path.join(d, f)):
+                continue            # it may point outside the project; a REQUIRED file that is a link is then reported as missing
             if not excluded(rel):
                 out.append(rel)
     return out
@@ -90,10 +105,20 @@ def problems_for(files, read):
     probs = [f"required file missing: {r}" for r in REQUIRED if r not in files]
     probs += [f"forbidden file present: {f}" for f in files if excluded(f) and f not in KEEP]
     for f in files:
-        if f.endswith(".manifest.json") or f.endswith(".sha256") or f.endswith(".zip") or "manifest" in f.lower():
+        name = os.path.basename(f).lower()
+        if name.endswith(".manifest.json") or name.endswith(".sha256") or name.endswith(".zip"):
             probs.append(f"manifest, checksum, or archive file must NEVER be packaged inside archive: {f}")
         probs += scan_text(f, read(f))
     return probs
+
+
+def unsafe_member(info) -> bool:
+    """True unless extracting it can only create a plain file or folder inside TOP/. Uses the name as stored: zipfile rewrites it."""
+    name = info.orig_filename
+    parts = name.removesuffix("/").split("/")
+    kind = stat.S_IFMT(info.external_attr >> 16)
+    return (parts[0] != TOP or any(p in ("", ".", "..") for p in parts) or any(c in name for c in "\\:\0")
+            or kind not in (0, stat.S_IFREG, stat.S_IFDIR))
 
 
 def verify_archive(archive_path):
@@ -140,12 +165,16 @@ def verify_archive(archive_path):
             bad = z.testzip()
             if bad:
                 probs.append(f"corrupt member: {bad}")
-            names = [n for n in z.namelist() if not n.endswith("/")]
-            if len(names) != len(set(names)):
+            unsafe = [i for i in z.infolist() if unsafe_member(i)]
+            for i in unsafe:
+                probs.append(f"unexpected archive member, not a plain file or outside {TOP}/: {i.orig_filename}")
+            names = [i.filename for i in z.infolist() if not i.is_dir()]
+            if len(names) != len({n.lower() for n in names}):       # two names that differ only in case overwrite each other on Windows
                 probs.append("duplicate archive member paths detected")
-            inner = sorted(n[len(TOP) + 1:] for n in names if n.startswith(TOP + "/"))
+            inner = sorted(i.filename[len(TOP) + 1:] for i in z.infolist() if not i.is_dir() and i not in unsafe)
             if os.path.exists(manifest_path):
-                m = json.load(open(manifest_path, "r", encoding="utf-8"))
+                with open(manifest_path, "r", encoding="utf-8") as mf:
+                    m = json.load(mf)
                 if m.get("files") != len(names):
                     probs.append(f"manifest 'files' count mismatch: archive has {len(names)}, manifest reports {m.get('files')}")
             probs += problems_for(inner, lambda f: z.read(f"{TOP}/{f}"))

@@ -1,6 +1,13 @@
 """Regression tests for Quant Workstation V21: Backtest Signal Diagnostics and Position Sizing Normalization."""
+import os
+import sys
+
 import pytest
 import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "webapp"), ROOT]
+
 import backtest as bt
 
 DATES = [f"2026-05-{i:02d}" for i in range(1, 11)]

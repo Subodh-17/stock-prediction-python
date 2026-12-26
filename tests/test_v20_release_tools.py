@@ -52,6 +52,39 @@ def test_caches_secrets_databases_models_and_environments_are_never_packaged(tmp
     assert not any(n.endswith(os.path.basename(junk)) for n in names if os.path.basename(junk) != ".env.example"), junk
 
 
+# SQLite keeps recent rows in side files next to the database.
+LETTER_CASES = {"lower": str.lower, "upper": str.upper, "title": str.title, "swapped": lambda name: name.title().swapcase()}
+DATABASE_FILES = [f"{folder}/{case(f'app.{kind}{side}')}" for folder, case in LETTER_CASES.items()
+                  for kind in ("db", "sqlite", "sqlite3") for side in ("", "-wal", "-shm", "-journal")]
+
+
+def test_database_files_never_reach_the_release_package(tmp_path):
+    databases = ["portfolio.db", "Trades.DB", "Trades.DB-WAL", *DATABASE_FILES]
+    root = make_tree(tmp_path / "src", {"keep_me.py": "x = 1\n", **{name: "SQLite format 3\0 fake private rows" for name in databases}})
+    out = tmp_path / "rel.zip"
+    r = package(root, out)
+    assert r.returncode == 0, r.stdout + r.stderr
+    with zipfile.ZipFile(out) as z:
+        assert "stock_prediction_python/keep_me.py" in z.namelist()
+        assert [n for n in z.namelist() if b"SQLite format 3" in z.read(n)] == []
+
+
+@pytest.mark.parametrize("ignorecase", ["false", "true"])       # Linux, then Windows and macOS
+def test_an_ordinary_git_add_leaves_database_files_out(tmp_path, ignorecase):
+    for name in ("keep_me.py", *DATABASE_FILES):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("fake")
+    with open(os.path.join(ROOT, ".gitignore"), "rb") as f:
+        (tmp_path / ".gitignore").write_bytes(f.read())
+
+    def git(*args):         # without the computer's own ignore rules, which could hide a missing one here
+        return subprocess.run(["git", "-c", f"core.excludesFile={tmp_path / 'none'}", *args], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    git("init")
+    git("config", "core.ignorecase", ignorecase)
+    git("add", ".")
+    assert git("ls-files").split() == [".gitignore", "keep_me.py"]
+
+
 def test_verify_archive_detects_all_anomalies(tmp_path):
     root = make_tree(tmp_path / "src")
     out = tmp_path / "rel.zip"

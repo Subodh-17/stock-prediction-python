@@ -27,7 +27,7 @@ the results back together.
 
 import hashlib
 import time
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pandas as pd
 import requests

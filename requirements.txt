@@ -1,16 +1,18 @@
-# Intentionally unpinned -- see README.md's "Tested versions" section for
-# the exact versions this project was developed and verified against.
-# Pinning exact versions here risks breaking installs on platforms/
-# architectures those exact pins weren't built for (tensorflow-cpu wheels
-# in particular vary a lot by platform); documenting known-good versions
-# separately is the safer tradeoff recommended for this kind of project.
+# Cloud deployment requirements (Vercel Hobby, FORECASTING_ENABLED=false).
+# Excludes tensorflow-cpu (~2 GB unpacked) so the Python function stays under the 500 MB standard limit.
+# Full local requirements including tensorflow-cpu are preserved in requirements-full-local.txt.
 numpy
 pandas
 scikit-learn
-tensorflow-cpu
 yfinance
 matplotlib
 anthropic
 openai
 requests
 python-dotenv
+# Cosmic Market Insights: planet positions (MIT, pure Python) and time zones
+astronomy-engine
+tzdata
+# Web app (previously in webapp/requirements.txt; gunicorn omitted on Vercel WSGI)
+flask
+reportlab

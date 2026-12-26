@@ -832,8 +832,21 @@ def test_backtest_sortino_only_penalizes_downside():
     dates = pd.bdate_range("2023-01-01", periods=n)
     actual = 100 + np.arange(n) * 1.0  # monotonically increasing, no down days
     predicted = actual.copy()
-    result = backtest_mod.run_backtest(list(dates), actual, predicted, strategy_name="monotonic")
+    result = backtest_mod.run_backtest(list(dates), actual, predicted, strategy_name="monotonic",
+                                        transaction_cost_pct=0)     # a fee would itself be a down day
     assert result.sortino_ratio is None
+
+
+def test_backtest_sortino_matches_the_definition():
+    """Downside deviation is taken over ALL days, not the spread of the losing ones."""
+    actual = np.tile([100.0, 104.0, 102.0, 106.0, 103.0], 8)
+    predicted = np.full(40, 200.0)                 # always BUY: hold from the first day
+    dates = pd.bdate_range("2023-01-01", periods=40)
+    r = backtest_mod.run_backtest(list(dates), actual, predicted, strategy_name="hold", transaction_cost_pct=0)
+    v = np.array([e["portfolio_value"] for e in r.equity_curve])
+    d = np.diff(v) / v[:-1] - config.BACKTEST_RISK_FREE_RATE_ANNUAL_PCT / 100 / config.TRADING_DAYS_PER_YEAR
+    want = d.mean() / np.sqrt((np.minimum(d, 0) ** 2).mean()) * np.sqrt(config.TRADING_DAYS_PER_YEAR)
+    assert r.sortino_ratio == pytest.approx(want)
 
 
 def test_backtest_calmar_none_when_no_drawdown():

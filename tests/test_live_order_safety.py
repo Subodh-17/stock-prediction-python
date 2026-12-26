@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -88,6 +89,18 @@ def live(tmp_path, monkeypatch, no_network):
     monkeypatch.setattr(config, "DUPLICATE_ORDER_WINDOW_SECONDS", 60)
     monkeypatch.setattr(config, "MAX_ORDER_VALUE", 1e9)
     monkeypatch.setattr(config, "MAX_POSITION_PCT", 1.0)
+    import market_data
+
+    class _LiveFixtureQuoteSvc:
+        def get_quote(self, sym, force=False):
+            return market_data.Quote(
+                provider="stub", symbol=sym, exchange="US/UNSPECIFIED", price=100.0,
+                currency="USD", freshness="delayed", data_type="delayed", delay_seconds=900.0,
+                source_ts=datetime.now(timezone.utc).isoformat(),
+            )
+
+    monkeypatch.setattr(market_data, "_service", _LiveFixtureQuoteSvc())
+    monkeypatch.setattr(market_data, "get_service", lambda: _LiveFixtureQuoteSvc())
     from trading import trade_executor
     from trading.brokers.paper_broker import PaperBroker
     box = {"broker": MockBroker()}

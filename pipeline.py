@@ -25,7 +25,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
                   source: str = None, skip_llm: bool = False, verbose: bool = True,
                   walk_forward: bool = False, ensemble_weighting_mode: str = None,
                   seed: int = None, checkpoint_name: str = None, retrain: bool = False,
-                  for_backtest: bool = False, df=None, include_calibrated_ensemble: bool = True) -> dict:
+                  for_backtest: bool = False, df=None, include_calibrated_ensemble: bool = False) -> dict:
     """
     Runs the full prediction pipeline for `ticker` and returns everything
     downstream consumers need:

@@ -187,6 +187,74 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
             print(f"BLOCKED: {e}")
         return {"executed": False, "reason": str(e), "signal": signal}
 
+    # Prefetch & validate fresh target quote and held quote currencies outside the paper lock for any paper BUY.
+    buy_target_yahoo = ticker
+    buy_target_inst = None
+    buy_target_ccy = None
+    buy_held_quotes: dict = {}
+    exec_price = signal["current_price"]
+    price_note = ""
+    if isinstance(broker, PaperBroker) and signal["action"] == "SELL":
+        import market_data
+        import market_session
+        price_note = "Used the price saved with the forecast, not a new quote."
+        try:
+            inst = market_data.resolve_instrument(ticker)
+            closed = market_session.get_exchange_session(inst) != "regular"
+            if not closed and market_data._service is not None:
+                # Exchange holidays are not in market_session's calendar. Inspect the quote cache only
+                # so a paper SELL never triggers a live network call or contradicts price_note.
+                cache = getattr(market_data._service, "quote_cache", None)
+                hit = cache.get(f"q|{inst.key}|") if cache is not None else None
+                if hit:
+                    closed = market_data.fill_basis(hit[0])[0] == "closed"
+            if closed:
+                price_note += " " + market_data.MARKET_CLOSED_NOTE
+        except market_data.InvalidSymbol:
+            pass
+    if isinstance(broker, PaperBroker) and signal["action"] == "BUY":
+        import market_data
+        import portfolio_analytics
+        try:
+            buy_target_inst = market_data.resolve_instrument(ticker)
+            buy_target_yahoo = buy_target_inst.yahoo_symbol
+        except market_data.InvalidSymbol:
+            buy_target_inst = None
+        svc = market_data.get_service()
+        ro_holdings = PaperBroker.read_only().state["holdings"]
+        excluded = {ticker, buy_target_yahoo}
+        if any(qty > 0 and sym not in excluded for sym, qty in ro_holdings.items()):
+            buy_held_quotes = portfolio_analytics.fetch_held_quote_currencies(
+                ro_holdings, buy_target_yahoo, svc=svc, target_symbol=ticker,
+            )
+        try:
+            buy_quote = svc.get_quote(ticker, force=True)
+        except Exception as e:  # noqa: BLE001 - fail closed when fresh quote lookup raises
+            reason = f"No usable quote (unavailable: {security.safe_exception_text(e)}); a BUY order requires a fresh quote."
+            trade_log.log_trade(
+                ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
+                predicted_pct_change=signal["predicted_pct_change"],
+                current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+                status="BLOCKED", message=reason,
+            )
+            if verbose:
+                print(f"BLOCKED: {reason}")
+            return {"executed": False, "reason": reason, "signal": signal}
+        quote_err = market_data.validate_quote_for_buy(buy_quote)
+        if quote_err is not None:
+            trade_log.log_trade(
+                ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
+                predicted_pct_change=signal["predicted_pct_change"],
+                current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+                status="BLOCKED", message=quote_err,
+            )
+            if verbose:
+                print(f"BLOCKED: {quote_err}")
+            return {"executed": False, "reason": quote_err, "signal": signal}
+        buy_target_ccy = portfolio_analytics.verified_quote_currency(buy_quote)
+        exec_price = float(buy_quote.price)
+        price_note = market_data.fill_basis(buy_quote)[1]
+
     # Paper orders run from the daily-cap check through the audit row as ONE critical section under the
     # paper portfolio lock, so concurrent paper orders (classic /trade route, CLI) cannot both pass the checks
     # against the same state. Live orders are not serialised here: that would hold a lock across a broker
@@ -196,57 +264,60 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
         # --- risk checks (daily limit + position sizing) ---
         try:
             risk_manager.check_daily_trade_limit()
+            if isinstance(broker, PaperBroker) and signal["action"] == "BUY":
+                import portfolio_analytics
+                conflict = portfolio_analytics.paper_buy_currency_conflict(
+                    ticker, buy_target_yahoo, buy_target_ccy, broker.state["holdings"], buy_held_quotes,
+                )
+                if conflict is not None:
+                    raise risk_manager.RiskLimitError(conflict[1])
             available_capital = capital_override if capital_override is not None else broker.get_available_capital()
             held_quantity = broker.get_position(ticker)
 
             if signal["action"] == "BUY":
-                # Daily loss limit: blocks new BUYs (never SELLs) once today's
-                # mark-to-market loss hits DAILY_LOSS_LIMIT_PCT. Paper-broker
-                # only (only broker this project tracks a day-start value for).
-                # No-op when DAILY_LOSS_LIMIT_PCT is 0 (the default).
-                if mode == "paper" and config.DAILY_LOSS_LIMIT_PCT > 0:
-                    current_total_value = available_capital + held_quantity * signal["current_price"]
-                    day_start_value = broker.get_day_start_value(current_total_value)
-                    risk_manager.check_daily_loss_limit(current_total_value, day_start_value)
-
                 if quantity_override is not None:
                     quantity = quantity_override
                 else:
-                    quantity = risk_manager.compute_order_quantity(available_capital, signal["current_price"])
+                    quantity = risk_manager.compute_order_quantity(available_capital, exec_price)
+                    if mode == "paper":          # leave room for the trading cost
+                        quantity = min(quantity, int(available_capital // (
+                            exec_price * (1 + config.PAPER_TRANSACTION_COST_PCT / 100))))
 
-                # Portfolio exposure cap: existing position value + this
-                # proposed order must not exceed MAX_PORTFOLIO_EXPOSURE_PCT of
-                # total portfolio value. No-op when it's 0 (the default).
-                if config.MAX_PORTFOLIO_EXPOSURE_PCT > 0 and quantity > 0:
-                    existing_position_value = held_quantity * signal["current_price"]
+                # Optional daily-loss and exposure limits (both 0 = off by default).
+                if mode == "paper" and quantity > 0:
+                    risk_manager.check_paper_buy_limits(broker, buy_target_yahoo, exec_price, quantity, buy_held_quotes)
+                elif config.MAX_PORTFOLIO_EXPOSURE_PCT > 0 and quantity > 0:
+                    # shortcut: a live total counts cash and this position only (no other holdings are fetched), so it can
+                    # refuse too early but never too late.
+                    existing_position_value = held_quantity * exec_price
                     total_portfolio_value = available_capital + existing_position_value
                     risk_manager.check_portfolio_exposure(
-                        proposed_order_value=quantity * signal["current_price"],
+                        proposed_order_value=quantity * exec_price,
                         existing_position_value=existing_position_value,
                         total_portfolio_value=total_portfolio_value,
                     )
             else:  # SELL -- sized against what's actually held, never against capital
                 quantity = risk_manager.compute_sell_quantity(
-                    held_quantity, signal["current_price"], requested_quantity=quantity_override,
+                    held_quantity, exec_price, requested_quantity=quantity_override,
                 )
 
             if quantity <= 0:
                 if signal["action"] == "SELL":
                     reason = (f"No position to sell (0 shares of {ticker} held)." if held_quantity <= 0
-                               else f"Computed sell quantity is 0.")
+                               else "Computed sell quantity is 0.")
                 else:
                     reason = (f"Computed order quantity is 0 (available capital {available_capital:.2f} "
-                               f"too low relative to price {signal['current_price']:.2f} and risk limits).")
+                               f"too low relative to price {exec_price:.2f} and risk limits).")
                 raise risk_manager.RiskLimitError(reason)
 
-            risk_manager.validate_order(quantity, signal["current_price"], available_capital,
+            risk_manager.validate_order(quantity, exec_price, available_capital,
                                          action=signal["action"], held_quantity=held_quantity)
 
         except (risk_manager.RiskLimitError, RuntimeError) as e:
             trade_log.log_trade(
                 ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
                 predicted_pct_change=signal["predicted_pct_change"],
-                current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+                current_price=exec_price, predicted_price=signal["predicted_price"],
                 status="BLOCKED", message=str(e),
             )
             if verbose:
@@ -279,18 +350,18 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                 trade_log.log_trade(
                     ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
                     predicted_pct_change=signal["predicted_pct_change"],
-                    current_price=signal["current_price"], predicted_price=signal["predicted_price"],
-                    quantity=quantity, order_value=quantity * signal["current_price"],
+                    current_price=exec_price, predicted_price=signal["predicted_price"],
+                    quantity=quantity, order_value=quantity * exec_price,
                     status="BLOCKED", message=reason,
                 )
                 if verbose:
                     print(f"BLOCKED: {reason}")
                 return {"executed": False, "reason": reason, "signal": signal}
 
-        order_value = quantity * signal["current_price"]
+        order_value = quantity * exec_price
         if verbose:
             print(f"Proposed order: {signal['action']} {quantity} x {ticker} "
-                  f"@ ~{signal['current_price']:.2f} (value ~{order_value:.2f}) via {broker_name} ({mode})")
+                  f"@ ~{exec_price:.2f} (value ~{order_value:.2f}) via {broker_name} ({mode})")
 
         # --- confirmation gate for live orders ---
         if mode == "live" and not auto_confirm:
@@ -299,7 +370,7 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                 trade_log.log_trade(
                     ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
                     predicted_pct_change=signal["predicted_pct_change"],
-                    current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+                    current_price=exec_price, predicted_price=signal["predicted_price"],
                     quantity=quantity, order_value=order_value,
                     status="CANCELLED", message="User did not confirm.",
                 )
@@ -318,12 +389,12 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
         # still results in a logged audit entry instead of silently vanishing
         # with no record that an order was ever attempted.
         try:
-            result = broker.place_order(ticker, signal["action"], quantity, price=signal["current_price"])
+            result = broker.place_order(ticker, signal["action"], quantity, price=exec_price)
         except Exception as e:
             trade_log.log_trade(
                 ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
                 predicted_pct_change=signal["predicted_pct_change"],
-                current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+                current_price=exec_price, predicted_price=signal["predicted_price"],
                 quantity=quantity, order_value=order_value,
                 status="ERROR", message=f"Unexpected error placing order: {e}",
             )
@@ -331,13 +402,15 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                 print(f"ERROR placing order: {e}")
             return {"executed": False, "reason": f"Unexpected error placing order: {e}", "signal": signal}
 
+        if result["status"] == "FILLED" and price_note:
+            result["message"] += " " + price_note
         audit_log_error = None
         try:
             trade_log.log_trade(
                 ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
                 predicted_pct_change=signal["predicted_pct_change"],
-                current_price=signal["current_price"], predicted_price=signal["predicted_price"],
-                quantity=quantity, order_value=order_value,
+                current_price=exec_price, predicted_price=signal["predicted_price"],
+                quantity=quantity, order_value=result.get("cash_moved", order_value),
                 status=result["status"], broker_order_id=result["broker_order_id"], message=result["message"],
             )
         except (OSError, ValueError) as e:

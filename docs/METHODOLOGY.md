@@ -212,8 +212,9 @@ and falls back to training fresh.
 ## Ensemble methodology
 
 **Fixed weights** (default): `ENSEMBLE_WEIGHTS` in `.env`
-(`LR_WEIGHT`=0.35, `LSTM_WEIGHT`=0.45, LLM panel=0.20 split evenly across
-however many providers respond).
+(`LR_WEIGHT`=0.0, `LSTM_WEIGHT`=1.0, `LLM_PANEL_WEIGHT`=0.0 in `config.py`;
+the earlier 0.35/0.45/0.20 defaults are superseded. See `docs/V20_1_MODEL_INVESTIGATION.md`
+for the empirical comparison against the naive persistence baseline).
 
 **Dynamic weights** (`--dynamic-weights` or `ENSEMBLE_WEIGHTING_MODE=dynamic`
 in `.env`): runs walk-forward validation internally and re-splits the
@@ -532,7 +533,8 @@ skill if you ever construct such a series.
   CSRF tokens across restarts and processes. The production server runs a
   single gunicorn worker with threads (`--workers 1 --threads 4`) because
   background jobs live in process memory. `debug` mode is off.
-- **CORS**: `CORS_ALLOWED_ORIGINS` is matched exactly; subdomain wildcards
+- **CORS**: `CORS_ALLOWED_ORIGINS` is matched exactly by scheme, host and
+  port, and an entry without a scheme means `https`; subdomain wildcards
   must be written explicitly (`https://*.example.com`). The Vercel frontend
   reaches the API same-origin through its `/api` rewrite.
 - **Live trading requires an explicit, multi-step opt-in** -- see
@@ -941,6 +943,7 @@ values and an apostrophe in front of text that a spreadsheet could execute as a 
 The server reports durability honestly: `durable: false` on Render unless `WORKSTATION_STORAGE_DURABLE=true`, `null`
 (unknown) on other hosts. Migration to a new `WORKSTATION_DATA_DIR` copies each valid file from the old working-directory
 location on first use and leaves the original in place (reversible); an unreadable old file is not copied and not touched.
+The paper portfolio, trade log, live-order ledger and AI spend counter follow the same folder and are copied at startup.
 
 ## Portfolio Intelligence
 
@@ -973,12 +976,12 @@ backup rules are documented in [SPRINT6_RESEARCH_INTELLIGENCE.md](SPRINT6_RESEAR
 > fee** (win rate, profit factor and average trade return were overstated), **the classic `/predict` form accepted any text as a ticker**,
 > and the data-quality checks missed frozen feeds, zero-volume stretches and timezone-aware indexes. Model comparisons now carry
 > **confidence intervals and MASE**, and "beats naive" requires the 99% interval to exclude zero (the 95% interval proved anti-conservative
-> in a calibration experiment). See [`docs/V20_ENGINEERING_AUDIT.md`](docs/V20_ENGINEERING_AUDIT.md) and
-> [`docs/V20_RELEASE_NOTES.md`](docs/V20_RELEASE_NOTES.md). **Unchanged and still true: no market-data or AI provider has been verified
+> in a calibration experiment). See [`docs/V20_ENGINEERING_AUDIT.md`](V20_ENGINEERING_AUDIT.md) and
+> [`docs/V20_RELEASE_NOTES.md`](V20_RELEASE_NOTES.md). **Unchanged and still true: no market-data or AI provider has been verified
 > against a live endpoint, and no real-market model-evaluation results exist.**
 >
 > ## V19 notice (still applies)
-> V19 re-audited V18 against its own code and fixed 12 defects (full list with tests in [`docs/V19_FINAL_AUDIT.md`](docs/V19_FINAL_AUDIT.md)),
+> V19 re-audited V18 against its own code and fixed 12 defects (full list with tests in [`docs/V19_FINAL_AUDIT.md`](V19_FINAL_AUDIT.md)),
 > most importantly: a stale quote could be re-labelled `unverified` after caching (and then traded in paper mode), checkpoints did not check
 > library versions, unfinished sessions were still used by the classic flow, `/api/signal` and `/api/backtest` were synchronous, and the UI
 > printed `[object HTMLSpanElement]` for cached quotes. **Still true: no market-data or AI provider has been verified against a live
@@ -988,13 +991,13 @@ backup rules are documented in [SPRINT6_RESEARCH_INTELLIGENCE.md](SPRINT6_RESEAR
 > ## V18 notice (still applies)
 > V18 corrects methodological and compatibility problems found in V17 (prediction-interval calibration, checkpoint provenance,
 > a Yahoo/TensorFlow import-order failure, the dependency lock, legacy exchange routing, background jobs, accessibility).
-> **See [`docs/V18_CHANGES.md`](docs/V18_CHANGES.md)** for the verification matrix. In short: tests and a real-browser audit
+> **See [`docs/V18_CHANGES.md`](V18_CHANGES.md)** for the verification matrix. In short: tests and a real-browser audit
 > were run; **no market-data or AI provider was verified against a live endpoint** (the build environment had no network access
 > to them and no credentials) -- run `python scripts/verify_providers.py` with your own keys to verify them.
 >
 > ## V17 notice (still applies)
 > This version adds a quote/freshness layer, a background forecast service, a baseline-aware evaluation,
-> a free-tier-first AI provider layer, and a new workstation UI at `/`. **See [`docs/V17_CHANGES.md`](docs/V17_CHANGES.md)**
+> a free-tier-first AI provider layer, and a new workstation UI at `/`. **See [`docs/V17_CHANGES.md`](V17_CHANGES.md)**
 > for what changed, what was verified (and what could not be), the methodology, and known limitations.
 >
 > Corrections to earlier statements in this README:

@@ -358,7 +358,7 @@ def test_e2e_timeout_retry_stale_guard_and_honesty(tmp_path):
         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
         pg = ctx.new_page()
         pg.add_init_script("window.__API_TIMEOUT_MS__ = 300;")
-        ev_dir = Path(r"E:\Projects\_PORTFOLIO_QUALITY_PROGRAM\evidence")
+        ev_dir = Path(os.environ.get("STOCK_E2E_ARTIFACTS") or (tmp_path / "evidence"))
         ev_dir.mkdir(parents=True, exist_ok=True)
 
         # 1) Honesty / Empty states: AI Research hidden in nav when unconfigured, News panel hidden when no feeds

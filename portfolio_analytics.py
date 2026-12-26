@@ -28,6 +28,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from collections import OrderedDict, defaultdict
@@ -101,6 +102,138 @@ def _r(x, nd=6):
     return None if x is None or not isinstance(x, (int, float)) or not math.isfinite(x) else round(float(x), nd)
 
 
+def is_usable_quote(q_dict: Optional[dict]) -> bool:
+    """True when a serialized quote dict carries a finite positive price that is neither stale nor unavailable."""
+    if not isinstance(q_dict, dict):
+        return False
+    px = q_dict.get("price")
+    return (
+        px is not None
+        and not isinstance(px, bool)
+        and isinstance(px, (int, float))
+        and math.isfinite(px)
+        and px > 0
+        and q_dict.get("freshness") not in ("unavailable", "stale")
+    )
+
+
+def resolve_symbol_currency(symbol: str, q_dict: Optional[dict] = None, inst=None) -> Optional[str]:
+    """Trading currency from the quote; without one, only a listing whose currency is certain. None = not known.
+
+    London lines trade in GBp (pence), GBP or USD, and a symbol with an unlisted suffix or a pair (NESN.SW, BTC-INR)
+    is not a US stock, so neither is guessed."""
+    cur = q_dict.get("currency") if isinstance(q_dict, dict) else None
+    if cur:
+        return cur
+    if inst is None:
+        try:
+            inst = market_data.resolve_instrument(symbol)
+        except market_data.InvalidSymbol:
+            return None
+    if inst.exchange == "LSE":
+        return None
+    return inst.currency_hint or ("USD" if _market(inst) == "US" and inst.symbol.isalnum() else None)
+
+
+_VALID_CURRENCY_RE = re.compile(r"^(?:[A-Z]{3}|[A-Z]{2}[a-z])$")
+
+
+def normalize_currency_code(raw_cur) -> Optional[str]:
+    """Return *raw_cur* if it is a valid ISO-style 3-char currency code (e.g. 'USD', 'GBP', 'GBp'), else None."""
+    if not isinstance(raw_cur, str):
+        return None
+    s = raw_cur.strip()
+    if s != raw_cur or not _VALID_CURRENCY_RE.fullmatch(s):
+        return None
+    return s
+
+
+def verified_quote_currency(q) -> Optional[str]:
+    """Extract independently confirmed currency from a Quote or quote dict (never inferred from symbol hints)."""
+    if q is None:
+        return None
+    if isinstance(q, dict):
+        cur = q.get("currency")
+        flags = q.get("quality_flags") or ()
+    else:
+        cur = getattr(q, "currency", None)
+        flags = getattr(q, "quality_flags", None) or ()
+    if "currency_inferred_from_hint" in flags or "currency_omitted_by_provider" in flags:
+        return None
+    return normalize_currency_code(cur)
+
+
+def _excluded_buy_symbols(target_symbol: str, target_yahoo_symbol: str) -> set[str]:
+    return {s for s in (target_yahoo_symbol, target_symbol) if s}
+
+
+def _same_holding(sym: str, excluded: set[str], target_yahoo_symbol: str) -> bool:
+    if sym in excluded:
+        return True
+    try:
+        return market_data.resolve_instrument(sym).yahoo_symbol == target_yahoo_symbol
+    except market_data.InvalidSymbol:
+        return False
+
+
+def fetch_held_quote_currencies(
+    holdings: dict,
+    target_yahoo_symbol: str,
+    svc=None,
+    *,
+    target_symbol: str = "",
+) -> dict[str, dict]:
+    """Fetch quotes for non-target held positions outside any broker transaction lock."""
+    if svc is None:
+        svc = market_data.get_service()
+    excluded = _excluded_buy_symbols(target_symbol, target_yahoo_symbol)
+    held_quotes: dict[str, dict] = {}
+    for sym, qheld in holdings.items():
+        if qheld > 0 and not _same_holding(sym, excluded, target_yahoo_symbol):
+            try:
+                held_quotes[sym] = svc.get_quote(sym).to_dict()
+            except Exception:  # noqa: BLE001 - no quote: currency resolves without one, or stays unknown
+                pass
+    return held_quotes
+
+
+def paper_buy_currency_conflict(
+    target_symbol: str,
+    target_yahoo_symbol: str,
+    target_ccy: Optional[str],
+    holdings: dict,
+    held_quotes: dict[str, dict],
+    *,
+    require_target_currency: bool = True,
+) -> Optional[tuple[str, str]]:
+    """Return (error_code, message) if a paper BUY cannot verify target currency or would mix holding currencies."""
+    valid_target_ccy = normalize_currency_code(target_ccy)
+    excluded = _excluded_buy_symbols(target_symbol, target_yahoo_symbol)
+    others = {
+        sym: resolve_symbol_currency(sym, held_quotes.get(sym))
+        for sym, qheld in holdings.items()
+        if qheld > 0 and not _same_holding(sym, excluded, target_yahoo_symbol)
+    }
+    if require_target_currency and not valid_target_ccy:
+        msg = (f"Cannot buy {target_yahoo_symbol}: quote currency could not be confirmed "
+               "(omitted or unverified by provider).")
+        return ("unknown_currency", msg)
+    if not others:
+        return None
+    held_ccys = sorted({c for c in others.values() if c})
+    unknown = [sym for sym, c in others.items() if not c]
+    mixed = bool(valid_target_ccy) and any(c != valid_target_ccy for c in held_ccys)
+    if mixed or unknown or not valid_target_ccy:
+        if mixed or not unknown:
+            msg = (f"Cannot buy {target_yahoo_symbol} ({valid_target_ccy or 'unknown currency'}) while holding "
+                   f"{', '.join(held_ccys)} positions without FX conversion.")
+        else:
+            msg = (f"Cannot buy {target_yahoo_symbol}: the currency of {', '.join(unknown[:10])} could not be "
+                   "confirmed (no quote right now), so the order might mix currencies. Try again later.")
+        return ("mixed_currency" if mixed else "unknown_currency", msg)
+    return None
+
+
 # --------------------------------------------------------------------------------------------------------- holdings
 def holdings_snapshot(state: dict, svc) -> dict:
     """Positions valued at their latest usable quote. Exact: quantities, average cost, cost basis (from the paper state).
@@ -121,11 +254,11 @@ def holdings_snapshot(state: dict, svc) -> dict:
         try:
             inst = market_data.resolve_instrument(sym)
             exch, mkt, tz = inst.exchange, _market(inst), inst.timezone
-            currency = q.get("currency") or inst.currency_hint or ("USD" if mkt == "US" else None)
+            currency = resolve_symbol_currency(sym, q, inst=inst)
         except market_data.InvalidSymbol:
             inst, exch, mkt, tz, currency = None, None, None, None, None
         avg = float(state["avg_price"].get(sym, 0.0)) or None
-        usable = q.get("price") is not None and q.get("freshness") not in ("unavailable", "stale") and q["price"] > 0
+        usable = is_usable_quote(q)
         px = float(q["price"]) if usable else None
         prev = q.get("prev_close") if usable and q.get("prev_close") and q["prev_close"] > 0 else None
         mv = qty * px if px is not None else None
@@ -384,6 +517,16 @@ def benchmark_compare(series_r: np.ndarray, series_dates: List[str], bench_sym: 
 
 
 # --------------------------------------------------------------------------------------------------------- actual history
+def _logged_fee(row: dict, side: str, qty: int, px: float) -> float:
+    """The trading cost inside a filled row's order_value (see trade_log); 0 for rows written before costs existed."""
+    try:
+        fee = (float(row["order_value"]) - qty * px) * (1 if side == "BUY" else -1)
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    rounding = 0.005 + 0.00005 * qty + 1e-6             # the log keeps 2 decimals of the value and 4 of the price
+    return fee if rounding < fee < qty * px else 0.0
+
+
 def reconcile(state: dict, trades: List[dict]) -> dict:
     """Rebuild the paper portfolio's history from the trade log -- only if it provably matches the current state.
 
@@ -405,7 +548,8 @@ def reconcile(state: dict, trades: List[dict]) -> dict:
             return {"status": "inconsistent", "reason": "A filled paper trade in the log could not be read."}
         if act not in ("BUY", "SELL") or qty <= 0 or not math.isfinite(px) or px <= 0:
             return {"status": "inconsistent", "reason": "A filled paper trade in the log has an invalid side, quantity or price."}
-        fills.append({"date": day, "ticker": row.get("ticker", ""), "side": act, "qty": qty, "price": px})
+        fills.append({"date": day, "ticker": row.get("ticker", ""), "side": act, "qty": qty, "price": px,
+                      "fee": _logged_fee(row, act, qty, px)})
     held = {s: float(q) for s, q in state["holdings"].items() if float(q) > 0}
     if not fills:
         return {"status": "no_trades", "reason": "The trade log has no filled paper trades."}
@@ -423,11 +567,12 @@ def reconcile(state: dict, trades: List[dict]) -> dict:
         return {"status": "inconsistent", "reason": "The filled paper trades in the log do not add up to the current "
                 "holdings (the log may be incomplete, or trades were made through another portfolio file)."}
     window = fills[start:]
-    cash0 = float(state["cash"]) + sum(f["qty"] * f["price"] * (1 if f["side"] == "BUY" else -1) for f in window)
+    cash0 = float(state["cash"]) + sum(f["qty"] * f["price"] * (1 if f["side"] == "BUY" else -1) + f["fee"] for f in window)
     cash, hold, avg, realized = cash0, defaultdict(float), {}, 0.0
     tol_cash = 1e-3 * max(1.0, cash0) + 0.01 * len(window)       # the log stores prices to 4 decimals
     for f in window:
         v = f["qty"] * f["price"]
+        cash -= f["fee"]
         if f["side"] == "BUY":
             h0 = hold[f["ticker"]]
             avg[f["ticker"]] = (h0 * avg.get(f["ticker"], 0.0) + v) / (h0 + f["qty"])
@@ -448,7 +593,8 @@ def reconcile(state: dict, trades: List[dict]) -> dict:
         if s in held and abs(avg.get(s, -1) - float(a)) > 1e-3 + 1e-6 * abs(float(a)):
             return {"status": "inconsistent", "reason": f"The average cost of {s} rebuilt from the log does not match the "
                     "paper portfolio."}
-    return {"status": "reconciled", "start_cash": cash0, "fills": window, "realized_pnl": realized,
+    costs = sum(f["fee"] for f in window)
+    return {"status": "reconciled", "start_cash": cash0, "fills": window, "realized_pnl": realized - costs, "costs_paid": costs,
             "first_date": window[0]["date"], "trades": len(window)}
 
 
@@ -471,7 +617,7 @@ def actual_performance(rec: dict, histories: Dict[str, List[dict]], tot: dict, r
             f = fills[i]
             sgn = 1 if f["side"] == "BUY" else -1
             hold[f["ticker"]] += sgn * f["qty"]
-            cash -= sgn * f["qty"] * f["price"]
+            cash -= sgn * f["qty"] * f["price"] + f["fee"]
             i += 1
         if any(q > 1e-9 and d not in closes[s] for s, q in hold.items()):
             skipped += 1
@@ -490,7 +636,8 @@ def actual_performance(rec: dict, histories: Dict[str, List[dict]], tot: dict, r
     out = {"available": True, "status": "reconciled", "method": "time-weighted daily returns of the reconstructed paper "
            "equity (no external cash flows inside the window)", "window": {"start": rec["first_date"], "end": dates[-1],
            "observations": len(r), "skipped_dates": skipped}, "trades": rec["trades"], "start_equity": _r(rec["start_cash"], 2),
-           "realized_pnl": _r(rec["realized_pnl"], 2), "cumulative_return_pct": _r((vals[-1] / vals[0] - 1) * 100, 3),
+           "realized_pnl": _r(rec["realized_pnl"], 2), "costs_paid": _r(rec["costs_paid"], 2),
+           "cumulative_return_pct": _r((vals[-1] / vals[0] - 1) * 100, 3),
            "equity_curve": [{"t": d, "value": _r(v, 2)} for d, v in zip(dates, vals)],
            "monthly_returns": [{"month": k, "return_pct": _r((v - 1) * 100, 3)} for k, v in sorted(monthly.items())],
            "drawdown": drawdown_stats(r, dates)}

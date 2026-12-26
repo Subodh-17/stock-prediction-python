@@ -42,7 +42,6 @@ import numpy as np
 
 import config
 import data_loader
-from metrics_utils import directional_accuracy
 from models.linear_regression_model import LinearRegressionPredictor
 
 

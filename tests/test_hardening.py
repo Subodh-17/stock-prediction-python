@@ -17,6 +17,7 @@ Covers:
      this app has no file-upload routes)
 """
 import os
+import re
 import sys
 import json
 from unittest.mock import patch
@@ -188,9 +189,20 @@ def test_broker_rejects_unknown_action_without_any_network_call(which):
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def isolated_trading(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import market_data
     monkeypatch.setattr(config, "TRADE_LOG_PATH", str(tmp_path / "trades.csv"))
     monkeypatch.setattr(config, "PAPER_PORTFOLIO_PATH", str(tmp_path / "portfolio.json"))
     monkeypatch.setattr(config, "PAPER_STARTING_CASH", 100_000.0)
+    class _StubSvc:
+        def get_quote(self, sym, force=False):
+            return market_data.Quote(
+                provider="stub", symbol=sym, exchange="US/UNSPECIFIED", price=100.0,
+                currency="USD", freshness="delayed", data_type="delayed", delay_seconds=900.0,
+                source_ts=datetime.now(timezone.utc).isoformat(),
+            )
+    monkeypatch.setattr(market_data, "_service", _StubSvc())
+    monkeypatch.setattr(market_data, "get_service", lambda: _StubSvc())
     return tmp_path
 
 
@@ -564,7 +576,10 @@ def test_health_endpoint_needs_no_auth_and_leaks_nothing():
     assert resp.status_code == 200
     body = resp.get_json()
     assert body["status"] == "ok"
-    assert set(body) <= {"status", "service"}
+    # V24 T2b adds the deployed commit (public in this public repo); nothing else may appear, and the commit is
+    # either a full hex SHA or "unknown", never other environment text.
+    assert set(body) == {"status", "service", "commit"}
+    assert body["commit"] == "unknown" or re.fullmatch(r"[0-9a-f]{40}", body["commit"])
 
 
 def test_malformed_json_is_a_clean_400_not_a_traceback():

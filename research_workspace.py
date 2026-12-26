@@ -63,6 +63,14 @@ def _r(x, d=4) -> Optional[float]:
     return None if v is None else round(v, d)
 
 
+def _fmt_price(val) -> str:
+    """Format prices with 4 decimals when 0 < |v| < 1, else 2 decimals; avoids scientific notation (:g)."""
+    v = _f(val)
+    if v is None:
+        return "—"
+    return f"{v:,.{4 if 0 < abs(v) < 1 else 2}f}"
+
+
 # ------------------------------------------------------------------------------------------------ technical context
 def technical_from_bars(bars: List[dict]) -> dict:
     """Pure: metrics, rule-based descriptions and a compact chart series from completed daily bars (oldest first)."""
@@ -121,8 +129,8 @@ def technical_from_bars(bars: List[dict]) -> dict:
                               "below_lower": "Close is below the lower Bollinger Band (20, 2).",
                               "inside": f"Close is inside the Bollinger Bands (20, 2); %B is {pctb:.2f}."}[st])
     if rng["position"] is not None:
-        add("range", "position", f"Close is {abs(rng['pct_from_high']):.1f}% below the window high of {rng['high']:g} "
-                                 f"({rng['high_date']}) and {rng['pct_from_low']:.1f}% above the low of {rng['low']:g} "
+        add("range", "position", f"Close is {abs(rng['pct_from_high']):.1f}% below the window high of {_fmt_price(rng['high'])} "
+                                 f"({rng['high_date']}) and {rng['pct_from_low']:.1f}% above the low of {_fmt_price(rng['low'])} "
                                  f"({rng['low_date']})." if rng["pct_from_high"] < 0 else
             f"Close is at the window high ({rng['high_date']}).")
     v20 = m.get("volatility_20d")

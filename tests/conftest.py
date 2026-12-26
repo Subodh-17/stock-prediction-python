@@ -24,8 +24,20 @@ def _isolated_live_order_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SCREENER_PRESETS_PATH", str(tmp_path / "screener_presets.json"))
     monkeypatch.setattr(config, "ALERTS_PATH", str(tmp_path / "alerts.json"))
     monkeypatch.setattr(config, "RESEARCH_PATH", str(tmp_path / "research.json"))          # Sprint 6
+    monkeypatch.setattr(config, "COSMIC_PROFILE_PATH", str(tmp_path / "cosmic_profile.json"))
     for name in ("WATCHLIST_LEGACY_PATH", "SCREENER_PRESETS_LEGACY_PATH", "ALERTS_LEGACY_PATH", "RESEARCH_LEGACY_PATH"):
         monkeypatch.setattr(config, name, "")
+    from data_sources import upstox_source
+    monkeypatch.setattr(upstox_source, "INSTRUMENT_CACHE_PATH", str(tmp_path / "upstox_instruments_cache.json"))
+    monkeypatch.setattr(upstox_source, "TOKEN_CACHE_PATH", str(tmp_path / "upstox_token_cache.json"))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """The limiter counts requests for 60 s, so one test's requests made a later, unrelated test get a 429."""
+    api = sys.modules.get("webapp.api_v2")
+    if api:
+        api._hits.clear()
 
 
 @pytest.fixture(autouse=True)
