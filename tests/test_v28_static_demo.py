@@ -36,7 +36,7 @@ def _strings(x, key=""):
 
 
 def _route(path):
-    """The first vercel.json route that matches, as Vercel picks it: (file under the project root, headers)."""
+    """The first vercel.json route that matches, as Vercel picks it: (file under public/, headers)."""
     for r in VERCEL["routes"]:
         m = re.fullmatch(r["src"], path)
         if m:
@@ -45,8 +45,8 @@ def _route(path):
 
 def test_the_demo_is_served_as_files_and_never_reaches_the_app():
     for path in ("/demo", "/demo/data.json", "/static/ws.js"):
-        assert _route(path)[0].startswith("/public/"), path
-    assert _route("/api/v2/meta")[0] == "/api/index"
+        assert _route(path)[0].startswith("/"), path
+    assert _route("/api/v2/meta")[0].startswith("https://")
 
 
 def test_every_recorded_price_is_the_invented_one(data):
@@ -96,7 +96,7 @@ class _Vercel(SimpleHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def site():
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Vercel, directory=str(ROOT)))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Vercel, directory=str(ROOT / "public")))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_port}"
     srv.shutdown()
