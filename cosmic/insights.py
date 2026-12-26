@@ -20,6 +20,9 @@ METHOD = {
                  "complete for some places.",
     "missing": "If your birth time, time zone or place is missing, whatever depends on it is shown as unknown or as the "
                "possible signs. Nothing is guessed.",
+    "suggestions": "Sector cards pair each industry with a traditional planet and a curated list of illustrative tickers. "
+                   "Every symbol in the same sector shares the exact same symbolic text and is never ranked. "
+                   "No forecasts, confidence scores or market data are used.",
 }
 
 
@@ -38,7 +41,7 @@ def _described(aspects: list) -> list:
     return [{**a, "tone": words.tone(a["aspect"]), "text": words.aspect_sentence(a["a"], a["aspect"], a["b"])} for a in aspects]
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=64)
 def day(day_: date) -> dict:
     when = noon(day_)
     aspects = _described(ephemeris.aspects(when))
@@ -80,9 +83,12 @@ def personal(profile: dict, today: date) -> dict:
                                  "tone": words.tone(hit[0]),
                                  "text": f"Today's {p['body']} {words.ASPECT_TEXT[hit[0]]} your birth {b['body']} "
                                          f"({words.BODY_THEMES[b['body']]})."})
+    sorted_transits = sorted(transits, key=lambda t: t["orb"])[:6]
+    active_planets = {t["transiting"] for t in sorted_transits}
+    active_sectors = [sector for sector, planet in words.SECTOR_PLANETS.items() if planet in active_planets]
     return {"calculated_for": now["calculated_for"], "chart": birth, "sun_signs": sun["possible_signs"],
             "reading": _sign_reading(sun["sign"], now) if sun["sign"] else None,
-            "transits": sorted(transits, key=lambda t: t["orb"])[:6]}
+            "transits": sorted_transits, "active_sectors": active_sectors}
 
 
 def symbol_theme(symbol: str, sector, today: date) -> dict:
@@ -94,3 +100,54 @@ def symbol_theme(symbol: str, sector, today: date) -> dict:
     text = (f"Astrologers link {sector} with {planet}, the symbol of {words.BODY_THEMES[planet]}. {planet} is in {p['sign']}"
             f"{' and appears to move backwards' if p['retrograde'] else ''} today.")
     return {"symbol": symbol, "sector": sector, "planet": planet, "text": text}
+
+
+def _sector_mood(related: list) -> str:
+    if not related:
+        return "Quiet"
+    tones = [a["tone"] for a in related]
+    flowing, tense = tones.count("flowing"), tones.count("tense")
+    return "Flowing" if flowing > tense else "Tense" if tense > flowing else "Mixed"
+
+
+def sector_themes(day_: date) -> dict:
+    """Astrology-inspired sector themes and non-ranked illustrative stock suggestions for a single UTC date."""
+    now = day(day_)
+    by_body = {p["body"]: p for p in now["positions"]}
+    sectors = []
+    for sector, planet in words.SECTOR_PLANETS.items():
+        p = by_body[planet]
+        related = [a for a in now["aspects"] if planet in (a["a"], a["b"])]
+        mood = _sector_mood(related)
+        retro_note = " and appears retrograde" if p["retrograde"] else ""
+        aspect_note = f" Closest angle: {related[0]['text']}" if related else " No tight angles within 3 degrees today."
+        explanation = (f"Traditionally linked with {planet} ({words.BODY_THEMES[planet]}), now in {p['sign']} at "
+                       f"{p['degree']:.1f}°{retro_note}. Symbolic theme: {words.SECTOR_NOTES[sector]}{aspect_note}")
+        symbols = list(words.SECTOR_EXAMPLES[sector])
+        suggestions = [{"symbol": sym, "sector": sector, "planet": planet, "label": "Symbolic sector theme",
+                        "text": explanation} for sym in symbols]
+        sectors.append({"sector": sector, "planet": planet, "sign": p["sign"], "degree": p["degree"],
+                        "retrograde": p["retrograde"], "mood": mood, "theme": words.SECTOR_NOTES[sector],
+                        "aspect_text": related[0]["text"] if related else None, "explanation": explanation,
+                        "symbols": symbols, "suggestions": suggestions})
+    return {"date": now["date"], "calculated_for": now["calculated_for"], "moon_sign": by_body["Moon"]["sign"],
+            "moon_phase": now["moon_phase"], "mood": now["mood"], "sectors": sectors}
+
+
+def history(end_day: date, days: int = 7) -> dict:
+    """Deterministic historical daily sky and sector-highlight records recalculated from astronomy-engine."""
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise ValueError("days must be an integer between 1 and 30.")
+    records = []
+    for i in range(days):
+        d = day(end_day - timedelta(days=i))
+        moon_sign = next(p["sign"] for p in d["positions"] if p["body"] == "Moon")
+        retro = [p["body"] for p in d["positions"] if p["retrograde"]]
+        top = d["aspects"][0] if d["aspects"] else None
+        featured_planets = set(retro) | ({top["a"], top["b"]} if top else set())
+        highlighted = [sector for sector, planet in words.SECTOR_PLANETS.items() if planet in featured_planets]
+        records.append({"date": d["date"], "moon_sign": moon_sign, "moon_phase": d["moon_phase"]["name"],
+                        "illuminated_pct": d["moon_phase"]["illuminated_pct"], "mood": d["mood"]["label"],
+                        "flowing": d["mood"]["flowing"], "tense": d["mood"]["tense"], "retrograde_bodies": retro,
+                        "top_aspect": top["text"] if top else None, "highlighted_sectors": highlighted})
+    return {"end_date": end_day.isoformat(), "days": days, "source": "deterministic_ephemeris", "records": records}

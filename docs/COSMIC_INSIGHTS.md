@@ -1,4 +1,4 @@
-# Cosmic Market Insights: disclosure and privacy
+# Astrology Stock Insights (Cosmic Market Insights): disclosure and privacy
 
 > Astrology-based insights are for entertainment and personal reflection only. They are not scientifically validated
 > financial signals, investment research, or a substitute for financial analysis. Do not make investment decisions based
@@ -18,7 +18,9 @@ the file named below yourself.
   evidence shows that they relate to markets.
 
 Every reading is worked out by fixed rules from the date. No AI model writes it, and the same date always gives the same
-reading. The page never names a price, a direction, or a reason to buy or sell.
+reading. Sector theme cards (`/api/v2/cosmic/themes`) show illustrative, non-ranked example tickers grouped by traditional
+planet associations, and historical records (`/api/v2/cosmic/history`) recalculate past UTC dates deterministically with
+`astronomy-engine` without storing personal birth data. The page never names a price, a direction, or a reason to buy or sell.
 
 ## Kept apart from the financial tools
 
