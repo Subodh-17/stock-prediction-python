@@ -242,7 +242,7 @@ def test_python311_constraints_resolve_and_are_wired_in_ci_and_render():
         "scipy==1.17.1",
         "scikit-learn==1.9.1",
         "tensorflow_cpu==2.21.0",
-        "gunicorn==25.1.0",
+        "gunicorn==25.3.0",
         "Flask==3.1.3",
         "Werkzeug==3.1.9",
     ):
