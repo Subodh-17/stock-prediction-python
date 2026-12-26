@@ -1121,8 +1121,6 @@ def walk_forward_ensemble_evaluation(
         # 2. Standalone RidgeCV
         ridge = RidgeLogReturnPredictor(purge_gap=purge_gap)
         ridge.fit(X_tr, y_tr_ret, feature_names=feature_names)
-        pred_tr_ridge = ridge.predict_log_return(X_tr)
-        sigma_err = float(np.std(y_tr_ret - pred_tr_ridge, ddof=1)) if len(y_tr_ret) > 1 else 0.01
 
         pred_val_ridge = ridge.predict_log_return(X_val)
         ridge_rmse = float(np.sqrt(np.mean((y_val_ret - pred_val_ridge) ** 2)))
