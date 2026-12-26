@@ -111,7 +111,7 @@
         <button type="button" class="btn sm top-ctl-btn" id="top-ctl-btn" aria-expanded="false" aria-controls="top-secondary" aria-label="Toggle workstation controls">⚙ Controls</button>
       </form>
 
-      <div class="quote" id="quote" aria-live="polite" aria-atomic="true"></div>
+      <div class="quote" id="quote" role="group" aria-label="Quote for the selected symbol" tabindex="0" aria-live="polite" aria-atomic="true"></div>
 
       <span class="status-strip" id="sys-strip" aria-live="polite">
         <!-- Filled from real API responses and /api/v2/meta (ws.js renderSysStrip); never a fixed claim. -->

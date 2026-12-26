@@ -106,14 +106,14 @@ def test_jobs_created_in_this_process_are_pollable_in_this_process():
 
 # --------------------------------------------------------------------------- 3. exact origins
 
-PROD = "https://stockpredictionpython.vercel.app"
+PROD = "https://stock-prediction-python.vercel.app"
 API_HOST = "stock-prediction-python-api.onrender.com"
 
 
 @pytest.mark.parametrize("allowed,origin,expected", [
     (PROD, PROD, True),                                          # the real frontend
     (PROD, "https://evil.vercel.app", False),                    # previously True (generic vercel branch)
-    (PROD, "https://stockpredictionpython.vercel.app.evil.com", False),
+    (PROD, "https://stock-prediction-python.vercel.app.evil.com", False),
     (PROD + ",https://other.example", "https://attacker-preview.vercel.app", False),
     ("https://*.example.com", "https://app.example.com", True),  # explicit wildcard opt-in still works
     ("https://*.example.com", "https://example.com", True),
@@ -144,6 +144,7 @@ def test_render_blueprint_does_not_trust_every_vercel_app():
     m = re.search(r"key:\s*CORS_ALLOWED_ORIGINS\s*\n\s*value:\s*\"?([^\"\n]+)", text)
     assert m, "CORS_ALLOWED_ORIGINS missing from render.yaml"
     assert "*.vercel.app" not in m.group(1)
+    assert m.group(1) == PROD
 
 
 # --------------------------------------------------------------------------- 4. production admin password hash (P2-4)
