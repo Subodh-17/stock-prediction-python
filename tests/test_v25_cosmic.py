@@ -51,9 +51,9 @@ def test_when_off_every_route_answers_404_and_saved_birth_details_stay(client, m
     before = pathlib.Path(config.COSMIC_PROFILE_PATH).read_bytes()
     monkeypatch.delenv("COSMIC_ENABLED") if value is None else monkeypatch.setenv("COSMIC_ENABLED", value)
     assert client.get("/api/v2/meta").get_json()["features"]["cosmic_enabled"] is False
-    answers = [client.get("/api/v2/cosmic" + p) for p in ("", "/profile", "/watchlist")]
+    answers = [client.get("/api/v2/cosmic" + p) for p in ("", "/profile", "/watchlist", "/themes", "/history")]
     answers += [_save(client), client.delete("/api/v2/cosmic/profile", headers=_headers(client))]
-    assert [(r.status_code, r.get_json()["error"]) for r in answers] == [(404, "not_found")] * 5
+    assert [(r.status_code, r.get_json()["error"]) for r in answers] == [(404, "not_found")] * 7
     assert pathlib.Path(config.COSMIC_PROFILE_PATH).read_bytes() == before
 
 
@@ -250,10 +250,11 @@ def test_the_profile_appears_nowhere_else_and_is_never_logged(client):
         client.get("/api/v2/cosmic/profile")
         others = [client.get(u).get_data(as_text=True) for u in (
             "/", "/api/health", "/api/ready", "/api/v2/meta", "/api/v2/health", "/api/v2/settings", "/api/v2/cosmic",
-            "/api/v2/cosmic/watchlist", "/api/v2/workstation/backup", "/api/v2/workstation/storage", "/api/v2/auth/status")]
+            "/api/v2/cosmic/watchlist", "/api/v2/cosmic/themes", "/api/v2/cosmic/history",
+            "/api/v2/workstation/backup", "/api/v2/workstation/storage", "/api/v2/auth/status")]
     finally:
         root.removeHandler(handler)
-    assert lines and json.loads(others[8])["stores"]["watchlists"]
+    assert lines and json.loads(others[10])["stores"]["watchlists"]
     for marker in ("Zanzibar", "1991-07-04", "06:45", "19.07"):
         assert not any(marker in text for text in others + lines), marker
 
@@ -262,7 +263,7 @@ def test_sign_in_and_csrf_are_required(client, monkeypatch):
     for method in ("put", "delete"):
         assert getattr(client, method)("/api/v2/cosmic/profile", json={}).status_code == 403
     monkeypatch.setenv("WEBAPP_AUTH_ENABLED", "true")
-    for path in ("", "/profile", "/watchlist"):
+    for path in ("", "/profile", "/watchlist", "/themes", "/history"):
         assert client.get("/api/v2/cosmic" + path).status_code == 401
 
 
@@ -274,7 +275,8 @@ VERBATIM = ("Astrology-based insights are for entertainment and personal reflect
 
 def test_every_answer_carries_the_full_disclaimer(client):
     assert cosmic.DISCLAIMER == VERBATIM
-    answers = [client.get("/api/v2/cosmic"), client.get("/api/v2/cosmic/profile"), client.get("/api/v2/cosmic/watchlist"), _save(client),
+    answers = [client.get("/api/v2/cosmic"), client.get("/api/v2/cosmic/profile"), client.get("/api/v2/cosmic/watchlist"),
+               client.get("/api/v2/cosmic/themes"), client.get("/api/v2/cosmic/history"), _save(client),
                client.delete("/api/v2/cosmic/profile", headers=_headers(client))]
     assert all(r.status_code == 200 and r.get_json()["disclaimer"] == VERBATIM for r in answers)
 
@@ -284,7 +286,7 @@ def test_the_page_shows_the_same_disclaimer_and_both_copies_of_its_files_match()
         assert (ROOT / "public/static" / name).read_bytes() == (ROOT / "webapp/static" / name).read_bytes(), name
     js = (ROOT / "public/static/cosmic.js").read_text(encoding="utf-8")
     assert VERBATIM in js and "innerHTML" not in js
-    assert set(re.findall(r"api\('([^']+)'", js)) == {"/cosmic", "/cosmic/profile", "/cosmic/watchlist"}
+    assert set(re.findall(r"api\('([^']+)'", js)) == {"/cosmic", "/cosmic/profile", "/cosmic/watchlist", "/cosmic/themes", "/cosmic/history"}
     ws = (ROOT / "public/static/ws.js").read_text(encoding="utf-8")
     assert ws.count("CosmicView") == 2 and "/cosmic" not in ws
 
@@ -294,7 +296,9 @@ def test_no_text_sounds_like_a_trading_signal():
     values = [v for name, v in vars(interpretation).items() if name.isupper()]
     texts = [t for v in values if isinstance(v, dict) for t in v.values()]
     texts += [insights.symbol_theme("AAPL", s, TODAY)["text"] for s in interpretation.SECTOR_PLANETS]
-    assert len(texts) > 80 and not [t for t in texts if banned.search(str(t))]
+    themes = insights.sector_themes(TODAY)["sectors"]
+    texts += [sec["explanation"] for sec in themes] + [sec["theme"] for sec in themes]
+    assert len(texts) > 100 and not [t for t in texts if banned.search(str(t))]
 
 
 def test_two_stocks_in_one_sector_get_the_same_theme_so_it_cannot_rank_them():
@@ -307,7 +311,35 @@ def test_every_sign_and_sector_has_its_texts():
     assert set(interpretation.SIGN_TRAITS) == set(interpretation.RULERS) == set(ephemeris.SIGNS)
     assert set(interpretation.BODY_THEMES) == set(ephemeris.BODIES) >= set(interpretation.SECTOR_PLANETS.values())
     assert set(interpretation.MOON_HOUSE) == set(interpretation.SUN_HOUSE) == set(range(1, 13))
+    assert set(interpretation.SECTOR_NOTES) == set(interpretation.SECTOR_EXAMPLES) == set(interpretation.SECTOR_PLANETS)
+    assert all(len(v) >= 2 for v in interpretation.SECTOR_EXAMPLES.values())
     assert len(insights.general(TODAY)["week"]) == 7 and len(insights.general(TODAY)["signs"]) == 12
+
+
+def test_sector_themes_and_history_are_deterministic_non_ranked_and_validated(client):
+    r1 = client.get(f"/api/v2/cosmic/themes?date={TODAY.isoformat()}")
+    r2 = client.get(f"/api/v2/cosmic/themes?date={TODAY.isoformat()}")
+    assert r1.status_code == 200 and r1.get_json()["sectors"] == r2.get_json()["sectors"]
+    sectors = r1.get_json()["sectors"]
+    assert [s["sector"] for s in sectors] == list(interpretation.SECTOR_PLANETS)
+    for s in sectors:
+        assert s["mood"] in {"Flowing", "Mixed", "Tense", "Quiet"}
+        assert len(s["suggestions"]) == len(s["symbols"]) >= 2
+        assert len({sug["text"] for sug in s["suggestions"]}) == 1
+        assert all(sug["label"] == "Symbolic sector theme" for sug in s["suggestions"])
+    h = client.get(f"/api/v2/cosmic/history?days=14&end={TODAY.isoformat()}")
+    assert h.status_code == 200
+    records = h.get_json()["records"]
+    assert len(records) == 14 and records[0]["date"] == TODAY.isoformat()
+    assert records[-1]["date"] == (TODAY - timedelta(days=13)).isoformat()
+    assert h.get_json()["source"] == "deterministic_ephemeris"
+    for bad in ("/themes?date=not-a-date", "/themes?date=20260101", "/themes?date=1899-12-31", "/themes?date=2999-01-01",
+                "/history?days=0", "/history?days=31", "/history?days=abc", "/history?days=+7", "/history?days=1_0",
+                "/history?end=bad", "/history?end=1900-01-01&days=7"):
+        assert client.get("/api/v2/cosmic" + bad).status_code == 400, bad
+    p = insights.personal(_profile(), TODAY)
+    assert isinstance(p["active_sectors"], list)
+    assert set(p["active_sectors"]) <= set(interpretation.SECTOR_PLANETS)
 
 
 # ----------------------------------------------------------------------------------------------------------- isolation
@@ -344,7 +376,7 @@ def test_using_every_astrology_route_changes_no_other_saved_file(client, monkeyp
                 if p.is_file() and "cosmic" not in p.name}
     before = state()
     _save(client)
-    for path in ("", "/profile", "/watchlist"):
+    for path in ("", "/profile", "/watchlist", "/themes", "/history"):
         assert client.get("/api/v2/cosmic" + path).status_code == 200
     client.delete("/api/v2/cosmic/profile", headers=_headers(client))
     assert before and state() == before
