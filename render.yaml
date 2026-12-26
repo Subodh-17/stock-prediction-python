@@ -3,7 +3,7 @@ services:
     name: stock-prediction-python-api
     runtime: python
     plan: free
-    region: oregon
+    region: singapore
     buildCommand: pip install -r requirements.txt -r webapp/requirements.txt gunicorn -c requirements-constraints-py311.txt
     # ONE worker process, several threads: background jobs (forecast_service.JOBS), the rate limiter and
     # the quote pool live in process memory, so a second worker would not see the first one's jobs.
@@ -33,4 +33,4 @@ services:
         sync: false
       # Exact origins only. The Vercel frontend reaches the API same-origin via its /api rewrite.
       - key: CORS_ALLOWED_ORIGINS
-        value: "https://stockpredictionpython.vercel.app"
+        value: "https://stock-prediction-python.vercel.app"

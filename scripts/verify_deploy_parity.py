@@ -21,8 +21,8 @@ import subprocess
 import sys
 import urllib.request
 
-VERCEL = "https://stockpredictionpython.vercel.app"
-RENDER = "https://stock-prediction-python-api-ga16.onrender.com"
+VERCEL = "https://stock-prediction-python.vercel.app"
+RENDER = "https://stock-prediction-python-api-wxbu.onrender.com"
 # (host label, URL path, file in the repository at the release commit)
 FILES = (
     ("vercel", "/", "public/index.html"),

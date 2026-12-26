@@ -1367,6 +1367,7 @@ textarea.inp.rw-wide { resize: vertical; line-height: 1.45; }
 .ov-list { list-style: none; margin: 0; padding: 0; }
 .ov-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 78px; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .ov-list li:last-child { border-bottom: 0; }
+.ov-list a, .pan-hd > a:not(.btn) { display: inline-block; min-height: 24px; line-height: 24px; }
 .ov-list li > :last-child { text-align: right; }
 .ov-list .up, .ov-list .dn { font-family: var(--num); font-size: 12px; }
 .ov-alerts li { grid-template-columns: auto minmax(0, 1fr) auto; }

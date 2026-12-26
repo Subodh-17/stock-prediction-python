@@ -53,11 +53,11 @@ def _iso_stores(monkeypatch, tmp_path: Path):
 
 def test_cors_exact_scheme_port_and_no_wildcard_credentials(monkeypatch):
     from webapp.app import app, is_origin_allowed
-    prod = "https://stockpredictionpython.vercel.app"
+    prod = "https://stock-prediction-python.vercel.app"
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", prod)
     assert is_origin_allowed(prod, "api.example.com") is True
-    assert is_origin_allowed("http://stockpredictionpython.vercel.app", "api.example.com") is False
-    assert is_origin_allowed("https://stockpredictionpython.vercel.app:8443", "api.example.com") is False
+    assert is_origin_allowed("http://stock-prediction-python.vercel.app", "api.example.com") is False
+    assert is_origin_allowed("https://stock-prediction-python.vercel.app:8443", "api.example.com") is False
 
     monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://*.example.org")
     assert is_origin_allowed("https://app.example.org", "api.example.com") is True
