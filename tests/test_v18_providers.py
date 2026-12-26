@@ -82,10 +82,10 @@ def test_legacy_resolver_passes_bse_for_bo_tickers_and_leaves_nse_calls_unchange
 
 def test_legacy_suffix_fallback_marks_the_resolved_ticker(monkeypatch):
     import data_sources as ds
-    from data_sources.base import DataSourceError
+    from data_sources.base import SymbolNotFound
     def fake(sym, *a, **k):
         if sym == "TCS":
-            raise DataSourceError("no data")
+            raise SymbolNotFound("no data")
         return fixture_bars(30)
     monkeypatch.setattr(ds.yfinance_source, "fetch", fake)
     df = ds.fetch_stock_data("TCS", source="yfinance", verbose=False)

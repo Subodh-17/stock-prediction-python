@@ -91,6 +91,7 @@ Response (`200`):
 ```jsonc
 {
   "ticker": "AAPL",
+  "resolved_ticker": "AAPL",             // the listing the prices came from; "RELIANCE" gives "RELIANCE.NS". Also in /api/signal and /api/backtest
   "model": "Linear Regression + LSTM",   // the models with weight in final_ensemble
   "baseline": { "beats_naive": false, "verdict": "Does not beat naive: ...", "naive_rmse": 2.98, "model_rmse": 3.02,
                 "n_obs": 99, "period": { "start": "...", "end": "..." } },

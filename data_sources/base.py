@@ -65,6 +65,10 @@ class DataSourceError(Exception):
     pass
 
 
+class SymbolNotFound(DataSourceError):
+    """The source answered that it does not know this symbol. Only this, never an outage, may lead to another listing."""
+
+
 # ---------------------------------------------------------------------------
 # Exchange-suffix awareness
 # ---------------------------------------------------------------------------

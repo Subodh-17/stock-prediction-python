@@ -18,53 +18,66 @@ major exchange:
 function the rest of the project calls. In "auto" mode it tries yfinance
 first (it needs no credentials and already covers the overwhelming majority
 of tickers globally); if that fails, it falls through to Upstox/Groww ONLY
-when the ticker is plausibly Indian (bare symbol or .NS/.BO) -- a ticker
+when the ticker is plausibly Indian (.NS/.BO, or a bare symbol that Yahoo
+says it does not know) -- a ticker
 with a suffix that clearly targets a different exchange (e.g. 'VOD.L') is
 never sent to Upstox/Groww, since neither broker covers those markets and
 trying would just waste a request and produce a confusing error.
 """
 
 from . import yfinance_source, upstox_source, groww_source
-from .base import DataSourceError, is_clearly_non_indian_ticker, INDIAN_SUFFIXES
+from .base import DataSourceError, SymbolNotFound, is_clearly_non_indian_ticker, is_indian_ticker
 import config
 
 
 def _fetch_yfinance_with_suffix_fallback(ticker: str, period: str, interval: str, verbose: bool):
     """
-    Tries the ticker exactly as given first. If that fails AND the ticker
-    isn't already suffixed for a specific exchange (Indian or otherwise),
-    retries the SAME symbol with '.NS' then '.BO' appended -- since
-    yfinance itself already serves NSE/BSE data once the correct suffix is
-    used, this resolves the common "typed a bare Indian symbol" case
-    without needing any Upstox/Groww credentials at all.
+    Tries the ticker exactly as given first. If Yahoo does not know it AND the
+    ticker isn't already suffixed for a specific exchange (Indian or
+    otherwise), retries the SAME symbol with '.NS' then '.BO' appended, which
+    resolves the common "typed a bare Indian symbol" case without needing any
+    Upstox/Groww credentials at all.
 
-    This only ever appends a recognized exchange suffix to the exact symbol
-    the caller gave -- it never substitutes a different company/ticker.
+    A rate limit, timeout or other trouble is never a reason to try another
+    listing: INFY in New York and INFY.NS in Mumbai have different prices.
 
-    Returns (dataframe, errors_list) on success; raises DataSourceError with
-    all attempts' messages if every variant fails.
+    Returns (dataframe, errors_list) on success; raises SymbolNotFound with
+    all attempts' messages if Yahoo knows none of the variants, or
+    DataSourceError as soon as one variant could not be checked.
     """
     errors = []
-    try:
-        return yfinance_source.fetch(ticker, period, interval), errors
-    except DataSourceError as e:
-        errors.append(f"yfinance ({ticker}): {e}")
+    suffixed = _names_an_exchange(ticker)
+    for candidate in [ticker] if suffixed else [ticker, f"{ticker}.NS", f"{ticker}.BO"]:
+        try:
+            if verbose and candidate != ticker:
+                print(f"[data_sources] '{ticker}' not found as-is on yfinance -- "
+                      f"retrying as '{candidate}'...")
+            df = yfinance_source.fetch(candidate, period, interval)
+        except SymbolNotFound as e:
+            errors.append(f"yfinance ({candidate}): {e}")
+            continue
+        except DataSourceError as e:
+            if suffixed:
+                raise
+            raise DataSourceError(f"{e}\nNo other listing of '{ticker}' was tried. For the Indian one, "
+                                  f"enter {ticker}.NS (NSE) or {ticker}.BO (BSE).") from e
+        if candidate != ticker:
+            df.attrs["resolved_ticker"] = candidate      # visible: data is for `candidate`, not the symbol typed
+        return df, errors
 
-    already_suffixed = ticker.upper().endswith(INDIAN_SUFFIXES) or is_clearly_non_indian_ticker(ticker)
-    if not already_suffixed:
-        for suffix in (".NS", ".BO"):
-            candidate = f"{ticker}{suffix}"
-            try:
-                if verbose:
-                    print(f"[data_sources] '{ticker}' not found as-is on yfinance -- "
-                          f"retrying as '{candidate}'...")
-                df = yfinance_source.fetch(candidate, period, interval)
-                df.attrs["resolved_ticker"] = candidate      # visible: data is for `candidate`, not the symbol typed
-                return df, errors
-            except DataSourceError as e:
-                errors.append(f"yfinance ({candidate}): {e}")
+    raise SymbolNotFound("\n".join(errors))
 
-    raise DataSourceError("\n".join(errors))
+
+def _names_an_exchange(ticker: str) -> bool:
+    return is_indian_ticker(ticker) or is_clearly_non_indian_ticker(ticker)
+
+
+def _fetch_from_broker(source, ticker: str, period: str, interval: str):
+    """Upstox and Groww serve Indian exchanges only, so a bare symbol is answered with its NSE listing: say so."""
+    df = source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
+    if not _names_an_exchange(ticker):
+        df.attrs["resolved_ticker"] = f"{ticker}.NS"
+    return df
 
 
 def _exchange_kwargs(ticker: str) -> dict:
@@ -88,11 +101,11 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
     if source == "upstox":
         if not config.is_broker_market_data_allowed():
             raise DataSourceError("Upstox broker market data is disabled on public production hosts (local-only).")
-        return upstox_source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
+        return _fetch_from_broker(upstox_source, ticker, period, interval)
     if source == "groww":
         if not config.is_broker_market_data_allowed():
             raise DataSourceError("Groww broker market data is disabled on public production hosts (local-only).")
-        return groww_source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
+        return _fetch_from_broker(groww_source, ticker, period, interval)
     if source != "auto":
         raise ValueError(f"Unknown source '{source}'. Use 'auto', 'yfinance', 'upstox', or 'groww'.")
 
@@ -103,6 +116,8 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
         df, yf_errors = _fetch_yfinance_with_suffix_fallback(ticker, period, interval, verbose)
         return df
     except DataSourceError as e:
+        if not (isinstance(e, SymbolNotFound) or _names_an_exchange(ticker)):
+            raise       # may be a US listing, which the Indian brokers would answer with a different one
         errors.append(f"yfinance: {e}")
         if verbose:
             print(f"[data_sources] yfinance failed ({e}) -- trying fallbacks...")
@@ -123,7 +138,7 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
         try:
             if verbose:
                 print("[data_sources] Trying Upstox...")
-            return upstox_source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
+            return _fetch_from_broker(upstox_source, ticker, period, interval)
         except DataSourceError as e:
             errors.append(f"Upstox: {e}")
             if verbose:
@@ -133,7 +148,7 @@ def _fetch_raw(ticker: str, period: str = "2y", interval: str = "1d",
         try:
             if verbose:
                 print("[data_sources] Trying Groww...")
-            return groww_source.fetch(ticker, period, interval, **_exchange_kwargs(ticker))
+            return _fetch_from_broker(groww_source, ticker, period, interval)
         except DataSourceError as e:
             errors.append(f"Groww: {e}")
             if verbose:

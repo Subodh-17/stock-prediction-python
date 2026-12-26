@@ -51,11 +51,16 @@ Watchlist alerts, presets, CSV export and storage · Portfolio Intelligence · R
 ticker with a suffix that clearly targets a different exchange (e.g.
 `VOD.L`) will never be sent to them, even if both are fully configured --
 neither broker covers those markets, so trying would just waste a request.
-A bare symbol with no suffix (`RELIANCE`) is treated as ambiguous: yfinance
-itself is now retried with `.NS` then `.BO` appended (same symbol, just the
-correct exchange suffix -- never a different security) before falling
-through to Upstox/Groww, so most Indian-stock bare symbols resolve without
-needing any broker credentials at all.
+A bare symbol with no suffix (`RELIANCE`) is treated as ambiguous. If Yahoo
+answers that it does not know the symbol, it is retried with `.NS` then `.BO`
+appended before falling through to Upstox/Groww, so most Indian-stock bare
+symbols resolve without needing any broker credentials at all. The listing
+used is reported as `resolved_ticker`, and a forecast made from another
+listing than the one entered is never traded.
+
+**A rate limit or an outage never changes the listing.** `INFY` (New York) and
+`INFY.NS` (Mumbai) have different prices and currencies, so if Yahoo cannot be
+asked, a bare symbol gives an error instead of an Indian price.
 
 **Reliability.** yfinance requests retry transient failures (rate limits,
 timeouts, connection resets) up to `DATA_FETCH_MAX_RETRIES` times (default

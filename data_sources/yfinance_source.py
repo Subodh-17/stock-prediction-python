@@ -13,6 +13,9 @@ Reliability notes:
   - A genuinely EMPTY result (ticker doesn't exist / delisted) is NOT
     retried -- that's a real answer, not a transient failure, and retrying
     it would just waste time before producing the same correct error.
+  - yf.download() is not used: it hides rate limits and timeouts in an empty
+    result, which looks exactly like an unknown ticker. SymbolNotFound is
+    raised only when Yahoo itself says it does not know the symbol.
   - An explicit request timeout is set (config.DATA_FETCH_TIMEOUT_SECONDS)
     so a hung connection can't block the pipeline indefinitely.
 """
@@ -22,7 +25,7 @@ import time
 import pandas as pd
 
 import config
-from .base import standardize_dataframe, DataSourceError
+from .base import standardize_dataframe, DataSourceError, SymbolNotFound
 
 # Substrings that indicate a rate-limit / transient-server response worth
 # retrying, as seen in yfinance's underlying urllib3/requests exceptions
@@ -39,28 +42,33 @@ def _is_retryable(exc: Exception) -> bool:
 def fetch(ticker: str, period: str = "2y", interval: str = "1d",
           max_retries: int = None, timeout: float = None, keep_tz: bool = False) -> pd.DataFrame:
     import yfinance as yf
+    from yfinance.exceptions import YFTickerMissingError, YFTzMissingError
 
     max_retries = config.DATA_FETCH_MAX_RETRIES if max_retries is None else max_retries
     timeout = config.DATA_FETCH_TIMEOUT_SECONDS if timeout is None else timeout
 
+    no_data = (f"yfinance returned no data for '{ticker}'. Check the symbol "
+               f"(Indian stocks need a .NS or .BO suffix, e.g. 'RELIANCE.NS').")
     last_error = None
     for attempt in range(max_retries + 1):
         try:
-            df = yf.download(ticker, period=period, interval=interval,
-                              progress=False, auto_adjust=True, timeout=timeout)
+            df = yf.Ticker(ticker).history(period=period, interval=interval, actions=False,
+                                            auto_adjust=True, timeout=timeout, raise_errors=True)
 
             if df is None or df.empty:
                 # Not a transient problem -- don't retry, just report clearly.
-                raise DataSourceError(
-                    f"yfinance returned no data for '{ticker}'. Check the symbol "
-                    f"(Indian stocks need a .NS or .BO suffix, e.g. 'RELIANCE.NS')."
-                )
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            return standardize_dataframe(df, keep_tz=keep_tz)
+                raise DataSourceError(no_data)
+            # Only intraday bars need the exchange's zone; daily bars are plain dates.
+            return standardize_dataframe(df, keep_tz=keep_tz and interval[-1] in "mh")
 
         except DataSourceError:
             raise  # empty-data case above -- already the right type, don't retry
+
+        except YFTickerMissingError as e:
+            if isinstance(e, YFTzMissingError):     # period="max" loses Yahoo's reason, so ask with a short period
+                fetch(ticker, "5d", "1d", 0, timeout)
+            known = "no data found" not in str(getattr(e, "yahoo_reason", None)).lower()
+            raise (DataSourceError if known else SymbolNotFound)(no_data) from e
 
         except Exception as e:
             last_error = e
