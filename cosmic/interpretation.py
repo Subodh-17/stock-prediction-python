@@ -75,6 +75,36 @@ SECTOR_PLANETS = {
     "Real Estate": "Saturn", "Basic Materials": "Pluto", "Utilities": "Sun",
 }
 
+# Concise symbolic themes per sector. Same text applies to every company inside a sector (never ranked).
+SECTOR_NOTES = {
+    "Technology": "Inventions, digital systems and sudden shifts in how people connect.",
+    "Communication Services": "Messages, media platforms and the pace of everyday exchange.",
+    "Financial Services": "Shared trust, institutions and broad cycles of expansion.",
+    "Healthcare": "Care, quiet resilience and attention to wellbeing.",
+    "Consumer Cyclical": "Personal taste, leisure, aesthetics and discretionary choices.",
+    "Consumer Defensive": "Household habits, everyday comfort and familiar routines.",
+    "Energy": "Momentum, physical force and how effort moves through systems.",
+    "Industrials": "Structure, engineering, logistics and patient execution.",
+    "Real Estate": "Foundations, boundaries, land and long horizons.",
+    "Basic Materials": "Raw resources, transformation and deep cycles beneath the surface.",
+    "Utilities": "Essential light, continuity and steady public infrastructure.",
+}
+
+# Illustrative, non-ranked example tickers grouped by sector for entertainment display only.
+SECTOR_EXAMPLES = {
+    "Technology": ("AAPL", "MSFT", "NVDA", "NSE:TCS"),
+    "Communication Services": ("GOOG", "META"),
+    "Financial Services": ("JPM", "V", "NSE:HDFCBANK"),
+    "Healthcare": ("JNJ", "PFE"),
+    "Consumer Cyclical": ("AMZN", "TSLA"),
+    "Consumer Defensive": ("PG", "KO"),
+    "Energy": ("XOM", "NSE:RELIANCE"),
+    "Industrials": ("CAT", "HON"),
+    "Real Estate": ("AMT", "PLD"),
+    "Basic Materials": ("LIN", "BHP"),
+    "Utilities": ("NEE", "DUK"),
+}
+
 
 def aspect_sentence(a: str, aspect: str, b: str) -> str:
     return f"{a} ({BODY_THEMES[a]}) {ASPECT_TEXT[aspect]} {b} ({BODY_THEMES[b]})."
