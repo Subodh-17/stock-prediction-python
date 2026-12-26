@@ -21,6 +21,10 @@ services:
         value: "true"
       - key: ENABLE_LIVE_TRADING
         value: "false"
+      # Enables the isolated, entertainment-only Astrology Stock Insights page (/api/v2/cosmic).
+      # Requires owner approval before deploying to Render.
+      - key: COSMIC_ENABLED
+        value: "true"
       - key: DATA_SOURCE
         value: auto
       # Signs sessions and CSRF tokens. Must be stable across restarts and shared by every worker;
