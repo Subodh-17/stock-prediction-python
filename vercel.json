@@ -2,33 +2,42 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
   "framework": null,
+  "outputDirectory": "public",
   "cleanUrls": false,
-  "functions": {
-    "api/index.py": {
-      "maxDuration": 60,
-      "excludeFiles": "{tests/**,docs/**,reports/**,scripts/**,outputs/**,checkpoints/**,data/**,public/demo/**,*.md}"
-    }
-  },
   "routes": [
     {
-      "src": "/static/(.*)",
+      "src": "^/static/(.+)$",
       "headers": {
         "Cache-Control": "public, max-age=0, must-revalidate",
         "X-Content-Type-Options": "nosniff"
       },
-      "dest": "/public/static/$1"
+      "dest": "/static/$1"
     },
     {
-      "src": "/demo",
-      "dest": "/public/demo/index.html"
+      "src": "^/demo/?$",
+      "headers": {
+        "Cache-Control": "public, max-age=0, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+      },
+      "dest": "/demo/index.html"
     },
     {
-      "src": "/demo/(.*)",
-      "dest": "/public/demo/$1"
+      "src": "^/demo/(.+)$",
+      "headers": {
+        "Cache-Control": "public, max-age=0, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+      },
+      "dest": "/demo/$1"
     },
     {
-      "src": "/(.*)",
-      "dest": "/api/index"
+      "src": "^/(.*)$",
+      "dest": "https://stock-prediction-python-api-wxbu.onrender.com/$1"
     }
   ]
 }
