@@ -1303,6 +1303,8 @@ def backtest_calibrated():
         q = svc.get_quote(inst.yahoo_symbol)
         from market_session import drop_partial_bar
         df, dropped = drop_partial_bar(df, inst, q.session)
+        if not df.index.is_monotonic_increasing or df.index.has_duplicates:
+            df = df[~df.index.duplicated(keep="last")].sort_index()
 
         from models.calibrated_pipeline import CalibratedEnsemblePipeline
         from models.backtesting import RealisticBacktestEngine, CostModel
