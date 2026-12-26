@@ -75,7 +75,7 @@ def _get_broker(mode: str, broker_name: str):
 def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper",
                             broker_name: str = None, capital_override: float = None,
                             quantity_override: int = None, auto_confirm: bool = False,
-                            verbose: bool = True, idempotency_key: str = None) -> dict:
+                            verbose: bool = True, idempotency_key: str = None, data_ticker: str = None) -> dict:
     """
     Runs the full decision -> execution -> logging flow for one ticker.
     Returns a dict describing what happened (always succeeds in the sense
@@ -89,6 +89,9 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
     by the in-flight / unresolved / duplicate-window checks). Live outcomes
     carry `order_state` and `idempotency_key`, plus `outcome_unknown`,
     `replayed` and `ledger_warning` when they apply.
+
+    `data_ticker` is the listing the forecast was made from (the pipeline's
+    `resolved_ticker`). If it is not `ticker`, nothing is traded.
     """
     mode = mode.lower()
     broker_name = broker_name or config.DEFAULT_BROKER
@@ -126,6 +129,20 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
 
     if verbose:
         print(f"Signal for {ticker}: {signal['action']} -- {signal['reasoning']}")
+
+    # Before stop-loss: a price from another listing (INFY.NS for INFY) would look like a huge gain or loss.
+    if data_ticker and data_ticker != ticker:
+        reason = (f"This forecast used prices of {data_ticker}, not {ticker}, so no order was placed. "
+                  f"Run it again with {data_ticker} to trade that listing.")
+        trade_log.log_trade(
+            ticker=ticker, action=signal["action"], mode=mode, broker=broker_name,
+            predicted_pct_change=signal["predicted_pct_change"],
+            current_price=signal["current_price"], predicted_price=signal["predicted_price"],
+            status="BLOCKED", message=reason,
+        )
+        if verbose:
+            print(f"BLOCKED: {reason}")
+        return {"executed": False, "reason": reason, "signal": signal}
 
     # --- Stop-loss / take-profit override ---
     # Checked against any existing position BEFORE the HOLD short-circuit,

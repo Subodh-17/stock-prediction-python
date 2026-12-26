@@ -743,7 +743,7 @@ def test_yfinance_fetch_retries_transient_error_then_succeeds():
             raise ConnectionError("429 Too Many Requests")
         return df
 
-    with patch("yfinance.download", side_effect=flaky_download), \
+    with patch("yfinance.Ticker.history", side_effect=flaky_download), \
          patch("time.sleep", return_value=None):
         result = yf_source.fetch("FAKE", period="1y", max_retries=3, timeout=5)
 
@@ -759,7 +759,7 @@ def test_yfinance_fetch_does_not_retry_genuinely_empty_data():
         calls["n"] += 1
         return pd.DataFrame()
 
-    with patch("yfinance.download", side_effect=empty_download):
+    with patch("yfinance.Ticker.history", side_effect=empty_download):
         with pytest.raises(Exception):
             yf_source.fetch("NOSUCHTICKER", period="1y", max_retries=3, timeout=5)
     assert calls["n"] == 1  # not retried -- empty data is a real answer, not transient

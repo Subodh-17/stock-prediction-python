@@ -1068,7 +1068,7 @@ def trade():
 
     outcome = execute_trade_decision(
         ticker=cached["ticker"], final_ensemble=cached["final_ensemble"],
-        mode="paper", broker_name="paper", auto_confirm=True, verbose=False,
+        mode="paper", broker_name="paper", auto_confirm=True, verbose=False, data_ticker=cached.get("resolved_ticker"),
     )
     return render_template("trade_result.html", outcome=outcome, ticker=cached["ticker"], mode="paper")
 
@@ -1154,7 +1154,7 @@ def trade_execute():
     outcome = execute_trade_decision(
         ticker=intent["ticker"], final_ensemble=bound["final_ensemble"],
         mode="live", broker_name=intent["broker"], auto_confirm=True, verbose=False,
-        idempotency_key=rec["idempotency_key"],
+        idempotency_key=rec["idempotency_key"], data_ticker=bound.get("resolved_ticker"),
     )
     return render_template("trade_result.html", outcome=outcome, ticker=intent["ticker"], mode="live")
 
@@ -1366,7 +1366,7 @@ def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward,
         ensemble_weighting_mode="dynamic" if dynamic_weights else None, for_backtest=run_backtest_after)
     signal = generate_signal(result["final_ensemble"])
     job["_payload"] = {
-        "ticker": ticker, "baseline": _naive_comparison(result), "model": ensemble.model_label(result["final_ensemble"]["weights_used"]),
+        "ticker": ticker, "resolved_ticker": result.get("resolved_ticker"), "baseline": _naive_comparison(result), "model": ensemble.model_label(result["final_ensemble"]["weights_used"]),
         "current_price": result["current_price"], "data_quality": result["data_quality"],
         "linear_regression": {"next_day_prediction": result["lr_next_price"], "metrics": _public_metrics(result["lr_eval"])},
         "lstm": {"next_day_prediction": result["lstm_next_price"], "metrics": _public_metrics(result["lstm_eval"])},
@@ -1379,7 +1379,7 @@ def _compute_api_predict(ticker, period, epochs, source, skip_llm, walk_forward,
 
 def _compute_api_signal(ticker, period, epochs, job):
     result = _pipeline_or_task_error(ticker=ticker, period=period, epochs=epochs, source=config.DATA_SOURCE, skip_llm=True)
-    job["_payload"] = {"ticker": ticker, "baseline": _naive_comparison(result),
+    job["_payload"] = {"ticker": ticker, "resolved_ticker": result.get("resolved_ticker"), "baseline": _naive_comparison(result),
                        "model": ensemble.model_label(result["final_ensemble"]["weights_used"]), "signal": generate_signal(result["final_ensemble"]),
                        "final_ensemble": result["final_ensemble"], "confidence": result["confidence"]}
     return "api_signal"
@@ -1395,7 +1395,7 @@ def _compute_api_backtest(ticker, period, epochs, model, weighting_mode, dynamic
     except Exception:
         log.exception("Unexpected error in /api/backtest")
         raise forecast_service.TaskError("Backtest failed unexpectedly. Check server logs.", 500, "internal_error")
-    job["_payload"] = bt.to_dict()
+    job["_payload"] = {**bt.to_dict(), "resolved_ticker": result.get("resolved_ticker")}
     return "api_backtest"
 
 
