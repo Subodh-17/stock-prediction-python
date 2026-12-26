@@ -13,3 +13,4 @@ Procfile
 .github/
 .pytest_cache/
 FREE_HOSTING_PREFLIGHT_REPORT.md
+api/

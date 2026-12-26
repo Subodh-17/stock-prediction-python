@@ -81,7 +81,7 @@ def test_the_cosmic_page_can_be_found_only_when_it_is_switched_on(page, monkeypa
     if width == 390:
         page.click("#nav-close")
     page.keyboard.press("?")
-    assert page.is_visible("#kbd-help tr:has-text('Settings')") and page.is_visible("#kbd-help tr:has-text('Cosmic')") is on
+    assert page.is_visible("#kbd-help tr:has-text('Settings')") and page.is_visible("#kbd-help tr:has-text('Astrology Stock Insights')") is on
     page.keyboard.press("Escape")
     page.keyboard.press("g"), page.keyboard.press("c")
     page.wait_for_timeout(300)
@@ -104,6 +104,17 @@ def test_cosmic_page_works_without_birth_details_then_saves_and_deletes_them(pag
     pg.keyboard.press("g"), pg.keyboard.press("c")
     pg.wait_for_selector(".cz-wheel")
     assert pg.is_visible("#cz-disclaimer") and pg.inner_text("#cz-disclaimer") == DISCLAIMER
+    assert "Astrology Stock Insights" in pg.inner_text("main h1")
+    pg.wait_for_selector(".cz-card")
+    assert pg.locator(".cz-card").count() == 11
+    pg.wait_for_selector("#cz-history table tbody tr")
+    assert pg.locator("#cz-history table tbody tr").count() == 7
+    pg.click("#cz-history button:has-text('14 days')")
+    wait_js(pg, "document.querySelectorAll('#cz-history table tbody tr').length === 14", what="14-day history")
+    pg.locator("#cz-history button:has-text('Inspect themes')").last.click()
+    wait_js(pg, "document.getElementById('cz-themes').innerText.includes('Viewing historical themes')", what="historical themes loaded")
+    pg.click("#cz-themes button:has-text('Back to today')")
+    wait_js(pg, "document.getElementById('cz-themes').innerText.includes('Today’s sky themes')", what="back to today")
     assert pg.locator(".cz-day").count() == 7 and "you do not need to" in pg.inner_text("main")
     pg.select_option("#cz-sign", "Leo")
     assert "Leo: Warm" in pg.inner_text(".cz-reading")
@@ -127,7 +138,7 @@ def test_cosmic_page_works_without_birth_details_then_saves_and_deletes_them(pag
 def test_cosmic_page_never_scrolls_sideways_and_keeps_fields_inside(page, width, cosmic_on):
     page.set_viewport_size({"width": width, "height": 844})
     page.goto(page.base + "/#/cosmic")
-    page.wait_for_selector(".cz-wheel"), page.wait_for_selector("#cz-lon")
+    page.wait_for_selector(".cz-wheel"), page.wait_for_selector("#cz-lon"), page.wait_for_selector(".cz-card")
     assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0
     assert page.evaluate("[...document.querySelectorAll('.cz-form input,.cz-form select')].every(e => e.getBoundingClientRect().right <= e.closest('.bd').getBoundingClientRect().right)")
 
