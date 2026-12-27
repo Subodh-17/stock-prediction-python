@@ -432,14 +432,14 @@ def run_backtest(dates, actual_prices, predicted_prices,
     total_costs = float(sum(t.cost for t in trades))
 
     # Buy & Hold baseline over the exact same period, same starting capital,
-    # same one-way transaction cost applied at entry (and, symmetrically, at
-    # the final exit so it's judged the same way a closed strategy would be).
+    # same entry cost and slippage, and marked at the last close like a strategy
+    # that still holds: one that buys on day 1 and never sells must tie with it.
     if execution == "next_open" and np.isfinite(open_prices[1]) and open_prices[1] > 0:
         bh_entry_idx, bh_entry_px = 1, open_prices[1] * (1 + slip)
     else:
-        bh_entry_idx, bh_entry_px = 0, actual_prices[0]
+        bh_entry_idx, bh_entry_px = 0, actual_prices[0] * (1 + slip)
     bh_shares = (initial_capital * (1 - cost_frac)) / bh_entry_px
-    bh_final = bh_shares * actual_prices[-1] * (1 - cost_frac)
+    bh_final = bh_shares * actual_prices[-1]
     buy_hold_return_pct = (bh_final / initial_capital - 1) * 100
     benchmark_curve = [{"date": str(dates[k]),
                         "portfolio_value": float(initial_capital if k < bh_entry_idx else bh_shares * actual_prices[k])}

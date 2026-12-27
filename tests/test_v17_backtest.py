@@ -60,9 +60,16 @@ def test_slippage_hurts_buys_and_sells_and_costs_are_charged():
 def test_buy_and_hold_benchmark_uses_the_same_entry_rule_and_costs():
     r = run(execution="next_open", transaction_cost_pct=0.1, slippage_bps=10)
     shares = 1000 * (1 - 0.001) / (OPEN[1] * 1.001)
-    expected_final = shares * CLOSE[-1] * (1 - 0.001)
+    expected_final = shares * CLOSE[-1]
     assert r.buy_hold_return_pct == pytest.approx((expected_final / 1000 - 1) * 100)
     assert len(r.benchmark_curve) == len(D) and r.benchmark_curve[0]["portfolio_value"] == 1000
+    assert r.benchmark_curve[-1]["portfolio_value"] == pytest.approx(expected_final)     # the chart ends at the number shown
+
+
+def test_a_strategy_that_only_buys_ties_with_buy_and_hold():
+    always_up = [c * 2 for c in CLOSE]
+    r = bt.run_backtest(D, CLOSE, always_up, open_prices=OPEN, execution="next_open", transaction_cost_pct=0.1, slippage_bps=10)
+    assert r.num_trades == 1 and r.total_return_pct == pytest.approx(r.buy_hold_return_pct)
 
 
 def test_drawdown_curve_matches_reported_max_drawdown():
