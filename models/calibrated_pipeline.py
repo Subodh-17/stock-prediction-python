@@ -148,6 +148,24 @@ def compute_feature_schema_hash(feature_names: Sequence[str]) -> str:
     return hashlib.sha256(encoded).hexdigest()[:16]
 
 
+def brier_skill_vs_base_rate(probs, classes, y_true, y_train) -> Dict[str, Any]:
+    """Compare the model's probabilities with always quoting the training-set class frequencies.
+
+    beats_base_rate needs a lower Brier score by more than chance (one-sided 5% test on the daily differences).
+    shortcut: treats days as independent, use a block bootstrap if overlapping multi-day targets are ever added.
+    """
+    classes = np.asarray(classes)
+    actual = (np.asarray(y_true)[:, None] == classes).astype(float)
+    base = (np.asarray(y_train)[:, None] == classes).mean(axis=0)
+    gain = ((base - actual) ** 2).sum(axis=1) - ((np.asarray(probs) - actual) ** 2).sum(axis=1)
+    se = float(np.std(gain, ddof=1) / math.sqrt(len(gain))) if len(gain) >= 20 else 0.0
+    base_brier = float(((base - actual) ** 2).sum(axis=1).mean())
+    return {
+        "brier_skill_vs_base_rate": round(float(gain.mean()) / base_brier, 4) if base_brier > 0 else None,
+        "beats_base_rate": bool(se > 0 and gain.mean() / se > 1.645),
+    }
+
+
 class CalibratedEnsemblePipeline:
     """
     Production-grade end-to-end pipeline integrating the P1.6-selected
@@ -287,7 +305,11 @@ class CalibratedEnsemblePipeline:
         y_test_dir = compute_directional_targets(dataset.y_test, threshold=self.threshold)
         gating_stats = self.gated_.evaluate_gating(dataset.X_test, y_test_dir)
 
+        skill = brier_skill_vs_base_rate(self.blend_.predict_proba(dataset.X_test), self.blend_.classes_, y_test_dir,
+                                         compute_directional_targets(dataset.y_train, threshold=self.threshold))
+
         self.oos_evaluation_ = {
+            **skill,
             "test_sample_count": int(len(dataset.y_test)),
             "directional_accuracy": _finite_float_or_none(eval_metrics.get("accuracy")),
             "balanced_accuracy": _finite_float_or_none(eval_metrics.get("balanced_accuracy")),
@@ -351,7 +373,14 @@ class CalibratedEnsemblePipeline:
 
         conviction_score = float(np.max(probs_row))
         raw_signal = int(classes[np.argmax(probs_row)])
-        is_gated = bool(conviction_score < self.conviction_threshold)
+        # Confidence alone never gates: one direction is close to 50% on most days, above any usual threshold. All 300
+        # random price series we tried got a BUY or SELL, so the model must also have shown skill on its held-out days.
+        gate_reason = None
+        if not (self.oos_evaluation_ or {}).get("beats_base_rate"):
+            gate_reason = "no_held_out_skill"
+        elif conviction_score < self.conviction_threshold:
+            gate_reason = "low_conviction"
+        is_gated = gate_reason is not None
         predicted_signal = 0 if is_gated else raw_signal
 
         # Return and price forecast
@@ -405,6 +434,7 @@ class CalibratedEnsemblePipeline:
             "signal_label": signal_label,
             "raw_signal": raw_signal,
             "is_gated": is_gated,
+            "gate_reason": gate_reason,
             "conviction_score": round(conviction_score, 4),
             "conviction_threshold": self.conviction_threshold,
             "calibrated_probabilities": {k: round(v, 4) for k, v in validated_probs.items()},
