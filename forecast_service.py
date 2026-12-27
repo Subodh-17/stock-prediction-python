@@ -46,17 +46,22 @@ def _safe_name(s: str) -> str:
 from market_session import drop_partial_bar   # noqa: E402,F401  (re-exported: V17/V18 callers use forecast_service.drop_partial_bar)
 
 
+def _register(job):
+    """Add a job and trim the list. Hold _lock."""
+    JOBS[job["id"]] = job
+    while len(JOBS) > _MAX_JOBS:
+        # Evict the oldest FINISHED job first, so short jobs (screener scans, cache hits) can never push out a forecast
+        # that is still queued or running and being polled. Only if every other job is active does the oldest go.
+        victim = next((k for k, j in JOBS.items() if k != job["id"] and j["status"] not in ("queued", "running")), None)
+        JOBS.pop(victim if victim is not None else next(iter(JOBS)))
+
+
 def _new_job(kind, key) -> dict:
     job = {"id": uuid.uuid4().hex[:24], "kind": kind, "key": key, "status": "queued", "stage": "queued",
            "created": time.time(), "started": None, "finished": None, "error": None, "cancel": False,
            "result_key": None, "timings": {}, "_event": threading.Event()}
     with _lock:
-        JOBS[job["id"]] = job
-        while len(JOBS) > _MAX_JOBS:
-            # Evict the oldest FINISHED job first, so frequent short jobs (screener scans) can never push out a forecast
-            # that is still queued or running and being polled. Only if every job is active does the oldest go.
-            victim = next((k for k, j in JOBS.items() if j["status"] not in ("queued", "running")), None)
-            JOBS.pop(victim if victim is not None else next(iter(JOBS)))
+        _register(job)
     return job
 
 
@@ -216,9 +221,7 @@ def submit_forecast(raw_symbol: str, period: str = "2y", epochs: Optional[int] =
             job = {"id": uuid.uuid4().hex[:24], "kind": "forecast", "key": key, "status": "done", "stage": "cache hit",
                    "created": time.time(), "started": time.time(), "finished": time.time(), "error": None,
                    "cancel": False, "result_key": key, "timings": {"cached": True}}
-            JOBS[job["id"]] = job
-            while len(JOBS) > _MAX_JOBS:
-                JOBS.popitem(last=False)
+            _register(job)
             return job
         running = _ACTIVE_BY_KEY.get(key)
         if running and JOBS.get(running, {}).get("status") in ("queued", "running"):
