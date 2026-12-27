@@ -454,9 +454,8 @@ DROP_OPEN_SESSION_BAR = os.getenv("DROP_OPEN_SESSION_BAR", "true").lower() != "f
 def is_production(env=None) -> bool:
     e = os.environ if env is None else env
     flask_prod = (e.get("FLASK_ENV") or "").strip().lower() == "production"
-    render_raw = (e.get("RENDER") or "").strip().lower()
-    render_on = bool(render_raw) and render_raw not in ("false", "0", "no")
-    return flask_prod or render_on
+    hosted = any((e.get(k) or "").strip().lower() not in ("", "false", "0", "no") for k in ("RENDER", "VERCEL"))
+    return flask_prod or hosted
 
 
 def is_auth_enabled_in_env(env=None) -> bool:

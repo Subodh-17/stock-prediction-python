@@ -178,9 +178,16 @@ def aligned_frame(result: dict) -> pd.DataFrame:
     f = f.loc[finite]                                  # explicit, counted -- never silently imputed or zero-filled
     if len(f) < 2:
         raise ValueError("Fewer than 2 finite aligned out-of-sample observations.")
-    w = config.ENSEMBLE_WEIGHTS
-    tot = w["linear_regression"] + w["lstm"]
-    wl = w["linear_regression"] / tot if tot > 0 else 0.5
+    if _is_dynamic(result):
+        # Score the mix that was shown: each day is weighted from the folds that had finished before it, never with today's weights.
+        import backtest
+        per_day, _ = backtest._compute_historical_dynamic_weights(list(f.index), result.get("walk_forward_lr"), result.get("walk_forward_lstm"),
+                                                                  llm_weight=0.0)
+        wl = np.array([p[0] for p in per_day])
+    else:
+        w = config.ENSEMBLE_WEIGHTS
+        tot = w["linear_regression"] + w["lstm"]
+        wl = w["linear_regression"] / tot if tot > 0 else 0.5
     f["lr_lstm_ensemble"] = wl * f["linear_regression"] + (1 - wl) * f["lstm"]
     f["naive"] = f["base"]
     first = pd.Timestamp(f.index[0])
@@ -425,25 +432,29 @@ def build_evaluation(result: dict) -> dict:
     ev["n_dropped_nonfinite"] = f.attrs.get("n_dropped_nonfinite", 0)
     ev["n_dropped_gap"] = f.attrs.get("n_dropped_gap", 0)
     ev["max_gap_days"] = MAX_GAP_DAYS
-    ev["blend_is_lstm"] = _blend_is_lstm()
+    ev["blend_is_lstm"] = _blend_is_lstm(result)
     ev["sufficient"] = ev["n_obs"] >= MIN_OBS_EVAL
     ev["status"] = "ok" if ev["sufficient"] else "insufficient_evaluation_data"
-    ev["conclusion"] = _conclusion(rows) if ev["sufficient"] else (
+    ev["conclusion"] = _conclusion(rows, result) if ev["sufficient"] else (
         f"Insufficient evaluation data: {ev['n_obs']} out-of-sample days (need >= {MIN_OBS_EVAL}); no verdict is given.")
     ev.update(_verdict(ev, ens))
     ev["_frame"] = f
     return ev
 
 
-def _blend_is_lstm() -> bool:
+def _is_dynamic(result: dict) -> bool:
+    return ((result.get("final_ensemble") or {}).get("weights_used") or {}).get("mode") == "dynamic"
+
+
+def _blend_is_lstm(result: dict) -> bool:
     """With Linear Regression at weight 0 (the default) the "ensemble" is the LSTM: one result, not two."""
-    return config.ENSEMBLE_WEIGHTS["linear_regression"] == 0 and config.ENSEMBLE_WEIGHTS["lstm"] > 0
+    return not _is_dynamic(result) and config.ENSEMBLE_WEIGHTS["linear_regression"] == 0 and config.ENSEMBLE_WEIGHTS["lstm"] > 0
 
 
-def _conclusion(rows: dict) -> str:
+def _conclusion(rows: dict, result: dict = None) -> str:
     """'Beats naive' requires the 99% interval's lower bound to be above zero (see bootstrap_rmse_improvement_cis)."""
     parts = []
-    for m in ("linear_regression", "lstm") + (() if _blend_is_lstm() else ("lr_lstm_ensemble",)):
+    for m in ("linear_regression", "lstm") + (() if _blend_is_lstm(result or {}) else ("lr_lstm_ensemble",)):
         r = rows.get(m, {})
         imp, c95, c99 = r.get("rmse_improvement_vs_naive_pct"), r.get("rmse_improvement_ci95"), r.get("rmse_improvement_ci99")
         if imp is None:
