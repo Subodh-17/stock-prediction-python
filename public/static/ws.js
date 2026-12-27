@@ -80,9 +80,11 @@ function applyTheme(t) {
 const API_STATE = { state: 'checking', at: null };
 const API_TIMEOUT_MS = Number(window.__API_TIMEOUT_MS__) || 20000;
 const API_SLOW_TIMEOUT_MS = Number(window.__API_SLOW_TIMEOUT_MS__) || 45000;
-function apiTimeoutFor(path, opts) {
+const API_GET_TIMEOUT_MS = Number(window.__API_TIMEOUT_MS__) || API_SLOW_TIMEOUT_MS;
+function apiTimeoutFor(path, opts, method) {
   if (opts && Number(opts.timeoutMs) > 0) return Number(opts.timeoutMs);
   if (path.startsWith('/research/compare') || path.startsWith('/screener/scan') || path.startsWith('/portfolio/analytics') || path.startsWith('/forecast') || path.startsWith('/backtest')) return API_SLOW_TIMEOUT_MS;
+  if (!method || method === 'GET') return API_GET_TIMEOUT_MS;
   return API_TIMEOUT_MS;
 }
 function setApiState(state) { API_STATE.state = state; API_STATE.at = new Date(); renderSysStrip(); }
@@ -190,7 +192,7 @@ const retryMetaAndRender = async () => { try { await loadMeta(); } catch { /* er
 async function api(path, body, method, opts) {   // method defaults to GET (no body) or POST; PUT/DELETE carry the CSRF header too
   const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
   const m = method || (body === undefined ? 'GET' : 'POST');
-  const timeoutMs = apiTimeoutFor(path, opts);
+  const timeoutMs = apiTimeoutFor(path, opts, m);
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   let callerAborted = false;
   if (ctrl && opts && opts.signal) {
@@ -687,10 +689,16 @@ async function hydrateTopPills() {
     updateTopPills();
   } catch { /* fallback defaults stay rendered */ }
 }
+function syncQuoteTabindex() {
+  const box = document.getElementById('quote');
+  if (!box) return;
+  if (box.scrollWidth > box.clientWidth + 1) box.setAttribute('tabindex', '0');
+  else box.removeAttribute('tabindex');
+}
 function renderStrip() {
   const q = S.quote, box = $('#quote'); box.replaceChildren();
   updateTopPills();
-  if (!q) { box.append(h('span', { class: 'mu', text: 'No instrument selected' })); return; }
+  if (!q) { box.append(h('span', { class: 'mu', text: 'No instrument selected' })); syncQuoteTabindex(); return; }
   const chg = q.price != null && q.prev_close ? (q.price / q.prev_close - 1) * 100 : null, [cls, g] = dir(chg || 0);
   box.append(h('b', { text: symLabel(q) || S.symbol }),
     h('span', { class: 'px', text: q.price != null ? nf(q.price, 2) : '—' }),
@@ -705,6 +713,7 @@ function renderStrip() {
   updateRailFooter(q);
   refreshOverviewHero();
   if (S.onQuote && cur() === 'research') S.onQuote();
+  syncQuoteTabindex();
 }
 function schedule() {
   clearTimeout(S.timers.q); const sec = Number(prefs.refresh);
@@ -3589,6 +3598,7 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () 
 applyTheme(getTheme());
 // Everything but the charts is coloured by CSS variables, so only the charts are redrawn: render() would empty the forms.
 window.addEventListener('ws-theme-changed', () => document.querySelectorAll('canvas').forEach(c => c.redraw && c.redraw()));
+window.addEventListener('resize', syncQuoteTabindex);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !isSignedOut() && S.nextRefresh && Date.now() > S.nextRefresh) loadQuote(true); });
 $('#sym').value = S.symbol; renderStrip(); updateTopPills(); updateRailFooter(S.quote); initTape();
 let _forecastRestoreSeq = 0, _forecastRunSeq = 0, _forecastRestoredKey = null;
