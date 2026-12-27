@@ -660,9 +660,8 @@ own README. It does not place real orders (see that README for why).
 - **Dynamic ensemble weighting never increases the LLM panel's influence.**
   It only reallocates the LR/LSTM split based on walk-forward performance;
   the LLM panel's weight is fixed at whatever `.env` configures, by design.
-- **The backtest's "trade fills at that day's own close" assumption is a
-  simplification**, common in lightweight daily backtests but not a claim of
-  intraday realism -- see `backtest.py`'s module docstring for the full
+- **Backtests fill at the next day's open plus 2 basis points.** Orders can
+  still get a worse price in a real market -- see `backtest.py`'s module docstring for the full
   reasoning.
 - **The "next day" prediction bug (see "LSTM: price vs. return target"
   above) was likely the most consequential finding of this review.** It
