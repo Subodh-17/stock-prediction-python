@@ -395,3 +395,20 @@ def test_calibrated_pipeline_and_api_gating_semantics_and_strict_json(offline_ma
     m_zero = d_zero["oos_test_metrics"]
     assert m_zero["gating_pass_rate"] == pytest.approx(0.0)
     assert m_zero["gated_accuracy"] is None
+
+
+def _signal_on(returns):
+    close = 100 * np.exp(np.cumsum(returns))
+    df = pd.DataFrame({"Open": close, "High": close * 1.004, "Low": close * 0.996, "Close": close, "Volume": 1e6},
+                      index=pd.bdate_range("2023-01-02", periods=len(close)))
+    return run_calibrated_ensemble_pipeline(df=df, ticker="AAA", target_type="close_to_close")["forecast"]
+
+
+def test_a_signal_needs_held_out_skill():
+    noise = np.random.default_rng(3).normal(0, 0.015, 500)
+    pattern = noise.copy()
+    for k in range(1, 500):
+        pattern[k] -= 0.7 * pattern[k - 1]
+    random_walk, predictable = _signal_on(noise), _signal_on(pattern)
+    assert random_walk["predicted_signal"] == 0 and random_walk["gate_reason"] == "no_held_out_skill"
+    assert predictable["oos_test_metrics"]["beats_base_rate"] and predictable["predicted_signal"] != 0

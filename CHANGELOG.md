@@ -2,6 +2,12 @@
 
 All notable changes to Stock Prediction Python are documented in this file. Historical per-version logs remain under `docs/` (`V17_CHANGES.md`–`V22_CHANGELOG.md`) and `reports/` (`V23_*`, `PHASE2_*`, `audit/*`).
 
+## 2026-12-28
+
+- **Calibrated forecast:** BUY and SELL now need the model to beat the plain base rates on its held-out days. Before, all of 300 random price series got a BUY or SELL; now about 4% do. Of 60 series with a strong real pattern, 80% still get one.
+- **Backtest:** buy-and-hold pays entry slippage and is valued at the last close, like a strategy that still holds. A strategy that buys on day 1 and never sells now ties with it, and the chart ends at the number shown.
+- **Forecast jobs:** a cached result can no longer push a running forecast off the job list.
+
 ## [Unreleased] — Final Closure Hardening (2026-12-24, local on top of PR #7 `2e16842`)
 
 ### Security

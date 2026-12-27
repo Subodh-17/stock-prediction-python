@@ -249,7 +249,7 @@ Errors: `{"error": "<code>", "message": "<redacted, bounded text>"}`. No route c
 | POST | `/research/recover` | Recover an unreadable research file. Full reference: [SPRINT6_RESEARCH_INTELLIGENCE.md](SPRINT6_RESEARCH_INTELLIGENCE.md#7-api-apiv2) |
 | GET | `/news?symbol=` | Headlines from `NEWS_FEEDS`, or `status: not_configured` |
 | POST | `/forecast` | `{symbol, period, epochs, walk_forward}` -> `202` + job (background) |
-| POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`) |
+| POST | `/forecast/calibrated` | `{symbol, period, target_type, conviction_threshold}` -> calibrated ensemble point/probabilistic forecast (`200`). `signal_label` is BUY or SELL only when the model beat the class base rates on its held-out days; `gate_reason` says why not (`no_held_out_skill`, `low_conviction`) |
 | GET | `/jobs/<id>`, POST `/jobs/<id>/cancel` | Job status; cooperative cancel |
 | GET | `/forecast/result?key=` | Forecast + evaluation payload |
 | POST | `/backtest` | `{key, model, initial_capital, transaction_cost_pct, slippage_bps, buy/sell_threshold_pct, position_size_pct, execution, start, end}` |
