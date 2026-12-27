@@ -29,8 +29,9 @@ For each day i (i >= 1) in the supplied date range:
     same "% change vs current price" rule as trading/signal_generator.py,
     using the same buy/sell thresholds, so backtest signals are directly
     comparable to what the live pipeline would have signaled on that day.
-  - The trade, if the rule fires, is assumed to FILL at `actual_prices[i]`
-    (day i's own close). This is a standard simplifying assumption in
+  - Every backtest the app runs fills at day i's OPEN plus 2 basis points
+    (`execution="next_open"`). `run_backtest` on its own still defaults to a
+    FILL at `actual_prices[i]` (day i's own close). That is a standard simplifying assumption in
     lightweight daily backtests: you decide after seeing day i-1's close
     (all you have), and the next real execution opportunity is day i's
     session, approximated here by its close rather than modeling intraday
@@ -649,6 +650,20 @@ def _compute_historical_dynamic_weights(common_dates, wf_lr_dict, wf_lstm_dict,
     return weights_per_day, detail
 
 
+def _run_on_result(result: dict, dates, actual, predicted, **kwargs) -> BacktestResult:
+    """Same rules as the workspace backtest (forecast_service.run_backtest_job): the close before the first test day is known,
+    orders fill at the next open, and every fill costs 2 basis points."""
+    df = result["df"]
+    pos = {str(d)[:10]: i for i, d in enumerate(df.index)}
+    dates, actual, predicted = [str(d)[:10] for d in dates], list(actual), list(predicted)
+    first = pos.get(dates[0], 0)
+    if first > 0:
+        close = float(df["Close"].iloc[first - 1])
+        dates, actual, predicted = [str(df.index[first - 1])[:10]] + dates, [close] + actual, [close] + predicted
+    opens = [float(df["Open"].iloc[pos[d]]) if d in pos else float("nan") for d in dates]
+    return run_backtest(dates, actual, predicted, open_prices=opens, **{"execution": "next_open", "slippage_bps": 2.0, **kwargs})
+
+
 def backtest_from_pipeline_result(result: dict, model: str = "lr",
                                    weighting_mode: str = "auto", **kwargs) -> BacktestResult:
     """
@@ -692,13 +707,13 @@ def backtest_from_pipeline_result(result: dict, model: str = "lr",
         dates = list(result["lr_dates_test"])
         actual = np.asarray(result["y_test"], dtype=float)
         predicted = np.asarray(result["lr_eval"]["predictions"], dtype=float)
-        return run_backtest(dates, actual, predicted, strategy_name="Linear Regression", **kwargs)
+        return _run_on_result(result, dates, actual, predicted, strategy_name="Linear Regression", **kwargs)
 
     if model == "lstm":
         dates = list(result["lstm_dates_test"])
         actual = np.asarray(result["lstm_eval"]["actual"], dtype=float)
         predicted = np.asarray(result["lstm_eval"]["predictions"], dtype=float)
-        return run_backtest(dates, actual, predicted, strategy_name="LSTM", **kwargs)
+        return _run_on_result(result, dates, actual, predicted, strategy_name="LSTM", **kwargs)
 
     if model == "ensemble":
         lr_dates = list(result["lr_dates_test"])
@@ -766,8 +781,7 @@ def backtest_from_pipeline_result(result: dict, model: str = "lr",
             actual.append(lr_actual)
             predicted.append(w_lr * lr_pred + w_lstm * lstm_pred)
 
-        return run_backtest(common_dates, actual, predicted, strategy_name="LR+LSTM Ensemble",
-                             weighting_mode=weighting_mode_used, weighting_detail=weighting_detail,
-                             **kwargs)
+        return _run_on_result(result, common_dates, actual, predicted, strategy_name="LR+LSTM Ensemble",
+                              weighting_mode=weighting_mode_used, weighting_detail=weighting_detail, **kwargs)
 
     raise ValueError(f"Unknown model '{model}' -- expected 'lr', 'lstm', or 'ensemble'.")
