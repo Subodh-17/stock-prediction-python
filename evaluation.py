@@ -402,8 +402,22 @@ def forecast_interval(f: pd.DataFrame, model: str, point_price: float, base_pric
 
 def conformal_interval(f: pd.DataFrame, model: str, point_price: float, current_price: float,
                        level: float = INTERVAL_LEVEL, min_obs: int = None) -> dict:
-    """Backward-compatible name for forecast_interval (V17 callers). `min_obs` is ignored: the sufficiency rules
-    are min_cal/min_eval, stated in the result."""
+    """Backward-compatible name for forecast_interval (V17 callers).
+    When `min_obs` is provided, requires at least `min_obs` usable residuals in
+    addition to forecast_interval()'s min_cal/min_eval sufficiency rules."""
+    if min_obs is not None:
+        if min_obs < 1:
+            raise ValueError("min_obs must be a positive integer.")
+        r = _abs_return_residuals(f, model)
+        if r is None:
+            return {"status": "unavailable", "level": level, "nominal_coverage": level,
+                    "message": f"model '{model}' has no out-of-sample predictions"}
+        n_usable = len(r[1])
+        if n_usable < min_obs:
+            return {"status": "insufficient_evaluation_data", "level": level, "nominal_coverage": level,
+                    "n_residuals": n_usable, "min_obs": int(min_obs),
+                    "message": (f"Insufficient evaluation data: {n_usable} usable out-of-sample residuals "
+                                f"(need >= {int(min_obs)}).")}
     return forecast_interval(f, model, point_price, current_price, level)
 
 
