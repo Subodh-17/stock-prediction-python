@@ -8,9 +8,8 @@ Yahoo request fails *locally* (no network involved) with
 Creating the session first works. The mechanism (native-library load order) is a hypothesis, not proven; the behaviour
 was reproduced deterministically in both orders. Windows/macOS: UNVERIFIED.
 
-`config` calls preload() first thing, and every entry point imports `config` before the models, so TensorFlow can
-never win the race inside this project. Code that imports TensorFlow itself before importing this project should call
-`_native_preload.preload()` first.
+Every place in this project that imports TensorFlow calls preload() on the line before, so TensorFlow never comes first.
+It is not done at start-up: loading yfinance is most of the start-up time, and the sign-in page does not need it.
 """
 
 

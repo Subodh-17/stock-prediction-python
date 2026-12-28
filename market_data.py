@@ -1014,7 +1014,7 @@ class UpstoxQuoteProvider(QuoteProvider):
 
 
 _CLIENT_INIT_MSG = ("Yahoo's HTTP client could not initialise (curl_cffi impersonation error). Known cause: TensorFlow was "
-                    "imported before yfinance. Import `config` (or call _native_preload.preload()) before TensorFlow; "
+                    "imported before yfinance. Call _native_preload.preload() before importing TensorFlow; "
                     "see docs/V18_CHANGES.md.")
 
 

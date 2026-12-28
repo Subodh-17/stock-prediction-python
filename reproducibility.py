@@ -57,6 +57,8 @@ def set_global_seed(seed: int = 42, deterministic_ops: bool = True) -> None:
         os.environ.setdefault("TF_CUDNN_DETERMINISTIC", "1")
 
     try:
+        import _native_preload
+        _native_preload.preload()   # must run before TensorFlow is imported
         import tensorflow as tf
         tf.random.set_seed(seed)
     except ImportError:
