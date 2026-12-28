@@ -11,14 +11,15 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 os.environ.setdefault("PYTHONUTF8", "1")
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"[!] stdout UTF-8 reconfigure skipped: {exc}", file=sys.stderr)
 
 from playwright.sync_api import sync_playwright
 
@@ -37,7 +38,8 @@ def wait_for_server(url, timeout=45):
             with urllib.request.urlopen(url + "/", timeout=2) as r:
                 if r.status == 200:
                     return True
-        except Exception:
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            print(f"[!] Waiting for server ({url}): {exc}", file=sys.stderr)
             time.sleep(0.8)
     return False
 
@@ -54,7 +56,8 @@ def main():
     try:
         with urllib.request.urlopen(BASE + "/", timeout=1) as r:
             already_running = (r.status == 200)
-    except Exception:
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        print(f"[i] No existing server on {BASE}: {exc}", file=sys.stderr)
         already_running = False
 
     if not already_running:

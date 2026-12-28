@@ -28,6 +28,7 @@ import io
 import hmac
 import math
 import hashlib
+import tempfile
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Sequence
 
@@ -489,26 +490,45 @@ class CalibratedEnsemblePipeline:
             "blend": self.blend_,
             "gated": self.gated_,
         }
+        target_dir = os.path.dirname(os.path.abspath(filepath))
+        os.makedirs(target_dir, exist_ok=True)
         hmac_key = os.getenv("CAL_PIPELINE_HMAC_KEY", "").strip()
-        if hmac_key:
-            if len(hmac_key) < _MIN_HMAC_KEY_LEN:
-                raise ValueError(
-                    f"CAL_PIPELINE_HMAC_KEY must be at least {_MIN_HMAC_KEY_LEN} characters long."
-                )
-            buf = io.BytesIO()
-            joblib.dump(payload, buf, compress=3)
-            payload_bytes = buf.getvalue()
-            digest = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
-            with open(filepath, "wb") as f:
-                f.write(_SIGNED_ENVELOPE_MAGIC)
-                f.write(digest)
-                f.write(payload_bytes)
-        else:
-            _logger.warning(
-                "CAL_PIPELINE_HMAC_KEY is not configured; saving %s with feature_hash only (no HMAC signature).",
-                filepath,
+        if hmac_key and len(hmac_key) < _MIN_HMAC_KEY_LEN:
+            raise ValueError(
+                f"CAL_PIPELINE_HMAC_KEY must be at least {_MIN_HMAC_KEY_LEN} characters long."
             )
-            joblib.dump(payload, filepath, compress=3)
+
+        tmp_path: Optional[str] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=target_dir, prefix=".tmp_", suffix=".ckpt", delete=False
+            ) as tmp_f:
+                tmp_path = tmp_f.name
+                if hmac_key:
+                    buf = io.BytesIO()
+                    joblib.dump(payload, buf, compress=3)
+                    payload_bytes = buf.getvalue()
+                    digest = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+                    tmp_f.write(_SIGNED_ENVELOPE_MAGIC)
+                    tmp_f.write(digest)
+                    tmp_f.write(payload_bytes)
+                else:
+                    _logger.warning(
+                        "CAL_PIPELINE_HMAC_KEY is not configured; saving %s with feature_hash only (no HMAC signature).",
+                        filepath,
+                    )
+                    joblib.dump(payload, tmp_f, compress=3)
+                tmp_f.flush()
+                os.fsync(tmp_f.fileno())
+            os.replace(tmp_path, filepath)
+            tmp_path = None
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    _logger.warning("Failed to remove temporary checkpoint file: %s", tmp_path)
+            raise
         _logger.info("Saved CalibratedEnsemblePipeline to %s", filepath)
         return filepath
 
