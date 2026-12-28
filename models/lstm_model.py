@@ -8,9 +8,12 @@ lookback dependencies, etc.).
 """
 
 import numpy as np
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import LSTM, Dense, Dropout, Input
-from tensorflow.keras.callbacks import EarlyStopping
+
+import _native_preload
+_native_preload.preload()   # must run before TensorFlow is imported
+from tensorflow.keras.models import Sequential  # noqa: E402
+from tensorflow.keras.layers import LSTM, Dense, Dropout, Input  # noqa: E402
+from tensorflow.keras.callbacks import EarlyStopping  # noqa: E402
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 
 from metrics_utils import directional_accuracy, safe_mape

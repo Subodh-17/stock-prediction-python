@@ -20,9 +20,6 @@ import shutil
 from typing import Optional
 from dotenv import load_dotenv
 
-import _native_preload
-_native_preload.preload()   # MUST run before anything can import TensorFlow -- see _native_preload.py
-
 load_dotenv()  # loads variables from a .env file if present
 
 # ---------------------------------------------------------------------------
