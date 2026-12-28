@@ -164,7 +164,7 @@ def test_serialization_and_artifact_integrity(synthetic_ohlcv_df):
         pipeline.save(save_file)
 
         # 1. Reload and verify equivalence
-        loaded = CalibratedEnsemblePipeline.load(save_file, expected_target_type=TARGET_OPEN_TO_OPEN)
+        loaded = CalibratedEnsemblePipeline.load(save_file, expected_target_type=TARGET_OPEN_TO_OPEN, allow_unsigned=True)
         f1 = pipeline.predict_live(synthetic_ohlcv_df)
         f2 = loaded.predict_live(synthetic_ohlcv_df)
 
@@ -174,7 +174,7 @@ def test_serialization_and_artifact_integrity(synthetic_ohlcv_df):
 
         # 2. Target provenance check on load
         with pytest.raises(TargetProvenanceError):
-            CalibratedEnsemblePipeline.load(save_file, expected_target_type=TARGET_OPEN_TO_CLOSE)
+            CalibratedEnsemblePipeline.load(save_file, expected_target_type=TARGET_OPEN_TO_CLOSE, allow_unsigned=True)
 
 
 def test_pipeline_module_integration(synthetic_ohlcv_df):
@@ -449,7 +449,7 @@ def test_checkpoint_load_preserves_beats_base_rate_bool(tmp_path):
     pipe.fitted_ = True
     ckpt = tmp_path / "pipeline.joblib"
     pipe.save(str(ckpt))
-    reloaded = CalibratedEnsemblePipeline.load(str(ckpt))
+    reloaded = CalibratedEnsemblePipeline.load(str(ckpt), allow_unsigned=True)
     assert reloaded.oos_evaluation_["beats_base_rate"] is True
     assert reloaded.oos_evaluation_["test_sample_count"] == 120
     assert reloaded.oos_evaluation_["brier_score"] == pytest.approx(0.18)
@@ -457,7 +457,7 @@ def test_checkpoint_load_preserves_beats_base_rate_bool(tmp_path):
     pipe.oos_evaluation_["beats_base_rate"] = False
     ckpt_false = tmp_path / "pipeline_false.joblib"
     pipe.save(str(ckpt_false))
-    reloaded_false = CalibratedEnsemblePipeline.load(str(ckpt_false))
+    reloaded_false = CalibratedEnsemblePipeline.load(str(ckpt_false), allow_unsigned=True)
     assert reloaded_false.oos_evaluation_["beats_base_rate"] is False
 
 
@@ -474,7 +474,7 @@ def test_checkpoint_tampered_feature_hash_rejected(tmp_path, synthetic_ohlcv_df)
     joblib.dump(payload, str(ckpt))
 
     with pytest.raises(ValueError, match="Feature schema hash mismatch"):
-        CalibratedEnsemblePipeline.load(str(ckpt))
+        CalibratedEnsemblePipeline.load(str(ckpt), allow_unsigned=True)
 
 
 def test_checkpoint_hmac_verification(tmp_path, monkeypatch, synthetic_ohlcv_df):
@@ -548,9 +548,27 @@ def test_checkpoint_hmac_verification(tmp_path, monkeypatch, synthetic_ohlcv_df)
     # Unsigned checkpoint must fail closed when key is configured BEFORE joblib.load runs
     unsigned_ckpt = tmp_path / "unsigned.joblib"
     pipe.save(str(unsigned_ckpt))
+    with pytest.raises(ValueError, match="allow_unsigned=True"):  # and without a key it needs the caller's word, BEFORE joblib.load runs
+        CalibratedEnsemblePipeline.load(str(unsigned_ckpt))
     monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
     with pytest.raises(ValueError, match="Unsigned pipeline checkpoint rejected"):
         CalibratedEnsemblePipeline.load(str(unsigned_ckpt))
+
+
+def test_an_interrupted_save_leaves_no_half_written_file(tmp_path, monkeypatch, synthetic_ohlcv_df):
+    import joblib
+
+    pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
+    pipe.fit(synthetic_ohlcv_df, ticker="CTRL_C")
+
+    def _ctrl_c(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.delenv("CAL_PIPELINE_HMAC_KEY", raising=False)
+    monkeypatch.setattr(joblib, "dump", _ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        pipe.save(str(tmp_path / "p.joblib"))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_predict_live_currency_defaults_to_unknown_and_accepts_override(synthetic_ohlcv_df):

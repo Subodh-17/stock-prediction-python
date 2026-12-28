@@ -1266,35 +1266,6 @@ def _validate_source(raw) -> tuple:
     return val, None
 
 
-def _run_pipeline_for_api(ticker, period, epochs, source, skip_llm, walk_forward=False,
-                           ensemble_weighting_mode=None, for_backtest=False):
-    """
-    Shared error handling for every /api/* route that runs the pipeline:
-    converts every known failure mode into a structured (response, status)
-    pair, and never lets an unexpected exception escape as a raw traceback.
-    Returns (result_dict_or_None, error_response_or_None).
-    """
-    try:
-        import pipeline   # loads scikit-learn, so only when a forecast is run
-        result = pipeline.run_pipeline(
-            ticker=ticker, period=period, epochs=epochs, source=source,
-            skip_llm=skip_llm, verbose=False, walk_forward=walk_forward,
-            ensemble_weighting_mode=ensemble_weighting_mode, for_backtest=for_backtest,
-        )
-        return result, None
-    except InsufficientDataError as e:
-        return None, (jsonify({"error": "insufficient_data", "message": str(e)}), 422)
-    except DataSourceError as e:
-        return None, (jsonify({"error": "data_source_error", "message": str(e)}), 502)
-    except AllModelsFailedError as e:
-        return None, (jsonify({"error": "all_models_failed", "message": str(e)}), 422)
-    except Exception:
-        # Deliberately generic: never echo internal exception text (could
-        # contain file paths or other internals) back to an API consumer.
-        return None, (jsonify({"error": "internal_error",
-                                "message": "Prediction failed unexpectedly. Check server logs."}), 500)
-
-
 @app.route("/api/health", methods=["GET"])
 def api_health():
     # The deployed commit (Render sets RENDER_GIT_COMMIT) lets a release prove what is live. Only a full hex SHA is

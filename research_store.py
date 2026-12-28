@@ -487,12 +487,6 @@ def create_snapshot(symbol, data: dict, *, label=None, provider_retrieved_ts=Non
     return _mutate(op)
 
 
-def list_snapshots(symbol) -> List[dict]:
-    sym = symbol_arg(symbol)
-    rows = [s for s in _STORE.load()["snapshots"] if s["symbol"] == sym]
-    return sorted(rows, key=lambda s: s["created_at"], reverse=True)
-
-
 def get_snapshot(sid: str) -> dict:
     return _find(_STORE.load(), "snapshots", sid, "snapshot")
 

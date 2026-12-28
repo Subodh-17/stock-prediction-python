@@ -24,6 +24,10 @@ When it is on, a push to the linked branch that changes `render.yaml` creates or
 deleted by hand is created again. Before merging a change to `render.yaml`, open Blueprints in the Render dashboard and turn
 Auto Sync off. An existing Blueprint also ignores new `sync: false` secrets, so add `WEBAPP_ADMIN_PASSWORD_HASH` by hand.
 
+**Cold start.** Render's free plan stops the server after 15 minutes without requests. A browser without the `server_awake` cookie
+(10 minutes) gets `public/wake/` from Vercel for every page; it waits for `/api/health` and then reloads the address. Forms, `/api/`,
+`/export/` and scripts go straight to Render, so `curl` still sees the 502.
+
 **`vercel.json` holds the Render address.** Passwords go to whatever server answers there, so change it only together with
 `scripts/verify_deploy_parity.py`; a test compares the two. The Python app is not deployed on Vercel (`.vercelignore`).
 
