@@ -550,11 +550,3 @@ def list_checkpoints() -> list:
             results.append(meta)
     results.sort(key=lambda m: m.get("saved_at", ""), reverse=True)
     return results
-
-
-def delete_checkpoint(name: str) -> bool:
-    ckpt_dir = _checkpoint_dir(name)
-    if os.path.isdir(ckpt_dir):
-        shutil.rmtree(ckpt_dir)
-        return True
-    return False

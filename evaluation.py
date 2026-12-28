@@ -111,11 +111,6 @@ def bootstrap_rmse_improvement_cis(err_model: np.ndarray, err_naive: np.ndarray,
     return out
 
 
-def bootstrap_rmse_improvement_ci(err_model, err_naive, level: float = 0.95, B: int = BOOTSTRAP_B, seed: int = None):
-    r = bootstrap_rmse_improvement_cis(err_model, err_naive, levels=(level,), B=B, seed=seed)
-    return None if r is None else r[level]
-
-
 def bootstrap_directional_ci(hits: np.ndarray, level: float = 0.95, B: int = BOOTSTRAP_B, seed: int = None):
     """Block-bootstrap CI (in %) for directional accuracy over the days where a direction is defined (`hits` are 0/1)."""
     n = len(hits)

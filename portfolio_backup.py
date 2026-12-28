@@ -1129,53 +1129,6 @@ def _stream_inspect_existing_log_for_restore(
     raise json_store.StateUnreadable("The saved trade log file is not readable text. It has not been changed.")
 
 
-def _parse_existing_log_for_restore(raw: bytes) -> list[dict]:
-    """Strictly parse an in-memory existing log slice (bounded by `MAX_EXISTING_LOG_RESTORE_BYTES`)."""
-    if len(raw) > MAX_EXISTING_LOG_RESTORE_BYTES:
-        raise json_store.StoreError(
-            f"Cannot safely inspect existing trade log (> {MAX_EXISTING_LOG_RESTORE_BYTES:,} bytes); "
-            f"use Raw CSV (export only) instead.",
-            "too_large",
-            status=413,
-        )
-    if not raw:
-        return []
-    text, _ = _decode_csv_bytes(raw)
-    if "\x00" in text:
-        raise json_store.StateUnreadable(
-            "Cannot safely merge restore because the existing trade log contains null bytes; "
-            "resolve or export it before restoring."
-        )
-    if (text.count('"') % 2) == 1:
-        raise json_store.StateUnreadable(
-            "Cannot safely merge restore because the existing trade log has an unclosed quoted field."
-        )
-    try:
-        reader = csv.reader(io.StringIO(text, newline=""))
-        header = next(reader, None)
-        if header is None:
-            return []
-        if header != trade_log.FIELDNAMES:
-            raise json_store.StateUnreadable(
-                "Cannot safely merge restore because the existing trade log has an unrecognised CSV header."
-            )
-        rows: list[dict] = []
-        for idx, cells in enumerate(reader):
-            if not cells:
-                continue
-            if len(cells) != len(trade_log.FIELDNAMES):
-                raise json_store.StateUnreadable(
-                    f"Cannot safely merge restore because existing trade log row {idx + 1} is malformed/truncated; "
-                    "export raw CSV first so existing audit rows cannot be lost."
-                )
-            rows.append(dict(zip(trade_log.FIELDNAMES, cells)))
-        return rows
-    except csv.Error as exc:
-        raise json_store.StateUnreadable(
-            f"Cannot safely merge restore because the existing trade log could not be parsed ({type(exc).__name__})."
-        ) from None
-
-
 def _merge_trade_log_rows(existing_rows: list[dict], backup_rows: list[dict]) -> tuple[list[dict], dict]:
     """Preserve all `mode=live` and today's rows across restore cleanly without duplication."""
     today_str = _dt.date.today().isoformat()
