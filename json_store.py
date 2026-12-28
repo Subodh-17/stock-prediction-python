@@ -316,7 +316,7 @@ def durability() -> dict:
     if flag in ("false", "0", "no"):
         return {"durable": False, "kind": "local_files", "note": "The operator has marked this storage as NOT persistent. "
                 "Download a backup to keep your watchlists, presets, alerts and research notes."}
-    if os.environ.get("RENDER") or os.environ.get("VERCEL"):
+    if config.is_hosted_env():
         return {"durable": False, "kind": "local_files",
                 "note": "This server runs on a host whose local disk is reset on every deploy, restart or idle spin-down "
                         "unless a persistent disk is attached. Download a backup to keep your watchlists, presets, "

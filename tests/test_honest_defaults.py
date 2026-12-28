@@ -38,6 +38,11 @@ def test_vercel_is_a_hosted_copy_like_render(monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.setenv("VERCEL", "1")
     assert json_store.durability()["durable"] is False
+    monkeypatch.setenv("VERCEL", "0")
+    assert json_store.durability()["durable"] is None
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("RENDER", "false")
+    assert json_store.durability()["durable"] is None
 
 
 def test_a_dynamic_mix_is_scored_as_shown(result):

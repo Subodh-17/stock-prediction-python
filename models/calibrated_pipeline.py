@@ -511,7 +511,10 @@ class CalibratedEnsemblePipeline:
         pipeline.metadata_ = payload.get("metadata", {})
         raw_oos = payload.get("oos_evaluation") or {}
         pipeline.oos_evaluation_ = {
-            k: (int(v) if k == "test_sample_count" and v is not None else _finite_float_or_none(v))
+            k: (
+                int(v) if k == "test_sample_count" and v is not None
+                else (v if k == "beats_base_rate" and isinstance(v, bool) else _finite_float_or_none(v))
+            )
             for k, v in raw_oos.items()
         }
         pipeline.ridge_ = payload.get("ridge")
