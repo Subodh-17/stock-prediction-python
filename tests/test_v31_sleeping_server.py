@@ -78,6 +78,7 @@ def test_warm_start_opens_the_app_at_once_and_the_next_page_skips_the_check(pg, 
     pg.goto(site.url + "/")
     pg.wait_for_selector("#view", state="attached")
     assert site.asked[:2] == ["/api/health", "/"]
+    pg.wait_for_load_state("networkidle")                                 # reads of the first page still count until then
     site.asked.clear()
     pg.reload()
     assert site.asked[0] == "/"
