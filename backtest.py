@@ -5,10 +5,6 @@ A simple, transparent, look-ahead-bias-free backtest of the same BUY/SELL/
 HOLD rule used live (trading/signal_generator.py) against historical
 out-of-sample model predictions.
 
-THIS MODULE DID NOT EXIST BEFORE -- there was no backtesting engine in the
-project prior to this change. It is added fresh here (Phase 5), not audited
-from a prior implementation.
-
 --------------------------------------------------------------------------
 TIMING / LOOK-AHEAD-BIAS ASSUMPTIONS (read before trusting any numbers)
 --------------------------------------------------------------------------
@@ -29,15 +25,11 @@ For each day i (i >= 1) in the supplied date range:
     same "% change vs current price" rule as trading/signal_generator.py,
     using the same buy/sell thresholds, so backtest signals are directly
     comparable to what the live pipeline would have signaled on that day.
-  - Every backtest the app runs fills at day i's OPEN plus 2 basis points
-    (`execution="next_open"`). `run_backtest` on its own still defaults to a
-    FILL at `actual_prices[i]` (day i's own close). That is a standard simplifying assumption in
-    lightweight daily backtests: you decide after seeing day i-1's close
-    (all you have), and the next real execution opportunity is day i's
-    session, approximated here by its close rather than modeling intraday
-    price action or next-day open. It does not leak information into the
-    *signal* (the signal never looks at actual_prices[i] or anything
-    later) -- it only affects what price a trade is assumed to fill at.
+  - App/pipeline backtests (`_run_on_result`, `backtest_from_pipeline_result`)
+    fill at day i's OPEN plus 2 bps adverse slippage (`execution="next_open"`).
+    Direct `run_backtest()` calls default to `execution="close"` (fill at
+    `actual_prices[i]`) for backward compatibility. In both modes the *signal*
+    uses only data through day i-1; `execution` affects only the fill price.
   - Long-only: BUY opens/increases a position, SELL closes it entirely.
     No shorting, matching the rest of this project's trading model
     (trading/trade_executor.py has no short-sell path either).
@@ -48,9 +40,9 @@ For each day i (i >= 1) in the supplied date range:
     live MAX_POSITION_PCT risk cap used by trade_executor.py -- both are
     configurable, they are not required to match.
   - Transaction costs (`transaction_cost_pct`, applied each way) are
-    deducted from every trade's notional value. No slippage model beyond
-    that is applied (i.e., fills are assumed to happen exactly at the
-    close price used, minus the transaction cost).
+    deducted from every trade's notional value. Optional adverse slippage
+    (`slippage_bps`, default 0.0 in `run_backtest`, 2.0 in `_run_on_result`)
+    is applied against every fill price (buys pay more, sells receive less).
 """
 
 from dataclasses import dataclass, field
@@ -157,11 +149,9 @@ class BacktestResult:
             "--- TRADING STRATEGY PERFORMANCE (simulated, not model prediction error) ---",
         ]
         # weighting_detail is only ever set (non-None) for the "ensemble"
-        # backtest (see backtest_from_pipeline_result) -- a single-model
-        # (LR-only / LSTM-only) backtest doesn't blend anything, so there's
-        # no weighting methodology to report at all; showing "Fixed
-        # LR=35%/LSTM=45%/LLM=20%" next to a pure-LR backtest would be
-        # misleading (none of that blending actually happened).
+        # backtest (see backtest_from_pipeline_result) -- single-model
+        # (LR-only / LSTM-only) backtests do not blend models, so reporting
+        # ensemble weights there would be misleading.
         if self.weighting_detail is not None:
             if self.weighting_mode == "dynamic":
                 detail = self.weighting_detail or {}
@@ -175,10 +165,14 @@ class BacktestResult:
                                  f"{n_fallback} day(s) fixed fallback (not enough prior fold "
                                  f"history yet)")
             else:
-                w = config.ENSEMBLE_WEIGHTS
+                detail = self.weighting_detail or {}
+                w_cfg = config.ENSEMBLE_WEIGHTS
+                w_lr = detail.get("linear_regression", w_cfg["linear_regression"])
+                w_lstm = detail.get("lstm", w_cfg["lstm"])
+                w_llm = detail.get("llm_panel", w_cfg["llm_panel"])
                 lines.append("  Backtest weighting:   Fixed")
-                lines.append(f"                        LR = {w['linear_regression']:.0%}, "
-                             f"LSTM = {w['lstm']:.0%}, LLM = {w['llm_panel']:.0%} "
+                lines.append(f"                        LR = {w_lr:.0%}, "
+                             f"LSTM = {w_lstm:.0%}, LLM = {w_llm:.0%} "
                              f"(applied uniformly across the whole backtest period)")
         lines += [
             f"  Initial capital:      {self.initial_capital:,.2f}",
@@ -274,9 +268,15 @@ def run_backtest(dates, actual_prices, predicted_prices,
             raise ValueError("execution='next_open' requires open_prices of the same length as the other series.")
         open_prices = np.asarray(open_prices, dtype=float)
     slip = slippage_bps / 10000.0
-    if position_size_pct is not None and position_size_pct > 1.0:
-        position_size_pct = position_size_pct / 100.0
-    position_size_pct = max(0.01, min(1.0, float(position_size_pct or 1.0)))
+    if position_size_pct is None:
+        position_size_pct = 1.0
+    else:
+        position_size_pct = float(position_size_pct)
+        if not np.isfinite(position_size_pct) or position_size_pct <= 0.0:
+            raise ValueError("position_size_pct must be a finite positive number.")
+        if position_size_pct > 1.0:
+            position_size_pct = position_size_pct / 100.0
+        position_size_pct = max(0.01, min(1.0, position_size_pct))
 
     skipped_fills = 0
     entry_fee = 0.0
@@ -437,7 +437,7 @@ def run_backtest(dates, actual_prices, predicted_prices,
     if execution == "next_open" and np.isfinite(open_prices[1]) and open_prices[1] > 0:
         bh_entry_idx, bh_entry_px = 1, open_prices[1] * (1 + slip)
     else:
-        bh_entry_idx, bh_entry_px = 0, actual_prices[0] * (1 + slip)
+        bh_entry_idx, bh_entry_px = 1, actual_prices[1] * (1 + slip)
     bh_shares = (initial_capital * (1 - cost_frac)) / bh_entry_px
     bh_final = bh_shares * actual_prices[-1]
     buy_hold_return_pct = (bh_final / initial_capital - 1) * 100
@@ -656,6 +656,8 @@ def _run_on_result(result: dict, dates, actual, predicted, **kwargs) -> Backtest
     df = result["df"]
     pos = {str(d)[:10]: i for i, d in enumerate(df.index)}
     dates, actual, predicted = [str(d)[:10] for d in dates], list(actual), list(predicted)
+    if not dates:
+        raise ValueError("Cannot run backtest on empty dates sequence.")
     first = pos.get(dates[0], 0)
     if first > 0:
         close = float(df["Close"].iloc[first - 1])
@@ -674,10 +676,9 @@ def backtest_from_pipeline_result(result: dict, model: str = "lr",
     test dates -- the LLM panel is intentionally excluded from the
     backtest's predictions entirely, since there's no stored historical LLM
     prediction for each past test date to backtest against, only a live
-    real-time opinion; its configured weight is still reserved out of the
-    LR/LSTM budget below so the backtest's weighting stays on a consistent
-    basis with the live ensemble -- it just never actually gets applied to
-    a backtest prediction, the same as if the LLM panel were unavailable).
+    real-time opinion). LR and LSTM weights are therefore renormalized to
+    sum to 1.0 (`llm_weight=0.0`), matching evaluation.py so historical
+    forecasts are never shrunk by `(1 - llm_weight)`.
 
     `weighting_mode` (only affects model="ensemble"):
       - "auto" (default): matches whatever the LIVE prediction in `result`
@@ -733,12 +734,9 @@ def backtest_from_pipeline_result(result: dict, model: str = "lr",
 
         live_weights_used = (result.get("final_ensemble") or {}).get("weights_used") or {}
         live_mode = live_weights_used.get("mode", "fixed")
-        # Correctly reflects 0% whenever the live run had no LLM panel
-        # available (see the weights_used fix in ensemble.py) -- so this
-        # naturally stays consistent with the live run's actual LLM
-        # contribution, including the --skip-llm case used throughout this
-        # project's own verification commands.
-        llm_weight = live_weights_used.get("llm_panel", config.ENSEMBLE_WEIGHTS["llm_panel"])
+        # No historical LLM prediction series exists for backtesting, so always
+        # renormalize LR+LSTM to 100% (llm_weight=0.0), matching evaluation.py.
+        llm_weight = 0.0
 
         wf_lr_dict = result.get("walk_forward_lr")
         wf_lstm_dict = result.get("walk_forward_lstm")
@@ -767,9 +765,9 @@ def backtest_from_pipeline_result(result: dict, model: str = "lr",
             weights_per_day = [(fixed_w_lr, fixed_w_lstm)] * len(common_dates)
             weighting_mode_used = "fixed"
             weighting_detail = {
-                "linear_regression": config.ENSEMBLE_WEIGHTS["linear_regression"],
-                "lstm": config.ENSEMBLE_WEIGHTS["lstm"],
-                "llm_panel": config.ENSEMBLE_WEIGHTS["llm_panel"],
+                "linear_regression": float(fixed_w_lr),
+                "lstm": float(fixed_w_lstm),
+                "llm_panel": 0.0,
             }
 
         actual, predicted = [], []

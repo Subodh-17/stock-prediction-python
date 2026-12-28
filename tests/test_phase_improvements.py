@@ -794,7 +794,8 @@ def test_backtest_buy_and_hold_matches_manual_calc():
         list(dates), actual, predicted, strategy_name="x",
         initial_capital=10000, transaction_cost_pct=0,
     )
-    expected_bh = (actual[-1] / actual[0] - 1) * 100
+    # Buy & Hold enters at day 1 (actual[1]), matching the strategy loop first tradeable bar.
+    expected_bh = (actual[-1] / actual[1] - 1) * 100
     assert result.buy_hold_return_pct == pytest.approx(expected_bh, rel=1e-6)
 
 
