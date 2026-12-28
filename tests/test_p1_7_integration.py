@@ -412,3 +412,32 @@ def test_a_signal_needs_held_out_skill():
     random_walk, predictable = _signal_on(noise), _signal_on(pattern)
     assert random_walk["predicted_signal"] == 0 and random_walk["gate_reason"] == "no_held_out_skill"
     assert predictable["oos_test_metrics"]["beats_base_rate"] and predictable["predicted_signal"] != 0
+
+
+def test_checkpoint_load_preserves_beats_base_rate_bool(tmp_path):
+    from models.calibrated_pipeline import CalibratedEnsemblePipeline
+    from sklearn.linear_model import LogisticRegression, Ridge
+
+    pipe = CalibratedEnsemblePipeline(target_type="close_to_close")
+    pipe.feature_names_ = ["f0"]
+    pipe.oos_evaluation_ = {
+        "test_sample_count": 120,
+        "beats_base_rate": True,
+        "brier_score": 0.18,
+        "gating_pass_rate": 1.0,
+    }
+    pipe.ridge_ = Ridge()
+    pipe.classifier_ = LogisticRegression()
+    pipe.fitted_ = True
+    ckpt = tmp_path / "pipeline.joblib"
+    pipe.save(str(ckpt))
+    reloaded = CalibratedEnsemblePipeline.load(str(ckpt))
+    assert reloaded.oos_evaluation_["beats_base_rate"] is True
+    assert reloaded.oos_evaluation_["test_sample_count"] == 120
+    assert reloaded.oos_evaluation_["brier_score"] == pytest.approx(0.18)
+
+    pipe.oos_evaluation_["beats_base_rate"] = False
+    ckpt_false = tmp_path / "pipeline_false.joblib"
+    pipe.save(str(ckpt_false))
+    reloaded_false = CalibratedEnsemblePipeline.load(str(ckpt_false))
+    assert reloaded_false.oos_evaluation_["beats_base_rate"] is False
