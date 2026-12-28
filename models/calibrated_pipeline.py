@@ -17,12 +17,15 @@ Engineering and Safety Guarantees:
   2. Strict chronological validation: purge gap G >= G_min (e.g. G=1 for open-to-open).
   3. Numerical safety guards: finite check, probability simplex constraints (sum to 1.0, >= 0).
   4. Explicit metadata: timestamps, units, horizons, risk disclaimers, no false accuracy claims.
-  5. Artifact integrity: serialized models include HMAC / feature signature to prevent stale/incompatible loads.
+  5. Artifact integrity: load() always verifies the SHA-256 feature schema hash (feature_hash),
+     and verifies an HMAC-SHA256 signature over payload bytes when CAL_PIPELINE_HMAC_KEY is set.
 """
 
 from __future__ import annotations
 
 import os
+import io
+import hmac
 import math
 import hashlib
 from datetime import datetime, timezone
@@ -308,6 +311,12 @@ class CalibratedEnsemblePipeline:
         skill = brier_skill_vs_base_rate(self.blend_.predict_proba(dataset.X_test), self.blend_.classes_, y_test_dir,
                                          compute_directional_targets(dataset.y_train, threshold=self.threshold))
 
+        conviction_pass_rate = _finite_float_or_none(gating_stats.get("pass_rate"))
+        conviction_gated_accuracy = _finite_float_or_none(gating_stats.get("gated_accuracy"))
+        beats_base_rate = bool(skill.get("beats_base_rate"))
+        effective_pass_rate = conviction_pass_rate if beats_base_rate else 0.0
+        effective_gated_accuracy = conviction_gated_accuracy if beats_base_rate else None
+
         self.oos_evaluation_ = {
             **skill,
             "test_sample_count": int(len(dataset.y_test)),
@@ -317,8 +326,10 @@ class CalibratedEnsemblePipeline:
             "log_loss": _finite_float_or_none(eval_metrics.get("log_loss")),
             "return_rmse": _finite_float_or_none(eval_metrics.get("return_rmse")),
             "return_mae": _finite_float_or_none(eval_metrics.get("return_mae")),
-            "gating_pass_rate": _finite_float_or_none(gating_stats.get("pass_rate")),
-            "gated_accuracy": _finite_float_or_none(gating_stats.get("gated_accuracy")),
+            "gating_pass_rate": effective_pass_rate,
+            "gated_accuracy": effective_gated_accuracy,
+            "conviction_pass_rate": conviction_pass_rate,
+            "conviction_gated_accuracy": conviction_gated_accuracy,
         }
 
         self.metadata_ = {
@@ -342,7 +353,7 @@ class CalibratedEnsemblePipeline:
         self.fitted_ = True
         return self
 
-    def predict_live(self, df: pd.DataFrame) -> Dict[str, Any]:
+    def predict_live(self, df: pd.DataFrame, currency: Optional[str] = None) -> Dict[str, Any]:
         """
         Generates live out-of-sample prediction for the upcoming trading session
         from the most recent settled candle in df.
@@ -429,7 +440,7 @@ class CalibratedEnsemblePipeline:
             "as_of_date": str(latest_date)[:10],
             "base_price": round(base_price, 4),
             "base_price_type": base_price_type,
-            "currency": "USD",
+            "currency": currency or "UNKNOWN",
             "predicted_signal": predicted_signal,
             "signal_label": signal_label,
             "raw_signal": raw_signal,
@@ -475,23 +486,81 @@ class CalibratedEnsemblePipeline:
             "blend": self.blend_,
             "gated": self.gated_,
         }
-        joblib.dump(payload, filepath, compress=3)
+        hmac_key = os.getenv("CAL_PIPELINE_HMAC_KEY", "").strip()
+        if hmac_key:
+            buf = io.BytesIO()
+            joblib.dump(payload, buf, compress=3)
+            payload_bytes = buf.getvalue()
+            sig = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
+            envelope = {
+                "_format": "cal_pipeline_signed_v1",
+                "payload_bytes": payload_bytes,
+                "hmac_sha256": sig,
+            }
+            joblib.dump(envelope, filepath, compress=0)
+        else:
+            _logger.warning(
+                "CAL_PIPELINE_HMAC_KEY is not configured; saving %s with feature_hash only (no HMAC signature).",
+                filepath,
+            )
+            joblib.dump(payload, filepath, compress=3)
         _logger.info("Saved CalibratedEnsemblePipeline to %s", filepath)
         return filepath
 
     @classmethod
     def load(cls, filepath: str, expected_target_type: Optional[str] = None) -> CalibratedEnsemblePipeline:
         """
-        Loads and validates a serialized pipeline, verifying artifact integrity
-        and target provenance.
+        Loads and validates a serialized pipeline, verifying feature schema hash,
+        optional HMAC-SHA256 signature (when CAL_PIPELINE_HMAC_KEY is set), and
+        target provenance.
         """
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Pipeline checkpoint file not found: {filepath}")
 
         try:
-            payload = joblib.load(filepath)
+            loaded_obj = joblib.load(filepath)
         except Exception as e:
             raise ValueError(f"Failed to deserialize pipeline checkpoint: {e}") from e
+
+        if not isinstance(loaded_obj, dict):
+            raise ValueError("Invalid pipeline checkpoint payload: expected dict.")
+
+        hmac_key = os.getenv("CAL_PIPELINE_HMAC_KEY", "").strip()
+        if loaded_obj.get("_format") == "cal_pipeline_signed_v1":
+            if not hmac_key:
+                raise ValueError(
+                    "Signed pipeline checkpoint requires CAL_PIPELINE_HMAC_KEY to verify HMAC-SHA256 signature."
+                )
+            payload_bytes = loaded_obj.get("payload_bytes")
+            saved_sig = loaded_obj.get("hmac_sha256")
+            if not isinstance(payload_bytes, (bytes, bytearray)) or not isinstance(saved_sig, str):
+                raise ValueError("Malformed signed pipeline checkpoint envelope.")
+            expected_sig = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(saved_sig, expected_sig):
+                raise ValueError("Pipeline checkpoint HMAC-SHA256 verification failed.")
+            try:
+                payload = joblib.load(io.BytesIO(payload_bytes))
+            except Exception as e:
+                raise ValueError(f"Failed to deserialize verified pipeline payload: {e}") from e
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid verified pipeline checkpoint payload: expected dict.")
+        elif hmac_key:
+            raise ValueError(
+                "Unsigned pipeline checkpoint rejected because CAL_PIPELINE_HMAC_KEY is configured."
+            )
+        else:
+            payload = loaded_obj
+
+        saved_feature_names = payload.get("feature_names")
+        if not saved_feature_names or not isinstance(saved_feature_names, (list, tuple)):
+            raise ValueError("Pipeline checkpoint is missing valid feature_names.")
+        saved_feature_hash = payload.get("feature_hash")
+        expected_feature_hash = compute_feature_schema_hash(saved_feature_names)
+        if not isinstance(saved_feature_hash, str) or not hmac.compare_digest(saved_feature_hash, expected_feature_hash):
+            raise ValueError(
+                f"Feature schema hash mismatch: artifact claims {saved_feature_hash!r}, "
+                f"computed {expected_feature_hash!r} from feature_names."
+            )
 
         saved_target = payload.get("target_type")
         if expected_target_type and saved_target != expected_target_type:
@@ -535,6 +604,7 @@ def run_calibrated_ensemble_pipeline(
     conviction_threshold: float = DEFAULT_CONVICTION_THRESHOLD,
     execution_mode: str = DEFAULT_EXECUTION_MODE,
     save_path: Optional[str] = None,
+    currency: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     High-level entry point: fetches data if needed, fits the calibrated ensemble,
@@ -554,7 +624,7 @@ def run_calibrated_ensemble_pipeline(
     )
     pipeline.fit(clean_df, ticker=ticker or "ASSET")
 
-    forecast = pipeline.predict_live(clean_df)
+    forecast = pipeline.predict_live(clean_df, currency=currency)
 
     if save_path:
         pipeline.save(save_path)

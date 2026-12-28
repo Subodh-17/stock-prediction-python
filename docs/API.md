@@ -18,7 +18,7 @@ The prediction and backtest endpoints are unauthenticated in **local development
 (`WEBAPP_AUTH_ENABLED=false`) — they are read-only analysis over public market
 data and carry the same trust model as the CLI (bind to `127.0.0.1`, single user).
 
-In **production** (`FLASK_ENV=production` or `RENDER=true`), authentication defaults
+In **production** (`FLASK_ENV=production`, `RENDER=true`, or `VERCEL=1`), authentication defaults
 to **enabled** (`WEBAPP_AUTH_ENABLED=true`):
 - Browser sessions authenticate via `POST /login` or `POST /api/v2/auth/login`
   against `WEBAPP_ADMIN_PASSWORD_HASH` (a Werkzeug `scrypt` or `pbkdf2` hash

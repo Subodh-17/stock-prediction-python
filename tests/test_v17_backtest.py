@@ -91,3 +91,66 @@ def test_position_never_exceeds_capital_long_only():
     for e in r.equity_curve:
         assert np.isfinite(e["portfolio_value"]) and e["portfolio_value"] > 0
     assert all(t.shares >= 0 for t in r.trades)
+
+
+def test_close_execution_buy_and_hold_starts_at_day_1():
+    always_up = [c * 2 for c in CLOSE]
+    r = bt.run_backtest(D, CLOSE, always_up, initial_capital=1000, execution="close", transaction_cost_pct=0.1, slippage_bps=10)
+    expected_shares = 1000 * (1 - 0.001) / (CLOSE[1] * 1.001)
+    expected_final = expected_shares * CLOSE[-1]
+    assert r.buy_hold_return_pct == pytest.approx((expected_final / 1000 - 1) * 100)
+    assert r.num_trades == 1 and r.total_return_pct == pytest.approx(r.buy_hold_return_pct)
+    assert r.benchmark_curve[0]["portfolio_value"] == 1000
+    assert r.benchmark_curve[-1]["portfolio_value"] == pytest.approx(expected_final)
+
+
+@pytest.mark.parametrize("bad_size", [0.0, -0.5, float("nan"), float("inf")])
+def test_position_size_pct_rejects_non_positive_or_non_finite(bad_size):
+    with pytest.raises(ValueError, match="position_size_pct"):
+        run(position_size_pct=bad_size)
+
+
+def test_run_on_result_rejects_empty_dates():
+    import pandas as pd
+
+    df = pd.DataFrame({"Open": OPEN, "Close": CLOSE}, index=pd.to_datetime(D))
+    with pytest.raises(ValueError, match="empty dates"):
+        bt._run_on_result({"df": df}, [], [], [])
+
+
+def test_ensemble_backtest_ignores_llm_weight_and_does_not_shrink_forecasts(monkeypatch):
+    import pandas as pd
+    import config
+
+    monkeypatch.setenv("LLM_PANEL_WEIGHT_EVIDENCE_ACK", "I_HAVE_OUT_OF_SAMPLE_EVIDENCE")
+    monkeypatch.setitem(config.ENSEMBLE_WEIGHTS, "linear_regression", 0.4)
+    monkeypatch.setitem(config.ENSEMBLE_WEIGHTS, "lstm", 0.4)
+    monkeypatch.setitem(config.ENSEMBLE_WEIGHTS, "llm_panel", 0.2)
+
+    df = pd.DataFrame({"Open": OPEN, "Close": CLOSE}, index=pd.to_datetime(D))
+    # Constant 10% above yesterday's close for both LR and LSTM:
+    # if forecasts were wrongly shrunk by (1 - 0.2) = 0.8, day-1 predicted price would drop from ~110 to ~88!
+    preds = [c * 1.10 for c in CLOSE]
+    result = {
+        "df": df,
+        "lr_dates_test": D[1:],
+        "lstm_dates_test": D[1:],
+        "y_test": CLOSE[1:],
+        "lr_eval": {"predictions": preds[1:]},
+        "lstm_eval": {"actual": CLOSE[1:], "predictions": preds[1:]},
+        "final_ensemble": {
+            "weights_used": {
+                "mode": "fixed",
+                "linear_regression": 0.4,
+                "lstm": 0.4,
+                "llm_panel": 0.2,
+            }
+        },
+    }
+    res = bt.backtest_from_pipeline_result(result, model="ensemble", initial_capital=1000,
+                                           transaction_cost_pct=0, buy_threshold_pct=1.0, sell_threshold_pct=-1.0)
+    assert res.weighting_detail["llm_panel"] == pytest.approx(0.0)
+    assert res.weighting_detail["linear_regression"] == pytest.approx(0.5)
+    assert res.weighting_detail["lstm"] == pytest.approx(0.5)
+    assert res.num_trades == 1  # bought instead of wrongly selling from 0.8x shrinkage
+    assert "LLM = 0%" in res.summary_text()

@@ -449,7 +449,6 @@ JOB_TIMEOUT_SECONDS = _env_float("JOB_TIMEOUT_SECONDS", 900)
 # V19: drop a daily bar whose session is still in progress (never treat an intraday price as a settled close).
 DROP_OPEN_SESSION_BAR = os.getenv("DROP_OPEN_SESSION_BAR", "true").lower() != "false"
 
-# V19: warm TensorFlow/LSTM tracing in a background thread when the web server starts (the first forecast otherwise pays it).
 # Runtime environment helpers (evaluated dynamically so tests and WSGI checks stay consistent)
 def is_hosted_env(env=None) -> bool:
     e = os.environ if env is None else env
