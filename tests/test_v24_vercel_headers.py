@@ -12,10 +12,13 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CFG = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
 
 
-def _route(path):
+def _route(path, method="GET", headers=None, cookies=()):
+    """The first route that applies, as Vercel picks it. Without headers it is a script's request, not a page opened in a browser."""
+    headers = headers or {}
     for r in CFG["routes"]:
         m = re.fullmatch(r["src"], path)
-        if m:
+        if (m and method in r.get("methods", [method]) and all(re.fullmatch(c["value"], headers.get(c["key"], "")) for c in r.get("has", []))
+                and not any(c["key"] in cookies for c in r.get("missing", []))):
             return r["dest"].replace("$1", m.group(1) if m.groups() else ""), r.get("headers", {})
 
 
@@ -26,7 +29,7 @@ def test_vercel_json_static_cache_and_security_headers_match_flask():
     assert flask_resp.status_code == 200
 
     for key in ("X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Content-Security-Policy"):
-        for path in ("/demo", "/demo/", "/demo/demo.js"):
+        for path in ("/demo", "/demo/", "/demo/demo.js", "/wake/wake.js"):
             assert _route(path)[1].get(key) == flask_resp.headers.get(key), f"Header mismatch on {path} {key}"
 
 
@@ -47,3 +50,20 @@ def test_everything_else_goes_to_the_render_server_and_nowhere_else(path):
     """Vercel builds this repository from Git, so without this a merge would swap the live site for a second, separate app."""
     assert _route(path) == (RENDER + path, {})
     assert "functions" not in CFG and "api/" in (ROOT / ".vercelignore").read_text(encoding="utf-8").split()
+
+
+PAGE = {"sec-fetch-dest": "document"}
+
+
+@pytest.mark.parametrize("path", ["/", "/login", "/results", "/predict/claim/abc"])
+def test_a_page_opened_before_the_server_is_known_to_be_awake_shows_the_starting_page(path):
+    dest, headers = _route(path, headers=PAGE)
+    assert dest == "/wake/index.html" and headers["Cache-Control"] == "no-store"
+    assert headers["Content-Security-Policy"] == _route("/demo")[1]["Content-Security-Policy"]
+    assert _route(path, headers=PAGE, cookies=("server_awake",)) == (RENDER + path, {})
+
+
+@pytest.mark.parametrize("path,method,headers", [("/login", "POST", PAGE), ("/trade/execute", "POST", PAGE), ("/api/health", "GET", PAGE),
+                                                 ("/api/v2/meta", "GET", {"sec-fetch-dest": "empty"}), ("/export/csv", "GET", PAGE)])
+def test_forms_api_calls_and_downloads_never_get_the_starting_page(path, method, headers):
+    assert _route(path, method, headers) == (RENDER + path, {})

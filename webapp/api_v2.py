@@ -1483,25 +1483,6 @@ def _get_monthly_ai_spend() -> float:
     return float(data.get(month_key, 0.0))
 
 
-def _check_ai_budget(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> tuple[bool, float]:
-    """
-    Check if incurring `cost` would exceed the monthly AI budget (committed + pending reservations).
-    Does NOT mutate or record spend. Returns (allowed: bool, effective_spend: float).
-    """
-    cap = _parse_budget_cap()
-    if cap <= 0:
-        return True, 0.0
-    month_key = _get_current_month_key()
-    bucket_key = (os.path.abspath(_AI_MONTHLY_SPEND_FILE), month_key)
-    with _spend_lock:
-        committed = float(_read_ai_spend_locked().get(month_key, 0.0))
-        pending = sum(_active_ai_reservations.get(bucket_key, {}).values())
-        effective = round(committed + pending, 4)
-        if committed + pending + cost > cap:
-            return False, effective
-        return True, effective
-
-
 def _reserve_ai_budget(cost=_AI_SPEND_ESTIMATE_PER_CALL):
     """
     Atomically check and reserve `cost` under _spend_lock so concurrent callers cannot oversubscribe.
@@ -1570,25 +1551,6 @@ def _record_ai_spend(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> float:
     in-process locks; writes still use atomic temp-file replacement.
     """
     return _commit_ai_spend(None, cost)
-
-
-def _check_and_record_ai_spend(cost=_AI_SPEND_ESTIMATE_PER_CALL) -> tuple[bool, float]:
-    """Combined atomic check-and-record helper under _spend_lock."""
-    cap = _parse_budget_cap()
-    if cap <= 0:
-        return True, 0.0
-    month_key = _get_current_month_key()
-    bucket_key = (os.path.abspath(_AI_MONTHLY_SPEND_FILE), month_key)
-    with _spend_lock:
-        data = _read_ai_spend_locked()
-        committed = float(data.get(month_key, 0.0))
-        pending = sum(_active_ai_reservations.get(bucket_key, {}).values())
-        if committed + pending + cost > cap:
-            return False, round(committed + pending, 4)
-        new_spend = round(committed + float(cost), 4)
-        data[month_key] = new_spend
-        _atomic_write_spend_locked(_AI_MONTHLY_SPEND_FILE, data)
-        return True, new_spend
 
 
 # ---------------------------------------------------------------- AI

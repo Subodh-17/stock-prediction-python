@@ -300,10 +300,6 @@ def remove_symbol(wid: str, raw_symbol, revision=None) -> dict:
     return {**_public(wl, doc), "removed": sym}
 
 
-def symbols_of(wid: str) -> list:
-    return get(wid)["symbols"]
-
-
 def recover() -> dict:
     """Only when the stored file is unreadable: move it aside (never deleted), then restore the last good backup if it
     is valid, otherwise start a fresh default watchlist. Refused (409) when the current file is fine."""

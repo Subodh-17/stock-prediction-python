@@ -2,6 +2,12 @@
 
 All notable changes to Stock Prediction Python are documented in this file. Historical per-version logs remain under `docs/` (`V17_CHANGES.md`–`V22_CHANGELOG.md`) and `reports/` (`V23_*`, `PHASE2_*`, `audit/*`).
 
+## Unreleased
+
+- **Cold start:** the free Render server stops when idle, and opening the site then showed a bare "502". Vercel now shows a starting page that checks `/api/health` every 5 seconds for at most 2.5 minutes and then opens the same address. A page that is already open waits in the same way, with one check for all its reads. Forms and orders are never sent twice.
+- **PDF export:** a damaged font file no longer stops the export (`TTFError`); amounts then show INR instead of ₹.
+- **Calibrated model files:** loading an unsigned file is refused unless the caller passes `allow_unsigned=True`. An interrupted save leaves no half-written file.
+
 ## 2026-12-28
 
 - **Calibrated forecast:** BUY and SELL now need the model to beat the plain base rates on its held-out days. Before, all of 300 random price series got a BUY or SELL; now about 4% do. Of 60 series with a strong real pattern, 80% still get one.
