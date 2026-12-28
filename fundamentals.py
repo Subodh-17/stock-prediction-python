@@ -1,5 +1,5 @@
 """
-fundamentals.py -- company fundamentals from the existing Yahoo provider (yfinance), normalised (Sprint 6).
+fundamentals.py -- company fundamentals from the existing Yahoo provider (yfinance), normalised.
 
 Read-only. No new provider, no API key, no paid service. Everything here is CURRENT provider data (what Yahoo returns
 today, including any restatements); nothing is a point-in-time reconstruction.
@@ -16,7 +16,7 @@ What a live probe established (2026-11-27, see docs/SPRINT6_RESEARCH_INTELLIGENC
   * Ratios on a negative or zero denominator (negative earnings, negative equity, zero revenue) are "not meaningful".
   * Dividend fields in the provider summary use mixed units, so trailing dividends and yield are computed from one
     5-year daily price+dividend series (one request).
-  * (Remediation 2026-11-28) The provider summary (Ticker.info) needs Yahoo's cookie+crumb handshake; when that fails
+  * The provider summary (Ticker.info) needs Yahoo's cookie+crumb handshake; when that fails
     (seen on the Render host) yfinance logs HTTP 401 and returns {}. That is classified (see classify_summary) instead
     of being read as "unknown ticker"; the chart service decides whether the symbol exists, and statements, a dated
     market cap and the reporting currency come from the crumb-free services. See fetch_raw and
@@ -87,7 +87,7 @@ FALLBACK_PARTS = ("valuation", "currency_probe")           # requested only when
 
 
 # ---------------------------------------------------------------------------------------------------------- fetch
-# Why the summary needs special handling (Sprint 6 remediation, verified 2026-11-28): Ticker.info reads Yahoo's
+# Why the summary needs special handling (verified 2026-11-28): Ticker.info reads Yahoo's
 # quoteSummary and v7/quote services, which require a cookie+crumb handshake. Without a valid crumb both answer
 # HTTP 401 ("Invalid Crumb" / "Unauthorized"); yfinance (hide_exceptions=True, its default) LOGS that error and returns
 # an empty dict. The chart service (prices, dividends, splits, instrument metadata) and the fundamentals-timeseries

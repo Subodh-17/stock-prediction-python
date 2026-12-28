@@ -1,5 +1,5 @@
 """
-research_workspace.py -- technical context, comparison, snapshots and watchlist research status (Sprint 6).
+research_workspace.py -- technical context, comparison, snapshots and watchlist research status.
 
 Read-only with respect to trading and the portfolio: nothing here constructs a broker, places or changes an order, or
 reads or writes the paper portfolio. Market data comes through the existing shared paths only:
