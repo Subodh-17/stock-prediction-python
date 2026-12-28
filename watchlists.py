@@ -1,5 +1,5 @@
 """
-watchlists.py -- persistent, server-side watchlists for the workstation (single-user; Sprint 3).
+watchlists.py -- persistent, server-side watchlists for the workstation (single-user).
 
 Storage
   One JSON document at config.WATCHLIST_PATH (default ".watchlists.json", gitignored instance state, like the paper

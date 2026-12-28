@@ -1,5 +1,5 @@
 """
-alerts.py -- read-only watchlist condition alerts on COMPLETED daily bars (Sprint 4).
+alerts.py -- read-only watchlist condition alerts on COMPLETED daily bars.
 
 An alert is (symbol, condition, frequency). Nothing here can place, modify or read orders, portfolios or broker state;
 "triggered" only records an entry in the alert history and shows it in the UI.

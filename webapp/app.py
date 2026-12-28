@@ -1160,7 +1160,7 @@ def trade_execute():
 
 
 # ---------------------------------------------------------------------------
-# JSON API (Phase 8)
+# JSON API
 # ---------------------------------------------------------------------------
 # Thin JSON wrappers around the exact same pipeline.py / backtest.py used by
 # the HTML routes above -- no prediction/trading logic is duplicated here.
