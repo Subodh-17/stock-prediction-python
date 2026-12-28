@@ -522,7 +522,7 @@ class CalibratedEnsemblePipeline:
                 os.fsync(tmp_f.fileno())
             os.replace(tmp_path, filepath)
             tmp_path = None
-        except Exception:
+        except BaseException:  # Ctrl+C and exit included: never leave a half-written file behind
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
@@ -533,11 +533,16 @@ class CalibratedEnsemblePipeline:
         return filepath
 
     @classmethod
-    def load(cls, filepath: str, expected_target_type: Optional[str] = None) -> CalibratedEnsemblePipeline:
+    def load(
+        cls, filepath: str, expected_target_type: Optional[str] = None, allow_unsigned: bool = False,
+    ) -> CalibratedEnsemblePipeline:
         """
-        Loads and validates a serialized pipeline, verifying HMAC-SHA256 signature
-        before deserialization (when CAL_PIPELINE_HMAC_KEY is set), feature schema
-        hash, and target provenance.
+        Loads and validates a serialized pipeline: HMAC-SHA256 signature before
+        deserialization, feature schema hash, and target provenance.
+
+        Reading the file can run code hidden in it, and the feature hash is checked
+        only afterwards. Without CAL_PIPELINE_HMAC_KEY the caller must therefore say
+        allow_unsigned=True, for a file it made itself.
         """
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Pipeline checkpoint file not found: {filepath}")
@@ -571,6 +576,10 @@ class CalibratedEnsemblePipeline:
             if raw.startswith(_SIGNED_ENVELOPE_MAGIC):
                 raise ValueError(
                     "Signed pipeline checkpoint requires CAL_PIPELINE_HMAC_KEY to verify HMAC-SHA256 signature."
+                )
+            if not allow_unsigned:
+                raise ValueError(
+                    "Unsigned pipeline checkpoint refused: set CAL_PIPELINE_HMAC_KEY, or pass allow_unsigned=True for a file you made yourself."
                 )
             try:
                 payload = joblib.load(io.BytesIO(raw))
