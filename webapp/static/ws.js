@@ -189,6 +189,19 @@ async function loadMeta() {
   }
 }
 const retryMetaAndRender = async () => { try { await loadMeta(); } catch { /* error tracked in META_STATE */ } render(); };
+/* The free host stops an idle server and then answers 502-504 itself, without JSON, until it runs again. All reads share one
+   wait (at most 2 minutes, one small request every 5 s) and are then sent once more. */
+let _waking = null;
+function serverAwake(apiBase) {
+  _waking = _waking || (async () => {
+    for (const until = Date.now() + 120000; Date.now() < until;) {
+      await new Promise(r => setTimeout(r, 5000));
+      try { if ((await fetch(apiBase + '/api/health', { cache: 'no-store', signal: AbortSignal.timeout(30000) })).ok) return true; } catch { /* not yet */ }
+    }
+    return false;
+  })().finally(() => { _waking = null; });
+  return _waking;
+}
 async function api(path, body, method, opts) {   // method defaults to GET (no body) or POST; PUT/DELETE carry the CSRF header too
   const apiBase = (window.__API_BASE__ || '').replace(/\/$/, '');
   const m = method || (body === undefined ? 'GET' : 'POST');
@@ -216,6 +229,12 @@ async function api(path, body, method, opts) {   // method defaults to GET (no b
   if (!(opts && opts.silent)) setApiState(r.status >= 500 ? 'degraded' : 'ok');
   let j = null; try { j = await r.json(); } catch { /* non-JSON */ }
   if (j && j.csrf_token) setCsrfToken(j.csrf_token);
+  if (!j && [502, 503, 504].includes(r.status) && !(opts && opts.woken)) {
+    const awake = serverAwake(apiBase);
+    if (m === 'GET' && await awake) return api(path, body, method, Object.assign({}, opts, { woken: true }));
+    const e = new Error(m === 'GET' ? 'The server has not started. Try again in a few minutes.' : 'The server is starting. Wait a minute and check whether this was saved before you repeat it.');
+    e.status = r.status; e.isRetryable = m === 'GET'; throw e;
+  }
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith('/auth/')) { showAuthModal(); }
     const e = new Error((j && j.message) || `Request failed (${r.status})`); e.status = r.status; e.code = j && j.error; e.isRetryable = (m === 'GET' && r.status >= 500); throw e;

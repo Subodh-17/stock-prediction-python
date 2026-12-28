@@ -30,6 +30,7 @@ FILES = (
     ("vercel", "/static/theme-init.js", "public/static/theme-init.js"),
     ("vercel", "/static/cosmic.js", "public/static/cosmic.js"),
     ("vercel", "/static/cosmic.css", "public/static/cosmic.css"),
+    ("vercel", "/wake/wake.js", "public/wake/wake.js"),
     ("render", "/static/ws.js", "webapp/static/ws.js"),
     ("render", "/static/ws.css", "webapp/static/ws.css"),
     ("render", "/static/theme-init.js", "webapp/static/theme-init.js"),
