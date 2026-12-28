@@ -343,7 +343,7 @@ LIVE_ORDER_LEDGER_RETENTION_SECONDS = int(os.getenv("LIVE_ORDER_LEDGER_RETENTION
 LIVE_CONFIRMATION_TTL_SECONDS = int(os.getenv("LIVE_CONFIRMATION_TTL_SECONDS", 300))
 
 # ---------------------------------------------------------------------------
-# Additional risk controls (Phase 6) -- ALL DISABLED BY DEFAULT (0 means "off").
+# Additional risk controls -- ALL DISABLED BY DEFAULT (0 means "off").
 # Existing behavior is unchanged unless a user explicitly sets these in .env.
 # These are evaluated in trading/risk_manager.py and, where wired in,
 # trading/trade_executor.py. They apply to the paper broker (which tracks
@@ -375,7 +375,7 @@ DAILY_LOSS_LIMIT_PCT = float(os.getenv("DAILY_LOSS_LIMIT_PCT", 0))  # e.g. 3 -> 
 DYNAMIC_WEIGHTS_MIN_FOLDS = int(os.getenv("DYNAMIC_WEIGHTS_MIN_FOLDS", 3))
 
 # ---------------------------------------------------------------------------
-# Backtesting (Phase 5)
+# Backtesting
 # ---------------------------------------------------------------------------
 BACKTEST_TRANSACTION_COST_PCT = float(os.getenv("BACKTEST_TRANSACTION_COST_PCT", 0.1))  # % of trade value, each way
 BACKTEST_INITIAL_CAPITAL = float(os.getenv("BACKTEST_INITIAL_CAPITAL", 100000))
@@ -511,7 +511,7 @@ FORECASTING_DISABLED_MESSAGE = (
 # V19: warm TensorFlow/LSTM tracing in a background thread when the web server starts (disabled in production).
 WARMUP_ON_START = os.getenv("WARMUP_ON_START", "false" if is_production() else "true").lower() != "false"
 
-# Sprint 3: watchlists and screener.
+# Watchlists and screener.
 # Watchlists are stored server-side in one local JSON file (single-user workstation; see watchlists.py). Like the paper
 # portfolio, it is instance state: gitignored, and lost on hosts with an ephemeral filesystem.
 WATCHLIST_PATH = _data_file("WATCHLIST_PATH", ".watchlists.json")
@@ -533,7 +533,7 @@ SCREENER_SCAN_DEADLINE_SECONDS = _env_float("SCREENER_SCAN_DEADLINE_SECONDS", 90
 # Optional server-configured universe: comma-separated symbols (validated, capped at SCREENER_MAX_SYMBOLS).
 SCREENER_CUSTOM_UNIVERSE = os.getenv("SCREENER_CUSTOM_UNIVERSE", "")
 
-# Sprint 4: screener presets and watchlist alerts (read-only: alerts never place or modify orders).
+# Screener presets and watchlist alerts (read-only: alerts never place or modify orders).
 SCREENER_MAX_PRESETS = int(_env_float("SCREENER_MAX_PRESETS", 50))
 ALERTS_MAX = int(_env_float("ALERTS_MAX", 100))                       # alert definitions in total
 ALERTS_MAX_PER_SYMBOL = int(_env_float("ALERTS_MAX_PER_SYMBOL", 10))
@@ -541,18 +541,18 @@ ALERTS_MAX_FETCHES = int(_env_float("ALERTS_MAX_FETCHES", 30))         # uncache
 ALERTS_HISTORY_MAX = int(_env_float("ALERTS_HISTORY_MAX", 500))        # trigger records kept (oldest pruned first)
 ALERTS_MIN_EVAL_INTERVAL_SECONDS = _env_float("ALERTS_MIN_EVAL_INTERVAL_SECONDS", 60)   # explicit runs closer together are refused
 
-# Sprint 5: portfolio analytics (read-only). Annual risk-free rate (%) used in Sharpe ratios unless a request passes rf.
+# Portfolio analytics (read-only). Annual risk-free rate (%) used in Sharpe ratios unless a request passes rf.
 # Default 0, the same convention as BACKTEST_RISK_FREE_RATE_ANNUAL_PCT: Sharpe is then excess return over zero.
 PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT = _env_float("PORTFOLIO_RISK_FREE_RATE_ANNUAL_PCT", 0.0)
 
-# Sprint 6: research workspace (fundamentals, notes, theses). Read-only with respect to trading: nothing here can place,
+# Research workspace (fundamentals, notes, theses). Read-only with respect to trading: nothing here can place,
 # change or cancel an order, or touch the paper portfolio.
 # Fundamentals come from the existing Yahoo provider (yfinance; no key). One result per instrument is cached for
 # FUNDAMENTALS_TTL_SECONDS (statements change quarterly); failures are not retried for FUNDAMENTALS_FAILURE_TTL_SECONDS;
 # at most FUNDAMENTALS_CONCURRENCY provider calls run at a time across all requests.
 FUNDAMENTALS_TTL_SECONDS = _env_float("FUNDAMENTALS_TTL_SECONDS", 12 * 3600)
 FUNDAMENTALS_FAILURE_TTL_SECONDS = _env_float("FUNDAMENTALS_FAILURE_TTL_SECONDS", 120)
-# Sprint 6 remediation: results built WITHOUT the provider summary (statements, chart and valuation services only) are
+# Results built WITHOUT the provider summary (statements, chart and valuation services only) are
 # cached for a shorter time so the full summary is retried sooner.
 FUNDAMENTALS_DEGRADED_TTL_SECONDS = _env_float("FUNDAMENTALS_DEGRADED_TTL_SECONDS", 1800)
 FUNDAMENTALS_CONCURRENCY = max(1, min(6, int(_env_float("FUNDAMENTALS_CONCURRENCY", 3))))

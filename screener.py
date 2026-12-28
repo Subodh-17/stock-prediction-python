@@ -1,5 +1,5 @@
 """
-screener.py -- technical screener over a small, bounded symbol universe (Sprint 3). Read-only: it never trades and never
+screener.py -- technical screener over a small, bounded symbol universe. Read-only: it never trades and never
 writes portfolio or broker state.
 
 Data

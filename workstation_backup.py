@@ -1,5 +1,5 @@
 """
-workstation_backup.py -- download / restore the workstation's own saved state (Sprint 4).
+workstation_backup.py -- download / restore the workstation's own saved state.
 
 Why: on hosts whose local disk is reset on deploy, restart or idle spin-down (for example a Render free web service,
 which cannot attach a persistent disk), watchlists, screener presets and alerts are lost with the disk. Until a persistent
@@ -7,7 +7,7 @@ disk (WORKSTATION_DATA_DIR on a mounted volume) or another durable store is conf
 is the zero-cost way to carry this state across resets.
 
 The backup contains ONLY the workstation documents (watchlists, screener presets, alerts with their history and, since
-Sprint 6, research notes, theses and snapshots). No quotes or market data, no paper portfolio, no broker, AI or secret
+research notes, theses and snapshots). No quotes or market data, no paper portfolio, no broker, AI or secret
 settings, no file paths.
 
 Restore validates the complete backup and all existing target stores first, acquires every store's lock in sorted order,
@@ -33,7 +33,7 @@ import watchlists
 FORMAT = "quant-workstation-backup"
 VERSION = 1
 STORES = {"watchlists": watchlists._STORE, "screener_presets": screener_presets._STORE, "alerts": alerts._STORE,
-          "research": research_store._STORE}       # Sprint 6: research notes, theses and snapshots
+          "research": research_store._STORE}       # Research notes, theses and snapshots
 
 
 def export() -> dict:
