@@ -10,6 +10,7 @@ return raw bytes ready to send as a file download.
 import base64
 import csv
 import io
+import os
 from datetime import datetime
 from xml.sax.saxutils import escape
 
@@ -60,9 +61,9 @@ def build_csv(result: dict) -> str:
     writer.writerow([])
 
     final = result["final_ensemble"]
-    writer.writerow(["Current Price", f"{final['current_price']:.2f}"])
-    writer.writerow(["Predicted Next Price (Ensemble)", f"{final['final_predicted_price']:.2f}"])
-    writer.writerow(["Predicted % Change", f"{final['predicted_pct_change']:.2f}%"])
+    writer.writerow(["Current Price", _fmt(final.get("current_price"), ".2f")])
+    writer.writerow(["Predicted Next Price (Ensemble)", _fmt(final.get("final_predicted_price"), ".2f")])
+    writer.writerow(["Predicted % Change", _fmt_cell(final.get("predicted_pct_change"), ".2f", "%")])
     writer.writerow(["Signal", result["final_signal"]["action"]])
     writer.writerow([])
 
@@ -70,18 +71,56 @@ def build_csv(result: dict) -> str:
     for row in result["export_rows"]:
         writer.writerow([
             row["date"],
-            f"{row['actual']:.4f}" if row["actual"] is not None else "",
-            f"{row['lr_predicted']:.4f}" if row["lr_predicted"] is not None else "",
-            f"{row['lstm_predicted']:.4f}" if row["lstm_predicted"] is not None else "",
+            _fmt_optional(row.get("actual"), ".4f"),
+            _fmt_optional(row.get("lr_predicted"), ".4f"),
+            _fmt_optional(row.get("lstm_predicted"), ".4f"),
         ])
 
     return buf.getvalue()
+
+
+def _fmt_optional(value, spec: str = ".4f") -> str:
+    """Formats an optional table cell, returning '' for None/NaN/inf/non-numeric."""
+    formatted = _fmt(value, spec)
+    return "" if formatted == "n/a" else formatted
 
 
 def _fmt_cell(value, spec: str, suffix: str = "") -> str:
     """Formats a metric cell with an optional suffix, leaving 'n/a' bare."""
     formatted = _fmt(value, spec)
     return formatted if formatted == "n/a" else formatted + suffix
+
+
+def _register_unicode_fonts() -> tuple[str, str]:
+    """Registers DejaVuSans (regular + bold) from matplotlib if available so glyphs
+    such as '?' (U+20B9) render in PDFs. Falls back to built-in Helvetica otherwise."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    reg_name, bold_name = "DejaVuSans", "DejaVuSans-Bold"
+    if reg_name in pdfmetrics.getRegisteredFontNames() and bold_name in pdfmetrics.getRegisteredFontNames():
+        return reg_name, bold_name
+    try:
+        import matplotlib
+        ttf_dir = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
+        reg_path = os.path.join(ttf_dir, "DejaVuSans.ttf")
+        bold_path = os.path.join(ttf_dir, "DejaVuSans-Bold.ttf")
+        if os.path.isfile(reg_path) and os.path.isfile(bold_path):
+            pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+            pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+            pdfmetrics.registerFontFamily(reg_name, normal=reg_name, bold=bold_name, italic=reg_name, boldItalic=bold_name)
+            return reg_name, bold_name
+    except (ImportError, OSError):
+        pass
+    return "Helvetica", "Helvetica-Bold"
+
+
+def _pdf_text(text: object, has_unicode_font: bool) -> str:
+    """Escapes XML entities and substitutes 'INR ' for '?' only when using Helvetica."""
+    raw = str(text)
+    if not has_unicode_font:
+        raw = raw.replace("\u20b9", "INR ")
+    return escape(raw)
 
 
 def build_pdf(result: dict) -> bytes:
@@ -94,21 +133,27 @@ def build_pdf(result: dict) -> bytes:
         SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak,
     )
 
+    font_reg, font_bold = _register_unicode_fonts()
+    has_unicode_font = font_reg == "DejaVuSans"
+
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter,
                              topMargin=0.6 * inch, bottomMargin=0.6 * inch)
     styles = getSampleStyleSheet()
-    muted = ParagraphStyle("muted", parent=styles["Normal"], textColor=colors.grey, fontSize=9)
+    styles["Title"].fontName = font_bold
+    styles["Heading2"].fontName = font_bold
+    styles["Normal"].fontName = font_reg
+    muted = ParagraphStyle("muted", parent=styles["Normal"], fontName=font_reg, textColor=colors.grey, fontSize=9)
     story = []
 
-    ticker_safe = escape(str(result.get("ticker", "")))
+    ticker_safe = _pdf_text(result.get("ticker", ""), has_unicode_font)
     story.append(Paragraph(f"Stock Prediction Report &mdash; {ticker_safe}", styles["Title"]))
     story.append(Paragraph(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}", muted))
     story.append(Spacer(1, 16))
 
     final = result["final_ensemble"]
-    signal_safe = escape(str(result["final_signal"].get("action", "")))
-    reasoning_safe = escape(str(result["final_signal"].get("reasoning", "")))
+    signal_safe = _pdf_text(result["final_signal"].get("action", ""), has_unicode_font)
+    reasoning_safe = _pdf_text(result["final_signal"].get("reasoning", ""), has_unicode_font)
     story.append(Paragraph(
         f"Current price: <b>{_fmt(final.get('current_price'), '.2f')}</b> &nbsp;&nbsp; "
         f"Predicted next: <b>{_fmt(final.get('final_predicted_price'), '.2f')}</b> "
@@ -134,6 +179,8 @@ def build_pdf(result: dict) -> bytes:
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1A2133")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), font_bold),
+        ("FONTNAME", (0, 1), (-1, -1), font_reg),
         ("FONTSIZE", (0, 0), (-1, -1), 9),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CCCCCC")),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F5F5")]),

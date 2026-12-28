@@ -46,6 +46,7 @@ For each day i (i >= 1) in the supplied date range:
 """
 
 from dataclasses import dataclass, field
+import logging
 from typing import List, Optional
 
 import numpy as np
@@ -53,6 +54,15 @@ import pandas as pd
 
 import config
 import ensemble
+from backtest_metrics import (
+    compute_calmar_ratio,
+    compute_drawdowns,
+    compute_sharpe_ratio,
+    compute_sortino_ratio,
+    compute_trade_stats,
+)
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -364,60 +374,38 @@ def run_backtest(dates, actual_prices, predicted_prices,
     annualized_return_pct = None
     try:
         span_days = (_to_pydate(dates[-1]) - _to_pydate(dates[0])).days
-        if span_days > 0:
+        if span_days > 0 and final_value > 0:
             annualized_return_pct = float(((final_value / initial_capital) ** (365.25 / span_days) - 1) * 100)
-    except Exception:
-        # Best-effort only: a fractional power of a negative base (total loss,
-        # final_value <= 0), an unexpected date type, or any other arithmetic
-        # edge case leaves this None rather than crashing the whole backtest --
-        # every other metric here is independent of it and still reported.
-        pass
+        elif final_value <= 0:
+            _logger.warning("Annualized return undefined for non-positive final_value=%.4f", final_value)
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
+        _logger.warning("Annualized return calculation skipped: %s", exc)
 
     values = np.array([e["portfolio_value"] for e in equity_curve])
-    running_peak = np.maximum.accumulate(values)
-    drawdowns = (values - running_peak) / running_peak
-    max_drawdown_pct = float(drawdowns.min() * 100)
+    drawdowns, max_drawdown_pct = compute_drawdowns(values)
 
-    daily_returns = np.diff(values) / values[:-1]
-    sharpe_ratio = None
-    if len(daily_returns) >= 2 and np.std(daily_returns) > 0:
-        daily_rf = config.BACKTEST_RISK_FREE_RATE_ANNUAL_PCT / 100 / config.TRADING_DAYS_PER_YEAR
-        sharpe_ratio = float((np.mean(daily_returns) - daily_rf) / np.std(daily_returns)
-                              * np.sqrt(config.TRADING_DAYS_PER_YEAR))
+    daily_returns = np.diff(values) / np.maximum(values[:-1], 1e-12)
+    daily_rf = config.BACKTEST_RISK_FREE_RATE_ANNUAL_PCT / 100 / config.TRADING_DAYS_PER_YEAR
+    sharpe_ratio = compute_sharpe_ratio(
+        daily_returns, daily_rf, config.TRADING_DAYS_PER_YEAR, ddof=0, min_std=0.0
+    )
 
     # Sortino ratio: like Sharpe, but divided by the downside deviation: the root mean square of the shortfalls below the
     # risk-free rate, over ALL days (days without a shortfall count as zero). None when no day fell short.
-    sortino_ratio = None
-    if len(daily_returns) >= 2:
-        daily_rf = config.BACKTEST_RISK_FREE_RATE_ANNUAL_PCT / 100 / config.TRADING_DAYS_PER_YEAR
-        downside_deviation = np.sqrt(np.mean(np.minimum(daily_returns - daily_rf, 0.0) ** 2))
-        if downside_deviation > 0:
-            sortino_ratio = float((np.mean(daily_returns) - daily_rf) / downside_deviation
-                                   * np.sqrt(config.TRADING_DAYS_PER_YEAR))
+    sortino_ratio = compute_sortino_ratio(
+        daily_returns, daily_rf, config.TRADING_DAYS_PER_YEAR, min_std=0.0
+    )
 
-    # Calmar ratio: annualized return / max drawdown magnitude -- how much
-    # return you got per unit of the worst peak-to-trough loss you'd have
-    # had to sit through. Undefined when there was no drawdown at all
-    # (division by ~0) or no annualized return could be computed.
-    calmar_ratio = None
-    if annualized_return_pct is not None and max_drawdown_pct < -1e-9:
-        calmar_ratio = float(annualized_return_pct / abs(max_drawdown_pct))
+    # Calmar ratio: annualized return / max drawdown magnitude -- undefined when
+    # drawdown is ~0 or annualized return could not be computed.
+    calmar_ratio = compute_calmar_ratio(annualized_return_pct, max_drawdown_pct)
 
     sell_trades = [t for t in trades if t.action == "SELL"]
     win_rate_pct = None
     profit_factor = None
     avg_trade_return_pct = None
     if sell_trades:
-        wins = sum(1 for t in sell_trades if (t.pnl or 0) > 0)
-        win_rate_pct = float(wins / len(sell_trades) * 100)
-
-        gross_profit = sum(t.pnl for t in sell_trades if (t.pnl or 0) > 0)
-        gross_loss = sum(-t.pnl for t in sell_trades if (t.pnl or 0) < 0)
-        # Profit factor = total winning $ / total losing $. Undefined (None)
-        # when there were no losing trades at all (nothing to divide by) --
-        # NOT reported as infinity, which would be misleading in a report.
-        if gross_loss > 0:
-            profit_factor = float(gross_profit / gross_loss)
+        win_rate_pct, profit_factor = compute_trade_stats([t.pnl for t in sell_trades])
 
         # Average return per closed round trip, as a % of that trade's own
         # cost basis -- lets you compare trade quality independent of
