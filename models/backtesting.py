@@ -38,6 +38,13 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
+from backtest_metrics import (
+    compute_calmar_ratio,
+    compute_drawdowns,
+    compute_sharpe_ratio,
+    compute_sortino_ratio,
+    compute_trade_stats,
+)
 from data_loader import (
     compute_directional_targets,
     TARGET_CLOSE_TO_CLOSE,
@@ -461,24 +468,21 @@ def compute_backtest_performance_metrics(
     elif len(daily_returns) >= 2 and sample_std == 0.0:
         annualized_volatility_pct = 0.0
 
-    # Sharpe ratio
-    sharpe_ratio: Optional[float] = None
-    if sample_std > 1e-9:
-        sharpe_ratio = float((np.mean(excess_returns) / sample_std) * np.sqrt(trading_days_per_year))
+    # Sharpe ratio (sample std ddof=1)
+    sharpe_ratio = compute_sharpe_ratio(
+        daily_returns, daily_rf, trading_days_per_year, ddof=1, min_std=1e-9
+    )
 
     # Sortino ratio (downside deviation relative to risk-free rate over ALL days;
     # days without a shortfall count as zero).
     sortino_ratio: Optional[float] = None
     if sample_std > 1e-9:
-        downside_shortfalls = np.minimum(excess_returns, 0.0)
-        downside_std = float(np.sqrt(np.mean(downside_shortfalls ** 2)))
-        if downside_std > 1e-9:
-            sortino_ratio = float((np.mean(excess_returns) / downside_std) * np.sqrt(trading_days_per_year))
+        sortino_ratio = compute_sortino_ratio(
+            daily_returns, daily_rf, trading_days_per_year, min_std=1e-9
+        )
 
     # Drawdown and duration
-    running_peaks = np.maximum.accumulate(values)
-    drawdowns = (values - running_peaks) / np.maximum(running_peaks, 1e-12)
-    max_drawdown_pct = float(np.min(drawdowns) * 100.0)
+    drawdowns, max_drawdown_pct = compute_drawdowns(values)
 
     # Longest drawdown duration
     max_duration = 0
@@ -492,9 +496,7 @@ def compute_backtest_performance_metrics(
             current_duration = 0
 
     # Calmar ratio
-    calmar_ratio: Optional[float] = None
-    if annualized_return_pct is not None and max_drawdown_pct < -1e-9:
-        calmar_ratio = float(annualized_return_pct / abs(max_drawdown_pct))
+    calmar_ratio = compute_calmar_ratio(annualized_return_pct, max_drawdown_pct)
 
     # Trade statistics
     closed_trades = [t for t in trades if not t.is_open and t.net_pnl is not None]
@@ -508,11 +510,7 @@ def compute_backtest_performance_metrics(
     avg_holding_period_bars: Optional[float] = None
 
     if total_trades > 0:
-        win_rate_pct = float(winning_trades / total_trades * 100.0)
-        gross_profit = float(sum(t.net_pnl for t in closed_trades if (t.net_pnl or 0.0) > 0.0))
-        gross_loss = float(sum(abs(t.net_pnl) for t in closed_trades if (t.net_pnl or 0.0) < 0.0))
-        if gross_loss > 0.0:
-            profit_factor = float(gross_profit / gross_loss)
+        win_rate_pct, profit_factor = compute_trade_stats([t.net_pnl for t in closed_trades])
 
         returns = [t.return_pct for t in closed_trades if t.return_pct is not None]
         if returns:
