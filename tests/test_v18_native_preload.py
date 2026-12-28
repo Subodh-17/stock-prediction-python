@@ -9,8 +9,8 @@ CODE = """
 import os, sys
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 sys.path.insert(0, %r)
-import config                      # the project's own import order: config first ...
-import tensorflow                  # ... then TensorFlow
+import models.lstm_model           # loads TensorFlow the way the project does
+assert "tensorflow" in sys.modules
 import yfinance as yf
 try:
     yf.Ticker("AAPL").info
@@ -20,7 +20,7 @@ except Exception as e:
 """
 
 
-def test_yahoo_client_survives_tensorflow_being_imported_after_config():
+def test_yahoo_client_survives_the_project_loading_tensorflow():
     """Regression for the verified V18 finding: with TensorFlow loaded first, yfinance fails locally with
     ImpersonateError. With the project's import order it must never do so (it either succeeds or fails on the NETWORK)."""
     pytest.importorskip("tensorflow"); pytest.importorskip("yfinance")
