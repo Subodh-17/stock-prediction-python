@@ -22,3 +22,15 @@ def test_build_pdf_handles_none_xml_special_chars_and_unicode():
     }
     pdf = export_utils.build_pdf(result)
     assert isinstance(pdf, bytes) and pdf.startswith(b"%PDF-") and len(pdf) > 500
+
+
+def test_a_damaged_font_file_costs_the_rupee_sign_and_not_the_report(monkeypatch, caplog):
+    from reportlab.pdfbase import pdfmetrics, ttfonts
+
+    def damaged(*args, **kwargs):
+        raise ttfonts.TTFError("not a TrueType font")
+
+    monkeypatch.setattr(pdfmetrics, "getRegisteredFontNames", lambda: [])
+    monkeypatch.setattr(ttfonts, "TTFont", damaged)
+    assert export_utils._register_unicode_fonts() == ("Helvetica", "Helvetica-Bold")
+    assert "falls back to Helvetica" in caplog.text
