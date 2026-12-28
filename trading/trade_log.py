@@ -6,7 +6,7 @@ and every order execution attempt (successful or not). This is what
 risk_manager's daily trade-count limit reads from, and what you'd review to
 answer "what did this thing actually do" after the fact.
 
-Concurrency (P1 reliability sprint): ``_LOG_LOCK`` serialises every append
+Concurrency: ``_LOG_LOCK`` serialises every append
 and every read pass in this process, so rows never interleave, the header is
 created exactly once, and the daily-trade count never sees a half-written row.
 It is a LEAF lock: nothing else is acquired while holding it (callers holding
