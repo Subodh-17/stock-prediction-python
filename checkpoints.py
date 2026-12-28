@@ -366,6 +366,8 @@ def load_checkpoint(name: str, *, ticker: str, lookback: int = None, target_mode
         if want and (not os.path.exists(path) or _sha256_file(path) != want):
             integrity_problems.append(f"{fname} does not match its recorded hash (corrupted, truncated or swapped)")
 
+    import _native_preload
+    _native_preload.preload()   # must run before TensorFlow is imported
     import tensorflow as tf
     from models.lstm_model import LSTMPredictor
 
