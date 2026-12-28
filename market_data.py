@@ -567,11 +567,6 @@ def _extract_http_statuses(text: str) -> List[int]:
     return out
 
 
-def _extract_http_status(text: str) -> Optional[int]:
-    statuses = _extract_http_statuses(text)
-    return statuses[0] if statuses else None
-
-
 # yfinance 1.7's history() swallows transport exceptions (timeouts, resets, non-JSON 5xx pages) when
 # hide_exceptions is on (its default) and then logs only this generic text. Yahoo's own explicit chart error
 # replaces it with Yahoo's reason ("No data found, symbol may be delisted"), so the generic text alone does not
