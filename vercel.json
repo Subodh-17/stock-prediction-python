@@ -36,6 +36,31 @@
       "dest": "/demo/$1"
     },
     {
+      "src": "^/wake/(.+)$",
+      "headers": {
+        "Cache-Control": "public, max-age=0, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+      },
+      "dest": "/wake/$1"
+    },
+    {
+      "src": "^/(?!api/|export/).*$",
+      "methods": ["GET"],
+      "has": [{ "type": "header", "key": "sec-fetch-dest", "value": "document" }],
+      "missing": [{ "type": "cookie", "key": "server_awake" }],
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+      },
+      "dest": "/wake/index.html"
+    },
+    {
       "src": "^/(.*)$",
       "dest": "https://stock-prediction-python-api-wxbu.onrender.com/$1"
     }
