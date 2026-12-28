@@ -10,6 +10,7 @@ return raw bytes ready to send as a file download.
 import base64
 import csv
 import io
+import logging
 import os
 from datetime import datetime
 from xml.sax.saxutils import escape
@@ -93,9 +94,9 @@ def _fmt_cell(value, spec: str, suffix: str = "") -> str:
 
 def _register_unicode_fonts() -> tuple[str, str]:
     """Registers DejaVuSans (regular + bold) from matplotlib if available so glyphs
-    such as '?' (U+20B9) render in PDFs. Falls back to built-in Helvetica otherwise."""
+    such as '₹' (U+20B9) render in PDFs. Falls back to built-in Helvetica otherwise."""
     from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfbase.ttfonts import TTFError, TTFont
 
     reg_name, bold_name = "DejaVuSans", "DejaVuSans-Bold"
     if reg_name in pdfmetrics.getRegisteredFontNames() and bold_name in pdfmetrics.getRegisteredFontNames():
@@ -110,13 +111,13 @@ def _register_unicode_fonts() -> tuple[str, str]:
             pdfmetrics.registerFont(TTFont(bold_name, bold_path))
             pdfmetrics.registerFontFamily(reg_name, normal=reg_name, bold=bold_name, italic=reg_name, boldItalic=bold_name)
             return reg_name, bold_name
-    except (ImportError, OSError):
-        pass
+    except (ImportError, OSError, TTFError) as e:  # TTFError: a damaged font file must not cost the user the report
+        logging.getLogger(__name__).warning("PDF export falls back to Helvetica, amounts show INR: %s", e)
     return "Helvetica", "Helvetica-Bold"
 
 
 def _pdf_text(text: object, has_unicode_font: bool) -> str:
-    """Escapes XML entities and substitutes 'INR ' for '?' only when using Helvetica."""
+    """Escapes XML entities and substitutes 'INR ' for '₹' only when using Helvetica."""
     raw = str(text)
     if not has_unicode_font:
         raw = raw.replace("\u20b9", "INR ")
