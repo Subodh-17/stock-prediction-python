@@ -11,14 +11,7 @@ import base64
 import csv
 import io
 from datetime import datetime
-
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.units import inch
-from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak,
-)
+from xml.sax.saxutils import escape
 
 
 def _fmt(value, spec: str = ".4f") -> str:
@@ -85,8 +78,22 @@ def build_csv(result: dict) -> str:
     return buf.getvalue()
 
 
+def _fmt_cell(value, spec: str, suffix: str = "") -> str:
+    """Formats a metric cell with an optional suffix, leaving 'n/a' bare."""
+    formatted = _fmt(value, spec)
+    return formatted if formatted == "n/a" else formatted + suffix
+
+
 def build_pdf(result: dict) -> bytes:
     """Returns PDF bytes: a one-page summary report plus the chart images."""
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.units import inch
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak,
+    )
+
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter,
                              topMargin=0.6 * inch, bottomMargin=0.6 * inch)
@@ -94,32 +101,34 @@ def build_pdf(result: dict) -> bytes:
     muted = ParagraphStyle("muted", parent=styles["Normal"], textColor=colors.grey, fontSize=9)
     story = []
 
-    story.append(Paragraph(f"Stock Prediction Report &mdash; {result['ticker']}", styles["Title"]))
+    ticker_safe = escape(str(result.get("ticker", "")))
+    story.append(Paragraph(f"Stock Prediction Report &mdash; {ticker_safe}", styles["Title"]))
     story.append(Paragraph(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}", muted))
     story.append(Spacer(1, 16))
 
     final = result["final_ensemble"]
-    signal = result["final_signal"]["action"]
+    signal_safe = escape(str(result["final_signal"].get("action", "")))
+    reasoning_safe = escape(str(result["final_signal"].get("reasoning", "")))
     story.append(Paragraph(
-        f"Current price: <b>{final['current_price']:.2f}</b> &nbsp;&nbsp; "
-        f"Predicted next: <b>{final['final_predicted_price']:.2f}</b> "
-        f"({final['predicted_pct_change']:+.2f}%) &nbsp;&nbsp; "
-        f"Signal: <b>{signal}</b>", styles["Normal"]))
+        f"Current price: <b>{_fmt(final.get('current_price'), '.2f')}</b> &nbsp;&nbsp; "
+        f"Predicted next: <b>{_fmt(final.get('final_predicted_price'), '.2f')}</b> "
+        f"({_fmt_cell(final.get('predicted_pct_change'), '+.2f', '%')}) &nbsp;&nbsp; "
+        f"Signal: <b>{signal_safe}</b>", styles["Normal"]))
     story.append(Spacer(1, 6))
-    story.append(Paragraph(result["final_signal"]["reasoning"], muted))
+    story.append(Paragraph(reasoning_safe, muted))
     story.append(Spacer(1, 16))
 
     story.append(Paragraph("Price Error &amp; Directional Accuracy", styles["Heading2"]))
     table_data = [["Metric", "Linear Regression", "LSTM"]]
-    for label, key, fmt in [
-        ("RMSE", "rmse", "{:.3f}"), ("MAE", "mae", "{:.3f}"),
-        ("R2 Score", "r2", "{:.3f}"), ("MAPE (%)", "mape", "{:.2f}%"),
-        ("Directional Accuracy (%)", "accuracy_pct", "{:.1f}%"),
+    for label, key, spec, suffix in [
+        ("RMSE", "rmse", ".3f", ""), ("MAE", "mae", ".3f", ""),
+        ("R2 Score", "r2", ".3f", ""), ("MAPE (%)", "mape", ".2f", "%"),
+        ("Directional Accuracy (%)", "accuracy_pct", ".1f", "%"),
     ]:
         table_data.append([
             label,
-            fmt.format(result["lr_eval"].get(key, float("nan"))),
-            fmt.format(result["lstm_eval"].get(key, float("nan"))),
+            _fmt_cell(result["lr_eval"].get(key), spec, suffix),
+            _fmt_cell(result["lstm_eval"].get(key), spec, suffix),
         ])
     t = Table(table_data, colWidths=[200, 150, 150])
     t.setStyle(TableStyle([

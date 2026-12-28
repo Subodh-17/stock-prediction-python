@@ -477,7 +477,7 @@ locally installed Chrome/Edge and skip when unavailable (`STOCK_E2E=0` disables 
   (`scripts/verify_providers.py` checks them with your own credentials).
 - The web app has one shared administrator login and one operator secret for live orders, not user accounts. Anyone who can
   reach a copy without sign-in can read your portfolio and notes, change them, and spend your AI budget. Sign-in is on
-  by default only in production (`FLASK_ENV=production` or `RENDER` set) and **off by default when you run it locally**. Do
+  by default only in production (`FLASK_ENV=production`, `RENDER`, or `VERCEL` set) and **off by default when you run it locally**. Do
   not expose a local copy beyond localhost unless `WEBAPP_AUTH_ENABLED=true` and `WEBAPP_ADMIN_PASSWORD_HASH` are set, or an
   authenticating reverse proxy is in front of it.
 

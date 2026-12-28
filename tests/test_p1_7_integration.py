@@ -360,18 +360,23 @@ def test_calibrated_pipeline_and_api_gating_semantics_and_strict_json(offline_ma
 
     m, c = offline_market, api_client
 
-    # 1. Pipeline directly: pass_rate == 1.0 (c=0.40) must make gated_accuracy match directional_accuracy
+    # 1. Pipeline directly: fixture bars lack held-out skill (beats_base_rate=False),
+    # so live effective gating_pass_rate must be 0.0 and gated_accuracy must be None,
+    # while conviction_pass_rate / conviction_gated_accuracy preserve the conviction-only stats.
     res = run_calibrated_ensemble_pipeline(df=m.bars, ticker="AAPL", conviction_threshold=0.40)
     oos = res["forecast"]["oos_test_metrics"]
-    assert oos["gating_pass_rate"] == pytest.approx(1.0)
-    assert oos["gated_accuracy"] == pytest.approx(oos["directional_accuracy"])
+    assert oos["beats_base_rate"] is False
+    assert oos["gating_pass_rate"] == pytest.approx(0.0)
+    assert oos["gated_accuracy"] is None
+    assert oos["conviction_pass_rate"] == pytest.approx(1.0)
+    assert oos["conviction_gated_accuracy"] == pytest.approx(oos["directional_accuracy"])
 
     ds = prepare_log_return_regression_data(
         m.bars, as_dataset=True, target_type=res["pipeline"].target_type, purge_gap=res["pipeline"].purge_gap
     )
     y_dir = compute_directional_targets(ds.y_test, threshold=res["pipeline"].threshold)
     expected_gstats = res["pipeline"].gated_.evaluate_gating(ds.X_test, y_dir)
-    assert oos["gated_accuracy"] == pytest.approx(expected_gstats["gated_accuracy"])
+    assert oos["conviction_gated_accuracy"] == pytest.approx(expected_gstats["gated_accuracy"])
     json.dumps(res["forecast"], allow_nan=False)
 
     # 2. HTTP endpoint with active gating (c=0.40)
@@ -382,8 +387,10 @@ def test_calibrated_pipeline_and_api_gating_semantics_and_strict_json(offline_ma
     d_active = json.loads(raw_active)
     json.dumps(d_active, allow_nan=False)
     m_active = d_active["oos_test_metrics"]
-    assert m_active["gating_pass_rate"] == pytest.approx(1.0)
-    assert m_active["gated_accuracy"] == pytest.approx(m_active["directional_accuracy"])
+    assert m_active["gating_pass_rate"] == pytest.approx(0.0)
+    assert m_active["gated_accuracy"] is None
+    assert m_active["conviction_pass_rate"] == pytest.approx(1.0)
+    assert m_active["conviction_gated_accuracy"] == pytest.approx(m_active["directional_accuracy"])
 
     # 3. HTTP endpoint with zero passing samples (c=0.95 -> pass_count == 0 -> null, never raw NaN)
     r_zero = _post(c, "/api/v2/forecast/calibrated", {"symbol": "AAPL", "period": "1y", "conviction_threshold": 0.95})
@@ -395,6 +402,8 @@ def test_calibrated_pipeline_and_api_gating_semantics_and_strict_json(offline_ma
     m_zero = d_zero["oos_test_metrics"]
     assert m_zero["gating_pass_rate"] == pytest.approx(0.0)
     assert m_zero["gated_accuracy"] is None
+    assert m_zero["conviction_pass_rate"] == pytest.approx(0.0)
+    assert m_zero["conviction_gated_accuracy"] is None
 
 
 def _signal_on(returns):
@@ -411,15 +420,24 @@ def test_a_signal_needs_held_out_skill():
         pattern[k] -= 0.7 * pattern[k - 1]
     random_walk, predictable = _signal_on(noise), _signal_on(pattern)
     assert random_walk["predicted_signal"] == 0 and random_walk["gate_reason"] == "no_held_out_skill"
+    assert random_walk["oos_test_metrics"]["gating_pass_rate"] == pytest.approx(0.0)
+    assert random_walk["oos_test_metrics"]["gated_accuracy"] is None
     assert predictable["oos_test_metrics"]["beats_base_rate"] and predictable["predicted_signal"] != 0
+    assert predictable["oos_test_metrics"]["gating_pass_rate"] == pytest.approx(
+        predictable["oos_test_metrics"]["conviction_pass_rate"]
+    )
+    assert predictable["oos_test_metrics"]["gated_accuracy"] == pytest.approx(
+        predictable["oos_test_metrics"]["conviction_gated_accuracy"]
+    )
 
 
 def test_checkpoint_load_preserves_beats_base_rate_bool(tmp_path):
-    from models.calibrated_pipeline import CalibratedEnsemblePipeline
+    from models.calibrated_pipeline import CalibratedEnsemblePipeline, compute_feature_schema_hash
     from sklearn.linear_model import LogisticRegression, Ridge
 
     pipe = CalibratedEnsemblePipeline(target_type="close_to_close")
     pipe.feature_names_ = ["f0"]
+    pipe.feature_hash_ = compute_feature_schema_hash(pipe.feature_names_)
     pipe.oos_evaluation_ = {
         "test_sample_count": 120,
         "beats_base_rate": True,
@@ -441,3 +459,102 @@ def test_checkpoint_load_preserves_beats_base_rate_bool(tmp_path):
     pipe.save(str(ckpt_false))
     reloaded_false = CalibratedEnsemblePipeline.load(str(ckpt_false))
     assert reloaded_false.oos_evaluation_["beats_base_rate"] is False
+
+
+def test_checkpoint_tampered_feature_hash_rejected(tmp_path, synthetic_ohlcv_df):
+    import joblib
+
+    pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
+    pipe.fit(synthetic_ohlcv_df, ticker="HASH_CHECK")
+    ckpt = tmp_path / "tampered.joblib"
+    pipe.save(str(ckpt))
+
+    payload = joblib.load(str(ckpt))
+    payload["feature_hash"] = "0000000000000000"
+    joblib.dump(payload, str(ckpt))
+
+    with pytest.raises(ValueError, match="Feature schema hash mismatch"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+
+def test_checkpoint_hmac_verification(tmp_path, monkeypatch, synthetic_ohlcv_df):
+    import joblib
+    from models.calibrated_pipeline import _SIGNED_ENVELOPE_MAGIC, _SIGNED_DIGEST_LEN
+
+    pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
+    pipe.fit(synthetic_ohlcv_df, ticker="HMAC_CHECK")
+    ckpt = tmp_path / "signed.joblib"
+
+    # Short HMAC key must be rejected on save
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "short-key")
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        pipe.save(str(ckpt))
+
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
+    pipe.save(str(ckpt))
+    reloaded = CalibratedEnsemblePipeline.load(str(ckpt))
+    assert reloaded.fitted_ is True
+
+    # Short key rejected on load too, without calling joblib.load
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr(joblib, "load", _must_not_run)
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "short-key")
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Restore valid key while keeping joblib.load poisoned
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
+    valid_raw = ckpt.read_bytes()
+    header_len = len(_SIGNED_ENVELOPE_MAGIC) + _SIGNED_DIGEST_LEN
+    assert valid_raw.startswith(_SIGNED_ENVELOPE_MAGIC)
+
+    # Flipping 1 byte inside signed payload must fail BEFORE joblib.load runs
+    tampered_payload = bytearray(valid_raw)
+    tampered_payload[header_len] ^= 0xFF
+    ckpt.write_bytes(bytes(tampered_payload))
+    with pytest.raises(ValueError, match="HMAC-SHA256 verification failed"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Tampered signature byte must fail BEFORE joblib.load runs
+    tampered_sig = bytearray(valid_raw)
+    tampered_sig[len(_SIGNED_ENVELOPE_MAGIC)] ^= 0xFF
+    ckpt.write_bytes(bytes(tampered_sig))
+    with pytest.raises(ValueError, match="HMAC-SHA256 verification failed"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Forged unsigned pickle header must fail BEFORE joblib.load runs
+    ckpt.write_bytes(b"\x80\x04\x95\x05\x00\x00\x00\x00\x00\x00\x00}\x94.")
+    with pytest.raises(ValueError, match="Unsigned pipeline checkpoint rejected"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Truncated signed envelope must fail BEFORE joblib.load runs
+    ckpt.write_bytes(_SIGNED_ENVELOPE_MAGIC + b"\x00" * _SIGNED_DIGEST_LEN)
+    with pytest.raises(ValueError, match="Malformed signed pipeline checkpoint envelope"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Wrong key must fail closed BEFORE joblib.load runs
+    ckpt.write_bytes(valid_raw)
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "different-secret-key-32-bytes-xx")
+    with pytest.raises(ValueError, match="HMAC-SHA256 verification failed"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Missing key must fail closed on signed checkpoint BEFORE joblib.load runs
+    monkeypatch.delenv("CAL_PIPELINE_HMAC_KEY", raising=False)
+    with pytest.raises(ValueError, match="requires CAL_PIPELINE_HMAC_KEY"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Unsigned checkpoint must fail closed when key is configured BEFORE joblib.load runs
+    unsigned_ckpt = tmp_path / "unsigned.joblib"
+    pipe.save(str(unsigned_ckpt))
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
+    with pytest.raises(ValueError, match="Unsigned pipeline checkpoint rejected"):
+        CalibratedEnsemblePipeline.load(str(unsigned_ckpt))
+
+
+def test_predict_live_currency_defaults_to_unknown_and_accepts_override(synthetic_ohlcv_df):
+    pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
+    pipe.fit(synthetic_ohlcv_df, ticker="INFY.NS")
+    assert pipe.predict_live(synthetic_ohlcv_df)["currency"] == "UNKNOWN"
+    assert pipe.predict_live(synthetic_ohlcv_df, currency="INR")["currency"] == "INR"
