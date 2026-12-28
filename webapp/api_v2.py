@@ -448,7 +448,7 @@ def chart_compare():
     return jsonify(chart_data.build_comparison(raw, bench, tf, rng))
 
 
-# ---------------------------------------------------------------- watchlists (Sprint 3; persisted server-side)
+# ---------------------------------------------------------------- watchlists (persisted server-side)
 WATCHLIST_WRITE_RPM = 120          # per client IP; edits are cheap but each one rewrites the file
 _MAX_JSON_BYTES = 16 * 1024
 
@@ -604,7 +604,7 @@ def watchlists_remove_symbol(wid, symbol):
     return jsonify(watchlists.remove_symbol(wid, symbol, _revision_param(request.args.get("revision"))))
 
 
-# ---------------------------------------------------------------- screener (Sprint 3; read-only market data)
+# ---------------------------------------------------------------- screener (read-only market data)
 @bp.get("/screener/capabilities")
 def screener_capabilities():
     return jsonify(screener.capabilities())
@@ -643,7 +643,7 @@ def screener_result_csv():
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"})
 
 
-# ---------------------------------------------------------------- screener presets (Sprint 4)
+# ---------------------------------------------------------------- screener presets
 _PRESET_WRITE = {"write": True, "bucket": "preset_write"}
 
 
@@ -698,7 +698,7 @@ def presets_duplicate(pid):
     return jsonify(screener_presets.duplicate(pid, _json_body({"name"}).get("name"))), 201
 
 
-# ---------------------------------------------------------------- watchlist alerts (Sprint 4; read-only, never trades)
+# ---------------------------------------------------------------- watchlist alerts (read-only, never trades)
 _ALERT_WRITE = {"write": True, "bucket": "alert_write"}
 
 
@@ -774,7 +774,7 @@ def alerts_rearm(aid):
     return jsonify(alerts.rearm(aid, _revision_param(_json_body({"revision"}).get("revision"))))
 
 
-# ---------------------------------------------------------------- workstation storage & backup (Sprint 4 & Sprint 7 v2)
+# ---------------------------------------------------------------- workstation storage & backup
 _BACKUP_MAX_BYTES = portfolio_backup.MAX_BACKUP_BYTES
 
 
@@ -832,7 +832,7 @@ def workstation_restore():
     return jsonify(res), status
 
 
-# ---------------------------------------------------------------- research workspace (Sprint 6; never trades)
+# ---------------------------------------------------------------- research workspace (never trades)
 # Notes, theses and snapshots are the user's own records (research_store, local JSON document). Fundamentals and
 # technical context are read-only provider data. Nothing here constructs a broker, places an order or touches the
 # paper portfolio.
@@ -1682,7 +1682,7 @@ def _broker():
 
 
 def _portfolio_snapshot_context():
-    """Return (broker, positions, meta) enforcing single-currency and usable-quote equity rules (V24-N2)."""
+    """Return (broker, positions, meta) enforcing single-currency and usable-quote equity rules."""
     import portfolio_analytics
     from trading.brokers.paper_broker import PaperBroker
     b = PaperBroker.read_only()
@@ -1805,7 +1805,7 @@ def portfolio_trade_log_csv():
                              "X-Content-Type-Options": "nosniff"})
 
 
-# ---------------------------------------------------------------- portfolio intelligence (Sprint 5; read-only)
+# ---------------------------------------------------------------- portfolio intelligence (read-only)
 @bp.get("/portfolio/analytics")
 def portfolio_analytics_route():
     """Read-only analytics of the paper portfolio. Never creates or changes the portfolio, never places orders.

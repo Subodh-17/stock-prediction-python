@@ -1,5 +1,5 @@
 """
-research_store.py -- the user's own research: notes, structured investment theses and saved snapshots (Sprint 6).
+research_store.py -- the user's own research: notes, structured investment theses and saved snapshots.
 
 Everything here is USER-ENTERED content (opinions, plans, citations) plus explicit snapshots of what the provider returned
 at a stated time. Nothing is computed into a verdict: a thesis is never marked right or wrong by the system, and the

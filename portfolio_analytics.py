@@ -1,5 +1,5 @@
 """
-portfolio_analytics.py -- read-only Portfolio Intelligence for the PAPER portfolio (Sprint 5).
+portfolio_analytics.py -- read-only Portfolio Intelligence for the PAPER portfolio.
 
 Nothing here writes anything: the paper portfolio file is parsed directly (a PaperBroker is never constructed, because its
 constructor creates a missing portfolio file), the trade log is only read, and no order, broker or AI code is imported.

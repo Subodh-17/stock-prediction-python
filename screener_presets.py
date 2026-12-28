@@ -1,5 +1,5 @@
 """
-screener_presets.py -- saved Market Screener configurations (Sprint 4).
+screener_presets.py -- saved Market Screener configurations.
 
 A preset stores WHAT to scan and HOW to show it -- universe, custom symbols, filters, sort -- never scan results.
 Stored in one JSON document (config.SCREENER_PRESETS_PATH) through json_store (atomic, locked, .bak, recoverable).

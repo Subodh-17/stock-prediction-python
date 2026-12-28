@@ -38,7 +38,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
         (and, when requested: walk_forward_lr, walk_forward_lstm)
 
     `walk_forward`: also run expanding-window walk-forward validation for
-    both models (Phase 2 requirement). This is additional to, and does not
+    both models. This is additional to, and does not
     replace, the single train/test split evaluation above -- it costs extra
     runtime (retrains the LSTM a few more times), so it's opt-in.
 

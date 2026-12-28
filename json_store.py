@@ -1,10 +1,10 @@
 """
-json_store.py -- small, durable-as-the-disk JSON document stores for single-user workstation state (Sprint 4).
+json_store.py -- small, durable-as-the-disk JSON document stores for single-user workstation state.
 
 Used by watchlists.py, screener_presets.py and alerts.py. One JSON document per store; the path comes from configuration
 only (never from a request).
 
-Guarantees (unchanged from the Sprint 3 watchlist store, now shared):
+Guarantees (unchanged from the earlier watchlist store, now shared):
   * Writes are read-modify-write under a per-store process lock AND an OS lock on `<file>.lock`, so threads and
     processes on one host never interleave or lose an update.
   * Atomic replace: temp file in the same directory, fsync, os.replace; the previous document is kept as `<file>.bak`.
