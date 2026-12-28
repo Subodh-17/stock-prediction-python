@@ -1051,7 +1051,7 @@ body.drawer-open { overflow: hidden; }
   .hero-px { font-size: 24px; }
 }
 
-/* ─── Shell foundation (UX sprint 1): status, tape, keyboard, focus ─────── */
+/* ─── Shell foundation: status, tape, keyboard, focus ─────── */
 /* Brand dot follows the measured API state (class set by ws.js renderSysStrip); no pulse until the API answers. */
 .status-dot { background: var(--dim); box-shadow: none; animation: none; }
 .status-dot.ok-label { background: var(--gain); box-shadow: 0 0 8px var(--gain); animation: pulse 2.5s ease-in-out infinite; }
@@ -1169,7 +1169,7 @@ kbd {
 .kbd-sub { text-align: left; color: var(--mut); font-weight: 600; padding-top: 8px; }
 @media (max-width: 860px) { .pc-actions { margin-left: 0; } .pc-iname { min-width: 0; } }
 
-/* ─── Sprint 3: watchlists & screener ──────────────────────────────────── */
+/* ─── Watchlists & screener ──────────────────────────────────── */
 .wn { color: var(--warn); }
 .minw0 { min-width: 0; }   /* grid item may shrink below its table's width; the table scrolls inside .tw instead */
 .wl-msg { min-height: 1.3em; font-size: 12px; margin-top: 4px; }
@@ -1228,7 +1228,7 @@ details.scr-grp[open] > .scr-sum::after { transform: rotate(90deg); }
 @media (max-width: 1160px) { .scr-grp.wide .scr-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 860px) { .scr-cta-bar { position: static; } .scr-grp.wide { grid-column: auto; } .scr-fields, .scr-grp.wide .scr-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* ─── Sprint 4: alerts, screener presets, export, backup ──────────────── */
+/* ─── Alerts, screener presets, export, backup ──────────────── */
 .al-form .al-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px 12px; align-items: start; }
 .al-grid .inp, .al-grid .sel { width: 100%; min-width: 0; }
 .al-fld-wide { grid-column: span 2; }
@@ -1264,7 +1264,7 @@ span.row[hidden], .al-acts[hidden] { display: none; }
 @media (max-width: 860px) { .scr-presets .sel, .scr-presets .inp { width: 100%; min-width: 0; } .scr-presets .fld { flex: 1 1 100%; } }
 .c12.minw0 > .pan + .pan, .c12.minw0 > .note + .pan { margin-top: 14px; }
 
-/* ─── Sprint 5: portfolio intelligence ─────────────────────────────────── */
+/* ─── Portfolio intelligence ─────────────────────────────────── */
 .pi-bar { align-items: flex-end; margin-bottom: 10px; }
 .pi-status { font-size: 12px; align-self: center; }
 .pi-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
@@ -1289,7 +1289,7 @@ span.row[hidden], .al-acts[hidden] { display: none; }
 .pi-foot { font-size: 12px; }
 @media (max-width: 860px) { .pi-defs { grid-template-columns: minmax(0, 1fr); } .pi-barrow { grid-template-columns: minmax(60px, 90px) minmax(0, 1fr) 56px; } }
 
-/* ─── Sprint 6: research workspace ─────────────────────────────────────── */
+/* ─── Research workspace ─────────────────────────────────────── */
 .rw-symform { align-items: center; gap: 6px 10px; margin-bottom: 10px; padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
 .rw-symform .inp { width: min(170px, 100%); }
 .rw-ctx-label { font-size: 12px; margin-right: auto; }

@@ -9,7 +9,7 @@ State (cash + holdings) persists to a local JSON file between runs, so you
 can track a simulated portfolio over multiple days/predictions the same way
 you would a real one.
 
-Concurrency & persistence (P1 reliability sprint)
+Concurrency & persistence
 -------------------------------------------------
 The web app runs one process with several threads, and every request builds
 its own PaperBroker. To keep those instances from overwriting each other:

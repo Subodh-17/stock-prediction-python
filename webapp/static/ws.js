@@ -1344,7 +1344,7 @@ function newsList(n) {
   return out;
 }
 
-/* ---------------------------------------------------------------- watchlists & screener (Sprint 3) */
+/* ---------------------------------------------------------------- watchlists & screener */
 // Watchlists live on the server (/api/v2/watchlists, one local file). Edits that could overwrite another tab's change
 // send the revision they were based on (409 = changed elsewhere). Screener and watchlist technicals come from completed
 // DAILY bars (historical); prices with a freshness badge come from /quotes. Nothing here is presented as real-time.
@@ -1858,7 +1858,7 @@ VIEWS.screener = async root => {
   else resBox.replaceChildren(empty('No scan yet', 'Choose a universe and filters, then press Scan. With no filters every symbol that has data is listed.'));
 };
 
-/* ---------------------------------------------------------------- alerts (Sprint 4) */
+/* ---------------------------------------------------------------- alerts */
 // Read-only condition alerts on completed daily bars. They are evaluated only on request (Evaluate now, or automatically
 // when this page opens and the last run is older than 15 minutes); there is no background loop, and nothing here can
 // place or change an order.
@@ -2650,7 +2650,7 @@ async function drawPortfolio(body, done) {   // `done`: a message to show above 
   } catch (e) { body.replaceChildren(done || '', errBox(e, () => drawPortfolio(body, done))); }   // a filled order must not look like a failed one
 }
 
-/* ---------------------------------------------------------------- portfolio intelligence (Sprint 5) */
+/* ---------------------------------------------------------------- portfolio intelligence */
 // Read-only analytics of the PAPER portfolio from GET /api/v2/portfolio/analytics (one request per load; the server
 // caches identical requests for 60 s). Every unavailable figure is shown as "—" with its reason, never as zero.
 const PI_TABS = [['overview', 'Overview'], ['allocation', 'Allocation'], ['risk', 'Risk'], ['benchmark', 'Benchmark'], ['performance', 'Performance'], ['method', 'Methodology']];
@@ -2847,7 +2847,7 @@ VIEWS.intelligence = async root => {
   load();
 };
 
-/* ---------------------------------------------------------------- research workspace (Sprint 6) */
+/* ---------------------------------------------------------------- research workspace */
 // Two kinds of content, always labelled apart: PROVIDER DATA (fundamentals, technical context; read-only, with period,
 // basis, source and retrieval time) and YOUR RESEARCH (notes, theses, snapshots; user-entered, stored on this server).
 // Nothing here ranks, scores or recommends, and nothing can place an order.
@@ -3617,7 +3617,7 @@ async function restoreSavedForecast() {   // restore this tab's last forecast af
     const nowAj = getActiveJob();
     if (mySeq !== _forecastRestoreSeq || isSignedOut() || S.symbol !== reqSym || (nowAj && nowAj.symbol === reqSym)) return;
     S.forecast = fc; S.fkey = reqKey; _forecastRestoredKey = reqKey;
-    // Redraw only views that read S.forecast or S.fkey: redrawing any other view wipes a form already in use (V24-N1).
+    // Redraw only views that read S.forecast or S.fkey: redrawing any other view wipes a form already in use.
     if (FORECAST_VIEWS.has(cur())) render();
   } catch (e) {
     const nowAj = getActiveJob();
