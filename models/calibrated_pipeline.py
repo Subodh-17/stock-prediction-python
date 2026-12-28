@@ -65,6 +65,9 @@ _logger = logging_utils.get_logger("calibrated_pipeline")
 DEFAULT_CONVICTION_THRESHOLD = 0.40
 DEFAULT_TARGET_TYPE = TARGET_OPEN_TO_OPEN
 DEFAULT_EXECUTION_MODE = "next_open"
+_SIGNED_ENVELOPE_MAGIC = b"CALP_HMAC_V1\x00\x00\x00\x00"  # 16-byte raw header
+_SIGNED_DIGEST_LEN = 32  # SHA-256 digest size in bytes
+_MIN_HMAC_KEY_LEN = 16
 
 
 def _finite_float_or_none(value: Any) -> Optional[float]:
@@ -488,16 +491,18 @@ class CalibratedEnsemblePipeline:
         }
         hmac_key = os.getenv("CAL_PIPELINE_HMAC_KEY", "").strip()
         if hmac_key:
+            if len(hmac_key) < _MIN_HMAC_KEY_LEN:
+                raise ValueError(
+                    f"CAL_PIPELINE_HMAC_KEY must be at least {_MIN_HMAC_KEY_LEN} characters long."
+                )
             buf = io.BytesIO()
             joblib.dump(payload, buf, compress=3)
             payload_bytes = buf.getvalue()
-            sig = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
-            envelope = {
-                "_format": "cal_pipeline_signed_v1",
-                "payload_bytes": payload_bytes,
-                "hmac_sha256": sig,
-            }
-            joblib.dump(envelope, filepath, compress=0)
+            digest = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+            with open(filepath, "wb") as f:
+                f.write(_SIGNED_ENVELOPE_MAGIC)
+                f.write(digest)
+                f.write(payload_bytes)
         else:
             _logger.warning(
                 "CAL_PIPELINE_HMAC_KEY is not configured; saving %s with feature_hash only (no HMAC signature).",
@@ -510,46 +515,50 @@ class CalibratedEnsemblePipeline:
     @classmethod
     def load(cls, filepath: str, expected_target_type: Optional[str] = None) -> CalibratedEnsemblePipeline:
         """
-        Loads and validates a serialized pipeline, verifying feature schema hash,
-        optional HMAC-SHA256 signature (when CAL_PIPELINE_HMAC_KEY is set), and
-        target provenance.
+        Loads and validates a serialized pipeline, verifying HMAC-SHA256 signature
+        before deserialization (when CAL_PIPELINE_HMAC_KEY is set), feature schema
+        hash, and target provenance.
         """
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Pipeline checkpoint file not found: {filepath}")
 
-        try:
-            loaded_obj = joblib.load(filepath)
-        except Exception as e:
-            raise ValueError(f"Failed to deserialize pipeline checkpoint: {e}") from e
-
-        if not isinstance(loaded_obj, dict):
-            raise ValueError("Invalid pipeline checkpoint payload: expected dict.")
+        with open(filepath, "rb") as f:
+            raw = f.read()
 
         hmac_key = os.getenv("CAL_PIPELINE_HMAC_KEY", "").strip()
-        if loaded_obj.get("_format") == "cal_pipeline_signed_v1":
-            if not hmac_key:
+        if hmac_key:
+            if len(hmac_key) < _MIN_HMAC_KEY_LEN:
                 raise ValueError(
-                    "Signed pipeline checkpoint requires CAL_PIPELINE_HMAC_KEY to verify HMAC-SHA256 signature."
+                    f"CAL_PIPELINE_HMAC_KEY must be at least {_MIN_HMAC_KEY_LEN} characters long."
                 )
-            payload_bytes = loaded_obj.get("payload_bytes")
-            saved_sig = loaded_obj.get("hmac_sha256")
-            if not isinstance(payload_bytes, (bytes, bytearray)) or not isinstance(saved_sig, str):
+            if not raw.startswith(_SIGNED_ENVELOPE_MAGIC):
+                raise ValueError(
+                    "Unsigned pipeline checkpoint rejected because CAL_PIPELINE_HMAC_KEY is configured."
+                )
+            header_len = len(_SIGNED_ENVELOPE_MAGIC) + _SIGNED_DIGEST_LEN
+            if len(raw) <= header_len:
                 raise ValueError("Malformed signed pipeline checkpoint envelope.")
-            expected_sig = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(saved_sig, expected_sig):
+            actual_sig = raw[len(_SIGNED_ENVELOPE_MAGIC):header_len]
+            payload_bytes = raw[header_len:]
+            expected_sig = hmac.new(hmac_key.encode("utf-8"), payload_bytes, hashlib.sha256).digest()
+            if not hmac.compare_digest(actual_sig, expected_sig):
                 raise ValueError("Pipeline checkpoint HMAC-SHA256 verification failed.")
             try:
                 payload = joblib.load(io.BytesIO(payload_bytes))
             except Exception as e:
                 raise ValueError(f"Failed to deserialize verified pipeline payload: {e}") from e
-            if not isinstance(payload, dict):
-                raise ValueError("Invalid verified pipeline checkpoint payload: expected dict.")
-        elif hmac_key:
-            raise ValueError(
-                "Unsigned pipeline checkpoint rejected because CAL_PIPELINE_HMAC_KEY is configured."
-            )
         else:
-            payload = loaded_obj
+            if raw.startswith(_SIGNED_ENVELOPE_MAGIC):
+                raise ValueError(
+                    "Signed pipeline checkpoint requires CAL_PIPELINE_HMAC_KEY to verify HMAC-SHA256 signature."
+                )
+            try:
+                payload = joblib.load(io.BytesIO(raw))
+            except Exception as e:
+                raise ValueError(f"Failed to deserialize pipeline checkpoint: {e}") from e
+
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid pipeline checkpoint payload: expected dict.")
 
         saved_feature_names = payload.get("feature_names")
         if not saved_feature_names or not isinstance(saved_feature_names, (list, tuple)):

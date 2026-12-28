@@ -479,35 +479,73 @@ def test_checkpoint_tampered_feature_hash_rejected(tmp_path, synthetic_ohlcv_df)
 
 def test_checkpoint_hmac_verification(tmp_path, monkeypatch, synthetic_ohlcv_df):
     import joblib
+    from models.calibrated_pipeline import _SIGNED_ENVELOPE_MAGIC, _SIGNED_DIGEST_LEN
 
     pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
     pipe.fit(synthetic_ohlcv_df, ticker="HMAC_CHECK")
     ckpt = tmp_path / "signed.joblib"
+
+    # Short HMAC key must be rejected on save
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "short-key")
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        pipe.save(str(ckpt))
 
     monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
     pipe.save(str(ckpt))
     reloaded = CalibratedEnsemblePipeline.load(str(ckpt))
     assert reloaded.fitted_ is True
 
-    # Tampered signature must fail closed
-    env = joblib.load(str(ckpt))
-    env["hmac_sha256"] = "0" * 64
-    joblib.dump(env, str(ckpt))
+    # Short key rejected on load too, without calling joblib.load
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr(joblib, "load", _must_not_run)
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "short-key")
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Restore valid key while keeping joblib.load poisoned
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
+    valid_raw = ckpt.read_bytes()
+    header_len = len(_SIGNED_ENVELOPE_MAGIC) + _SIGNED_DIGEST_LEN
+    assert valid_raw.startswith(_SIGNED_ENVELOPE_MAGIC)
+
+    # Flipping 1 byte inside signed payload must fail BEFORE joblib.load runs
+    tampered_payload = bytearray(valid_raw)
+    tampered_payload[header_len] ^= 0xFF
+    ckpt.write_bytes(bytes(tampered_payload))
     with pytest.raises(ValueError, match="HMAC-SHA256 verification failed"):
         CalibratedEnsemblePipeline.load(str(ckpt))
 
-    # Wrong key must fail closed
-    pipe.save(str(ckpt))
+    # Tampered signature byte must fail BEFORE joblib.load runs
+    tampered_sig = bytearray(valid_raw)
+    tampered_sig[len(_SIGNED_ENVELOPE_MAGIC)] ^= 0xFF
+    ckpt.write_bytes(bytes(tampered_sig))
+    with pytest.raises(ValueError, match="HMAC-SHA256 verification failed"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Forged unsigned pickle header must fail BEFORE joblib.load runs
+    ckpt.write_bytes(b"\x80\x04\x95\x05\x00\x00\x00\x00\x00\x00\x00}\x94.")
+    with pytest.raises(ValueError, match="Unsigned pipeline checkpoint rejected"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Truncated signed envelope must fail BEFORE joblib.load runs
+    ckpt.write_bytes(_SIGNED_ENVELOPE_MAGIC + b"\x00" * _SIGNED_DIGEST_LEN)
+    with pytest.raises(ValueError, match="Malformed signed pipeline checkpoint envelope"):
+        CalibratedEnsemblePipeline.load(str(ckpt))
+
+    # Wrong key must fail closed BEFORE joblib.load runs
+    ckpt.write_bytes(valid_raw)
     monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "different-secret-key-32-bytes-xx")
     with pytest.raises(ValueError, match="HMAC-SHA256 verification failed"):
         CalibratedEnsemblePipeline.load(str(ckpt))
 
-    # Missing key must fail closed on signed checkpoint
+    # Missing key must fail closed on signed checkpoint BEFORE joblib.load runs
     monkeypatch.delenv("CAL_PIPELINE_HMAC_KEY", raising=False)
     with pytest.raises(ValueError, match="requires CAL_PIPELINE_HMAC_KEY"):
         CalibratedEnsemblePipeline.load(str(ckpt))
 
-    # Unsigned checkpoint must fail closed when key is configured
+    # Unsigned checkpoint must fail closed when key is configured BEFORE joblib.load runs
     unsigned_ckpt = tmp_path / "unsigned.joblib"
     pipe.save(str(unsigned_ckpt))
     monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "unit-test-secret-key-32-bytes-ok")
