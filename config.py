@@ -451,11 +451,15 @@ DROP_OPEN_SESSION_BAR = os.getenv("DROP_OPEN_SESSION_BAR", "true").lower() != "f
 
 # V19: warm TensorFlow/LSTM tracing in a background thread when the web server starts (the first forecast otherwise pays it).
 # Runtime environment helpers (evaluated dynamically so tests and WSGI checks stay consistent)
+def is_hosted_env(env=None) -> bool:
+    e = os.environ if env is None else env
+    return any((e.get(k) or "").strip().lower() not in ("", "false", "0", "no") for k in ("RENDER", "VERCEL"))
+
+
 def is_production(env=None) -> bool:
     e = os.environ if env is None else env
     flask_prod = (e.get("FLASK_ENV") or "").strip().lower() == "production"
-    hosted = any((e.get(k) or "").strip().lower() not in ("", "false", "0", "no") for k in ("RENDER", "VERCEL"))
-    return flask_prod or hosted
+    return flask_prod or is_hosted_env(e)
 
 
 def is_auth_enabled_in_env(env=None) -> bool:

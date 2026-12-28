@@ -18,20 +18,23 @@ jobs:
   check:
     name: Backend liveness probe
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Check backend liveness (Stock Prediction Python)
         env:
           TARGET_URL: https://stock-prediction-python-api-wxbu.onrender.com/api/health
         run: |
           set -u
+          started_at=$(date +%s)
           attempt=1
-          max_attempts=2
+          max_attempts=4
+          backoffs=(15 25 35)
           code="000"
           time_s="0"
           curl_rc=0
+          history=""
           while [ "$attempt" -le "$max_attempts" ]; do
-            if out=$(curl -sS -D headers.txt -o body.txt -w '%{http_code} %{time_total}' --max-time 90 "$TARGET_URL"); then
+            if out=$(curl -sS -D headers.txt -o body.txt -w '%{http_code} %{time_total}' --max-time 60 "$TARGET_URL"); then
               curl_rc=0
             else
               curl_rc=$?
@@ -40,24 +43,27 @@ jobs:
             time_s=$(echo "$out" | awk '{print $2}')
             [ -z "$code" ] && code="000"
             [ -z "$time_s" ] && time_s="0"
-            echo "Attempt $attempt/$max_attempts: HTTP=$code time=${time_s}s"
+            history="${history}${history:+, }#${attempt}:HTTP=${code}(${time_s}s)"
+            echo "Attempt $attempt/$max_attempts: HTTP=$code time=${time_s}s curl_rc=$curl_rc"
             if [ "$code" = "200" ]; then
               break
             fi
-            if [ "$attempt" -lt "$max_attempts" ] && { [ "$code" = "502" ] || [ "$code" = "000" ]; }; then
-              echo "Transient wakeup/connect response (HTTP $code); retrying once in 15s..."
-              sleep 15
+            if [ "$attempt" -lt "$max_attempts" ] && { [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; }; then
+              wait_s="${backoffs[$((attempt - 1))]}"
+              echo "Transient wakeup/connect response (HTTP $code); retrying in ${wait_s}s..."
+              sleep "$wait_s"
             else
               break
             fi
             attempt=$((attempt + 1))
           done
+          elapsed_s=$(( $(date +%s) - started_at ))
 
           if [ "$code" = "200" ] && grep -q '"ok"' body.txt; then
-            echo "HEALTHY: backend liveness ok (HTTP 200, ${time_s}s). Does not trigger forecasts, cosmic jobs, or trading."
+            echo "HEALTHY: backend liveness ok (attempts=[${history}], total=${elapsed_s}s). Does not trigger forecasts, cosmic jobs, or trading."
           elif { [ "$code" = "429" ] || [ "$code" = "403" ]; } && { grep -qi '^cf-mitigated: challenge' headers.txt || grep -qi '^server:.*cloudflare' headers.txt || grep -qi 'Just a moment' body.txt; }; then
-            echo "::warning::INCONCLUSIVE: held back by Cloudflare/host challenge (HTTP $code, ${time_s}s), not confirmed up."
+            echo "::warning::INCONCLUSIVE: held back by Cloudflare/host challenge (attempts=[${history}], total=${elapsed_s}s), not confirmed up."
           else
-            echo "::error::FAILURE: backend liveness check failed (HTTP $code, ${time_s}s, curl_rc=$curl_rc)"
+            echo "::error::FAILURE: backend liveness check failed (final HTTP $code, curl_rc=$curl_rc, attempts=[${history}], total=${elapsed_s}s)"
             exit 1
           fi
