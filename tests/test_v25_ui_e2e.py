@@ -77,7 +77,7 @@ def test_the_cosmic_page_can_be_found_only_when_it_is_switched_on(page, monkeypa
         page.click("#nav-toggle")
     assert page.is_visible('.rail nav a[href="#/settings"]')
     assert page.is_visible('.rail nav a[href="#/cosmic"]') is on
-    assert page.get_by_text("ENTERTAINMENT", exact=True).is_visible() is on
+    assert page.get_by_text("Entertainment", exact=True).is_visible() is on
     if width == 390:
         page.click("#nav-close")
     page.keyboard.press("?")

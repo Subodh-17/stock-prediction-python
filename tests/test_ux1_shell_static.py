@@ -60,7 +60,7 @@ def test_tape_items_state_freshness_and_use_roving_tabindex():
     assert "h('button'" in body and "FRESH[q.freshness]" in body
     assert "'tick-half tick-dup', 'aria-hidden': 'true'" in body, "the marquee duplicate must be hidden from AT"
     assert "tabindex: dup ? '-1'" in body
-    assert "MIXED FRESHNESS" in body
+    assert "Mixed freshness" in body
 
 
 def test_tape_motion_can_be_stopped():
