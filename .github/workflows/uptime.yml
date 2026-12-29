@@ -26,29 +26,45 @@ jobs:
         run: |
           set -u
           started_at=$(date +%s)
-          attempts=0
-          # A sleeping Render server refuses the first requests at once (x-render-routing: no-deploy) and starts only when several come
-          # close together: tries 15 to 35 s apart never woke it, tries every few seconds do. No start within 150 s is a real failure.
-          while :; do
-            attempts=$((attempts + 1))
-            curl_rc=0
-            : > headers.txt; : > body.txt
-            out=$(curl -sS -D headers.txt -o body.txt -w '%{http_code} %{time_total}' --max-time 60 "$TARGET_URL") || curl_rc=$?
+          attempt=1
+          max_attempts=4
+          backoffs=(15 25 35)
+          code="000"
+          time_s="0"
+          curl_rc=0
+          history=""
+          while [ "$attempt" -le "$max_attempts" ]; do
+            if out=$(curl -sS -D headers.txt -o body.txt -w '%{http_code} %{time_total}' --max-time 60 "$TARGET_URL"); then
+              curl_rc=0
+            else
+              curl_rc=$?
+            fi
             code=$(echo "$out" | awk '{print $1}')
-            code=${code:-000}
-            host_says=$(grep -i '^x-render-routing:' headers.txt | tr -d '\r' | cut -d' ' -f2-)
-            elapsed_s=$(( $(date +%s) - started_at ))
-            echo "Attempt $attempts after ${elapsed_s}s: HTTP=$code curl_rc=$curl_rc host_says=${host_says:-nothing}"
-            case "$code" in 502|503|504|000) ;; *) break ;; esac
-            [ "$elapsed_s" -lt 150 ] || break
-            sleep 3
+            time_s=$(echo "$out" | awk '{print $2}')
+            [ -z "$code" ] && code="000"
+            [ -z "$time_s" ] && time_s="0"
+            history="${history}${history:+, }#${attempt}:HTTP=${code}(${time_s}s)"
+            host_says=$(grep -i '^x-render-routing:' headers.txt | tr -d '\r' | cut -d' ' -f2- || true)
+            echo "Attempt $attempt/$max_attempts: HTTP=$code time=${time_s}s curl_rc=$curl_rc host_says=${host_says:-nothing}"
+            if [ "$code" = "200" ]; then
+              break
+            fi
+            if [ "$attempt" -lt "$max_attempts" ] && { [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; }; then
+              wait_s="${backoffs[$((attempt - 1))]}"
+              echo "Transient wakeup/connect response (HTTP $code); retrying in ${wait_s}s..."
+              sleep "$wait_s"
+            else
+              break
+            fi
+            attempt=$((attempt + 1))
           done
+          elapsed_s=$(( $(date +%s) - started_at ))
 
           if [ "$code" = "200" ] && grep -q '"ok"' body.txt; then
-            echo "HEALTHY: backend liveness ok (attempts=$attempts, total=${elapsed_s}s). Does not trigger forecasts, cosmic jobs, or trading."
+            echo "HEALTHY: backend liveness ok (attempts=[${history}], total=${elapsed_s}s). Does not trigger forecasts, cosmic jobs, or trading."
           elif { [ "$code" = "429" ] || [ "$code" = "403" ]; } && { grep -qi '^cf-mitigated: challenge' headers.txt || grep -qi '^server:.*cloudflare' headers.txt || grep -qi 'Just a moment' body.txt; }; then
-            echo "::warning::INCONCLUSIVE: held back by Cloudflare/host challenge (attempts=$attempts, total=${elapsed_s}s), not confirmed up."
+            echo "::warning::INCONCLUSIVE: held back by Cloudflare/host challenge (attempts=[${history}], total=${elapsed_s}s), not confirmed up."
           else
-            echo "::error::FAILURE: backend liveness check failed (final HTTP $code, curl_rc=$curl_rc, host_says=${host_says:-nothing}, attempts=$attempts, total=${elapsed_s}s)"
+            echo "::error::FAILURE: backend liveness check failed (final HTTP $code, curl_rc=$curl_rc, host_says=${host_says:-nothing}, attempts=[${history}], total=${elapsed_s}s)"
             exit 1
           fi
