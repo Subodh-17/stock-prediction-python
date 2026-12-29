@@ -69,7 +69,6 @@ body {
 }
 
 .brand {
-    font-family: var(--mono);
     font-weight: 600;
     font-size: 1rem;
     color: var(--text);
@@ -77,11 +76,9 @@ body {
     letter-spacing: 0.02em;
 }
 .brand-mark { color: var(--accent); }
-.brand-dim { color: var(--text-muted); font-weight: 400; }
 
 .topbar-note {
-    font-family: var(--mono);
-    font-size: 0.82rem;
+    font-size: 0.88rem;
     color: var(--text-muted);
 }
 
@@ -411,15 +408,8 @@ tbody tr:hover { background: var(--row-hover, var(--accent-dim)); }
     font-size: 1.25rem;
     margin: 0;
 }
-.login-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--accent);
-    flex-shrink: 0;
-}
 .login-lede {
-    font-size: 0.88rem;
+    font-size: 0.95rem;
     margin-bottom: 20px;
 }
 .login-err {

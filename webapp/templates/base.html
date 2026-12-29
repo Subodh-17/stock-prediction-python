@@ -13,12 +13,12 @@
 <body>
 <header class="topbar">
     <a href="{{ url_for('index') }}" class="brand">
-        <span class="brand-mark">&#9642;</span> ENSEMBLE<span class="brand-dim">/terminal</span>
+        <span class="brand-mark" aria-hidden="true">&#9642;</span> Quant Workstation
     </a>
     <div class="topbar-right">
-        <span class="topbar-note">LR + LSTM + 5-model LLM panel &mdash; paper trading by default</span>
+        <span class="topbar-note">Research and paper trading</span>
         {% if request.endpoint != 'login' %}
-        <a href="{{ url_for('index') }}#/forecast" class="topbar-link">&larr; Quant Workstation</a>
+        <a href="{{ url_for('index') }}#/forecast" class="topbar-link">&larr; Back to the workstation</a>
         {% endif %}
     </div>
 </header>
