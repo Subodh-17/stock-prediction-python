@@ -1,9 +1,9 @@
-:root { color-scheme: dark; --bg: #030c17; --tx: #f0f6fc; --acc: #00c9e8; --acc-tx: #030c17; }
-:root[data-theme="light"] { color-scheme: light; --bg: #f4f7fb; --tx: #0f2233; --acc: #006a85; --acc-tx: #fff; }
-body { margin: 0; background: var(--bg); color: var(--tx); font: 16px/1.5 system-ui, sans-serif; }
+:root { color-scheme: dark; --bg: #0e1217; --tx: #eef2f6; --acc: #62bfe6; --acc-tx: #0b1116; }
+:root[data-theme="light"] { color-scheme: light; --bg: #f4f6f8; --tx: #141a20; --acc: #0a5a86; --acc-tx: #fff; }
+body { margin: 0; background: var(--bg); color: var(--tx); font: 17px/1.55 "Segoe UI", system-ui, sans-serif; }
 main { max-width: 34rem; margin: 18vh auto 0; padding: 0 1.25rem; visibility: hidden; animation: show 0s .5s forwards; } /* a server that is awake answers before this shows */
 @keyframes show { to { visibility: visible; } }
-h1 { font-size: 1.5rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; }
 a { color: var(--acc); }
-button { min-height: 44px; padding: 0 1rem; margin-right: .75rem; border: 0; border-radius: 4px; background: var(--acc); color: var(--acc-tx); font: inherit; cursor: pointer; }
+button { min-height: 44px; padding: 0 1rem; margin-right: .75rem; border: 0; border-radius: 6px; background: var(--acc); color: var(--acc-tx); font: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--tx); outline-offset: 2px; }

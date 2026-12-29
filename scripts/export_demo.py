@@ -30,8 +30,8 @@ LAST_DAY, DAYS = "2026-12-24", 522
 PERIOD_DAYS = {"1mo": 21, "3mo": 63, "6mo": 126, "1y": 252}
 CURRENCY = {"TCS.NS": "INR", "RELIANCE.NS": "INR", "^NSEI": "INR", "^BSESN": "INR", "VOD.L": "GBP", "^FTSE": "GBP"}
 HELD = [("AAPL", 20), ("MSFT", 15), ("NVDA", 10)]
-BANNER = ('<style>body,.rail{padding-bottom:34px}</style>\n'
-          '<div id="demo-banner" role="note" style="position:fixed;inset:auto 0 0 0;z-index:60;padding:6px 12px;text-align:center;'
+BANNER = ('<style>body{padding-bottom:34px}@media(min-width:861px){.rail{padding-bottom:34px}}</style>\n'
+          '<div id="demo-banner" role="region" aria-label="Demo notice" style="position:fixed;inset:auto 0 0 0;z-index:60;padding:6px 12px;text-align:center;'
           'background:#7a4b00;color:#fff;font-weight:600">Demo: synthetic prices, not market data. Read-only: nothing is saved.</div>\n')
 
 

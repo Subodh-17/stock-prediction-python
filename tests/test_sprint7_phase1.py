@@ -499,7 +499,7 @@ def test_e2e_timeout_retry_stale_guard_and_honesty(tmp_path):
         while time.monotonic() < deadline:
             qtxt = pg2s.inner_text("#quote")
             vtxt = pg2s.inner_text("#view")
-            if "MSFT" in qtxt and "222.22" in qtxt and "MSFT — Price Action" in vtxt:
+            if "MSFT" in qtxt and "222.22" in qtxt and "MSFT daily prices" in vtxt:
                 break
             time.sleep(0.05)
         time.sleep(0.85)  # wait past slow AAPL quote + history completion
@@ -507,8 +507,8 @@ def test_e2e_timeout_retry_stale_guard_and_honesty(tmp_path):
         assert "111.11" not in pg2s.inner_text("#quote") and "AAPL" not in pg2s.inner_text("#quote")
         assert "MSFT" in pg2s.inner_text("#rft-session")
         assert "MSFT" in pg2s.inner_text("#ov-hero") and "222.22" in pg2s.inner_text("#ov-hero")
-        assert "MSFT — Price Action" in pg2s.inner_text("#view")
-        assert "AAPL — Price Action" not in pg2s.inner_text("#view")
+        assert "MSFT daily prices" in pg2s.inner_text("#view")
+        assert "AAPL daily prices" not in pg2s.inner_text("#view")
 
         # Also test delayed AAPL quote failure does not taint healthy MSFT quote
         delay_quote["aapl_sleep"] = 0.5
