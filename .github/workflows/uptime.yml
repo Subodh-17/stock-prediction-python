@@ -46,6 +46,7 @@ jobs:
             history="${history}${history:+, }#${attempt}:HTTP=${code}(${time_s}s)"
             routing=$(grep -i '^x-render-routing:' headers.txt | tr -d '\r' | cut -d' ' -f2-)
             echo "Attempt $attempt/$max_attempts: HTTP=$code time=${time_s}s curl_rc=$curl_rc host_says=${routing:-nothing}"
+            [ "$code" = "200" ] || { cat headers.txt; head -c 600 body.txt; echo; }
             if [ "$code" = "200" ]; then
               break
             fi
