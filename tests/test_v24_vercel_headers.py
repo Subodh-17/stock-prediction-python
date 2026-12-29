@@ -63,6 +63,13 @@ def test_a_page_opened_before_the_server_is_known_to_be_awake_shows_the_starting
     assert _route(path, headers=PAGE, cookies=("server_awake",)) == (RENDER + path, {})
 
 
+@pytest.mark.parametrize("path", ["/wake/", "/wake/index.html"])
+def test_the_starting_page_is_not_a_page_of_its_own(path):
+    """It reloads its own address once the server is awake; served there again, it would reload for ever."""
+    assert _route(path, headers=PAGE)[0] == "/wake/index.html"
+    assert _route(path, headers=PAGE, cookies=("server_awake",)) == (RENDER + path, {})
+
+
 @pytest.mark.parametrize("path,method,headers", [("/login", "POST", PAGE), ("/trade/execute", "POST", PAGE), ("/api/health", "GET", PAGE),
                                                  ("/api/v2/meta", "GET", {"sec-fetch-dest": "empty"}), ("/export/csv", "GET", PAGE)])
 def test_forms_api_calls_and_downloads_never_get_the_starting_page(path, method, headers):

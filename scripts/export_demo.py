@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -100,7 +100,8 @@ def record(with_forecast, folder):
             last, prev = (bars(inst.yahoo_symbol).iloc[i] for i in (-1, -2))
             return {"price": round(last.Close, 2), "open": round(last.Open, 2), "high": round(last.High, 2), "low": round(last.Low, 2),
                     "prev_close": round(prev.Close, 2), "volume": int(last.Volume), "currency": CURRENCY.get(inst.yahoo_symbol, "USD"),
-                    "source_ts": datetime.fromisoformat(LAST_DAY + "T20:00:00+00:00"), "data_type": "eod", "delay_seconds": None,
+                    # The app takes no order on a quote older than four days, and --check runs long after LAST_DAY.
+                    "source_ts": max(datetime.fromisoformat(LAST_DAY + "T20:00:00+00:00"), datetime.now(timezone.utc) - timedelta(days=1)), "data_type": "eod", "delay_seconds": None,
                     "session": "closed", "timezone": "UTC"}
     md._service = md.MarketDataService([Synthetic()])
 
