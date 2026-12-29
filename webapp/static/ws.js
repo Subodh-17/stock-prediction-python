@@ -644,7 +644,7 @@ const errBox = (e, retryFn) => {
 function go(route) { location.hash = '#/' + route; }
 function needSymbol() {
   return empty('Choose an instrument', 'Type a symbol in the bar above. Use NSE:RELIANCE or BSE:RELIANCE for Indian listings, VOD.L for London, or a bare symbol like AAPL for US.',
-    h('div', { class: 'row', style: 'justify-content:center' }, ['AAPL', 'MSFT', 'NSE:TCS', 'VOD.L'].map(sym => h('button', { class: 'btn sm', type: 'button', text: sym, onclick: () => setSymbol(sym) }))));
+    h('div', { class: 'row', style: 'justify-content:center' }, DEFAULT_TOP_PILLS.map(sym => h('button', { class: 'btn sm', type: 'button', text: sym, onclick: () => setSymbol(sym) }))));
 }
 
 /* ---------------------------------------------------------------- quote strip */
@@ -1027,8 +1027,8 @@ async function loadPaperSummary(box) {
     const pos = p.positions, known = pos.length && !p.incomplete && pos.every(x => x.unrealized_pnl != null) && new Set(pos.map(x => x.currency)).size === 1;
     const pnl = known ? pos.reduce((a, x) => a + x.unrealized_pnl, 0) : null;
     box.replaceChildren(h('p', { class: 'ov-equity' }, h('span', { text: 'Estimated value ' }), h('b', { text: p.equity_available ? money(p.equity_estimate, p.currency) : 'Not available' })),
-      p.equity_available ? '' : h('p', { class: 'dim', text: p.equity_reason }),
-      h('dl', { class: 'kv' }, h('dt', { text: 'Cash' }), h('dd', { text: nf(p.cash) }), h('dt', { text: 'Open positions' }), h('dd', { text: pos.length }),
+      p.equity_available ? (p.currency ? '' : h('p', { class: 'dim', text: 'Paper cash takes its currency from the first position you open.' })) : h('p', { class: 'dim', text: p.equity_reason }),
+      h('dl', { class: 'kv' }, h('dt', { text: 'Cash' }), h('dd', { text: p.currency ? money(p.cash, p.currency) : nf(p.cash) }), h('dt', { text: 'Open positions' }), h('dd', { text: pos.length }),
         h('dt', { text: 'Unrealized gain or loss' }), h('dd', { class: pnl == null ? '' : dir(Math.round(pnl * 100))[0], text: pnl == null ? (pos.length ? 'Not available' : '—') : signedMoney(pnl, pos[0].currency) }),
         pos.length ? [h('dt', { text: 'Prices used' }), h('dd', { text: [...new Set(pos.map(x => (FRESH[x.quote_freshness] || FRESH.unavailable)[1]))].join(', ') })] : '',
         h('dt', { text: 'Trades today' }), h('dd', { text: p.trades_today })));
