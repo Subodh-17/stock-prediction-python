@@ -3680,5 +3680,5 @@ async function bootstrap() {
 }
 bootstrap();
 // Refresh tape every 2 minutes while authenticated / auth-disabled
-setInterval(() => { if (!isSignedOut()) loadTape(); }, 120000);
+setInterval(() => { if (!isSignedOut() && !document.hidden) loadTape(); }, 120000); // a background tab must not keep the free server awake
 })();

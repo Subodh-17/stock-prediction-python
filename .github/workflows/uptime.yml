@@ -44,7 +44,8 @@ jobs:
             [ -z "$code" ] && code="000"
             [ -z "$time_s" ] && time_s="0"
             history="${history}${history:+, }#${attempt}:HTTP=${code}(${time_s}s)"
-            echo "Attempt $attempt/$max_attempts: HTTP=$code time=${time_s}s curl_rc=$curl_rc"
+            host_says=$(grep -i '^x-render-routing:' headers.txt | tr -d '\r' | cut -d' ' -f2- || true)
+            echo "Attempt $attempt/$max_attempts: HTTP=$code time=${time_s}s curl_rc=$curl_rc host_says=${host_says:-nothing}"
             if [ "$code" = "200" ]; then
               break
             fi
@@ -64,6 +65,6 @@ jobs:
           elif { [ "$code" = "429" ] || [ "$code" = "403" ]; } && { grep -qi '^cf-mitigated: challenge' headers.txt || grep -qi '^server:.*cloudflare' headers.txt || grep -qi 'Just a moment' body.txt; }; then
             echo "::warning::INCONCLUSIVE: held back by Cloudflare/host challenge (attempts=[${history}], total=${elapsed_s}s), not confirmed up."
           else
-            echo "::error::FAILURE: backend liveness check failed (final HTTP $code, curl_rc=$curl_rc, attempts=[${history}], total=${elapsed_s}s)"
+            echo "::error::FAILURE: backend liveness check failed (final HTTP $code, curl_rc=$curl_rc, host_says=${host_says:-nothing}, attempts=[${history}], total=${elapsed_s}s)"
             exit 1
           fi
