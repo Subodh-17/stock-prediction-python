@@ -78,12 +78,27 @@ Set these in the Render dashboard. Never put them in Git or in a chat.
 | `CORS_ALLOWED_ORIGINS` | Yes | The exact frontend address, with `https://`. Scheme, host and port must all match |
 | `WEBAPP_PROXY_HOPS` | Leave unset (1) | See *Check the visitor address* |
 | `ENABLE_LIVE_TRADING` | Leave `false` | Real orders stay off |
+| `CAL_PIPELINE_HMAC_KEY` | Only to keep calibrated model files | See *Calibrated model files* |
 
 Create the hash on your own computer. It asks for the password without showing it:
 
 ```bash
 python -c "import getpass; from werkzeug.security import generate_password_hash as h; print(h(getpass.getpass()))"
 ```
+
+## Calibrated model files
+
+The website and the API train the calibrated model for each request and never read or write a model file, so the live server runs
+without `CAL_PIPELINE_HMAC_KEY`. It matters for your own scripts that call `CalibratedEnsemblePipeline.save()` and `load()`.
+
+- **Make a key** on your own computer: `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Keep it in a password manager.
+  Fewer than 16 characters are refused.
+- **What it does.** Saving signs the file (HMAC-SHA256). Loading checks the signature before anything in the file is read, because
+  reading a model file can run code hidden in it. Without a key, loading is refused unless the caller passes `allow_unsigned=True`.
+- **Refused files:** unsigned while a key is set, signed with another key, damaged, of another format, or written by another
+  scikit-learn version. There is no conversion: train and save again.
+- **Change the key:** set the new one, then train and save again. Files signed with the old key are refused from then on.
+- **Check:** save and load one model with the key set. Loading it with a different key must fail with `verification failed`.
 
 ## Before a deploy
 

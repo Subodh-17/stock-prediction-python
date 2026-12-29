@@ -555,6 +555,63 @@ def test_checkpoint_hmac_verification(tmp_path, monkeypatch, synthetic_ohlcv_df)
         CalibratedEnsemblePipeline.load(str(unsigned_ckpt))
 
 
+def _signed(payload, key):
+    import hashlib, hmac, io, joblib
+    from models.calibrated_pipeline import _SIGNED_ENVELOPE_MAGIC
+    buf = io.BytesIO()
+    joblib.dump(payload, buf)
+    return _SIGNED_ENVELOPE_MAGIC + hmac.new(key.encode(), buf.getvalue(), hashlib.sha256).digest() + buf.getvalue()
+
+
+def test_a_correctly_signed_file_of_another_format_or_library_version_is_refused(tmp_path, monkeypatch, synthetic_ohlcv_df):
+    import joblib
+    import sklearn.base
+
+    key = "unit-test-secret-key-32-bytes-ok"
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", key)
+    pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
+    pipe.fit(synthetic_ohlcv_df, ticker="VERSIONS")
+    good, other = tmp_path / "good.joblib", tmp_path / "other.joblib"
+    pipe.save(str(good))
+    assert CalibratedEnsemblePipeline.load(str(good)).predict_live(synthetic_ohlcv_df)["base_price"] == pipe.predict_live(synthetic_ohlcv_df)["base_price"]
+
+    with monkeypatch.context() as m:
+        m.setattr(sklearn.base, "__version__", "0.0.1")
+        pipe.save(str(other))
+    with pytest.raises(ValueError, match="Failed to deserialize verified pipeline payload.*version 0.0.1"):
+        CalibratedEnsemblePipeline.load(str(other))
+
+    payload = {"feature_names": pipe.feature_names_, "feature_hash": pipe.feature_hash_, "target_type": TARGET_OPEN_TO_OPEN}
+    for version in ({}, {"version": "0.9"}, {"version": "2.0"}):   # the oldest files had no version
+        other.write_bytes(_signed({**payload, **version}, key))
+        with pytest.raises(ValueError, match="is not supported"):
+            CalibratedEnsemblePipeline.load(str(other))
+    other.write_bytes(_signed(["not", "a", "pipeline"], key))
+    with pytest.raises(ValueError, match="expected dict"):
+        CalibratedEnsemblePipeline.load(str(other))
+
+    # A new key: files signed with the old one are refused, saving again with the new key makes them usable.
+    monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", "rotated-" + key)
+    with pytest.raises(ValueError, match="verification failed"):
+        CalibratedEnsemblePipeline.load(str(good))
+    pipe.save(str(good))
+    assert CalibratedEnsemblePipeline.load(str(good)).fitted_
+
+
+def test_the_signing_key_never_reaches_the_log_or_the_error(tmp_path, monkeypatch, caplog):
+    pipe = CalibratedEnsemblePipeline(target_type=TARGET_OPEN_TO_OPEN)
+    pipe.feature_names_, pipe.feature_hash_, pipe.fitted_ = ["f0"], "x", True
+    for key in ("short-key", "unit-test-secret-key-32-bytes-ok"):
+        monkeypatch.setenv("CAL_PIPELINE_HMAC_KEY", key)
+        try:
+            pipe.save(str(tmp_path / "p.joblib"))
+        except ValueError as e:
+            assert key not in str(e)
+        with pytest.raises((ValueError, FileNotFoundError)) as err:
+            CalibratedEnsemblePipeline.load(str(tmp_path / "p.joblib"))
+        assert key not in str(err.value) and key not in caplog.text
+
+
 def test_an_interrupted_save_leaves_no_half_written_file(tmp_path, monkeypatch, synthetic_ohlcv_df):
     import joblib
 
