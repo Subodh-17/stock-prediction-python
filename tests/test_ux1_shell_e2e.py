@@ -65,7 +65,7 @@ def test_footer_states_without_instrument_and_on_quote_failure(page):
 def test_tape_labels_freshness_and_is_one_keyboard_stop(page):
     goto(page, "overview", symbol="AAPL")
     wait_js(page, "document.querySelectorAll('#ticker-scroll .tick-item').length > 0", what="tape items")
-    assert text(page, "#tape-label") == "MARKETS · DELAYED"
+    assert text(page, "#tape-label") == "Markets · Delayed"
     real = page.locator("#ticker-scroll .tick-half:not(.tick-dup) .tick-item")
     n = real.count()
     assert n >= 5

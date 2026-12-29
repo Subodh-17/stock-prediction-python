@@ -249,7 +249,7 @@ const watch = () => store.get('ws.watch', []);
 
 /* ---------------------------------------------------------------- freshness badge (never colour-only) */
 const FRESH = { live: ['●', 'Live'], delayed: ['◐', 'Delayed'], end_of_day: ['◼', 'End of day'], historical: ['▤', 'Historical'],
-  stale: ['▲', 'Stale'], unverified: ['?', 'Delay not stated'], unavailable: ['✕', 'Unavailable'] };
+  stale: ['!', 'Stale'], unverified: ['?', 'Delay not stated'], unavailable: ['✕', 'Unavailable'] };
 function badge(q) {
   const f = q.freshness || 'unavailable', [g, label] = FRESH[f] || FRESH.unavailable;
   let t = label; if (f === 'delayed' && q.delay_seconds) t += ` ~${Math.round(q.delay_seconds / 60)}m`;
@@ -321,7 +321,7 @@ function niceTicks(lo, hi, n = 5) {
   return out;
 }
 function axes(x, w, ht, L, R, T, B, lo, hi, labels, yf) {
-  x.strokeStyle = css('--line'); x.fillStyle = css('--mut'); x.font = '11px ' + css('--num'); x.lineWidth = 1; x.textAlign = 'right';
+  x.strokeStyle = css('--line'); x.fillStyle = css('--mut'); x.font = '12px ' + css('--num'); x.lineWidth = 1; x.textAlign = 'right';
   const y = v => T + (hi - v) / (hi - lo) * (ht - T - B);
   for (const t of niceTicks(lo, hi)) { const yy = Math.round(y(t)) + .5; x.beginPath(); x.moveTo(L, yy); x.lineTo(w - R, yy); x.stroke(); x.fillText(yf(t), L - 6, yy + 4); }
   // Width-aware tick count: a 10-character date label needs ~70px, so narrow (phone) charts get fewer
@@ -350,7 +350,7 @@ function lineChart(box, o) {   // o: {labels, series:[{name,color,data,dash,widt
     let lo = Infinity, hi = -Infinity; for (const s of o.series) for (const v of s.data) if (v != null && isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     for (const r of ranges) { lo = Math.min(lo, r.lo); hi = Math.max(hi, r.hi); }
     if (!isFinite(lo)) return; const pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad; if (o.zero != null) { hi = Math.max(hi, o.zero); lo = Math.min(lo, o.zero); }
-    x.font = '11px ' + css('--num'); L = Math.max(62, Math.ceil(Math.max(...niceTicks(lo, hi).map(t => x.measureText(yf(t)).width))) + 16);   // margin fits the widest tick label
+    x.font = '12px ' + css('--num'); L = Math.max(62, Math.ceil(Math.max(...niceTicks(lo, hi).map(t => x.measureText(yf(t)).width))) + 16);   // margin fits the widest tick label
     const y = axes(x, w, ht, L, R, T, B, lo, hi, o.labels, yf), xs = i => L + (w - L - R) * (n <= 1 ? .5 : i / (n - 1));
     if (o.zero != null) { x.strokeStyle = css('--line2'); x.setLineDash([4, 3]); x.beginPath(); x.moveTo(L, y(o.zero)); x.lineTo(w - R, y(o.zero)); x.stroke(); x.setLineDash([]); }
     for (const s of o.series) {
@@ -415,14 +415,14 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
       x.save(); x.strokeStyle = css('--mut'); x.setLineDash([2, 4]); x.beginPath(); x.moveTo(dv, T); x.lineTo(dv, pB); x.stroke();
       x.strokeStyle = css('--acc'); x.lineWidth = 1.6; x.setLineDash([5, 3]);
       if (fc.low != null) { x.beginPath(); x.moveTo(fx, y(fc.high)); x.lineTo(fx, y(fc.low)); x.stroke(); [fc.high, fc.low].forEach(v => { x.beginPath(); x.moveTo(fx - 6, y(v)); x.lineTo(fx + 6, y(v)); x.stroke(); }); }
-      x.setLineDash([]); x.fillStyle = css('--acc'); x.font = '11px ' + css('--num'); x.textAlign = 'center'; x.fillText('next day', fx, ht - 6); const py = y(fc.price); x.beginPath(); x.moveTo(fx, py - 7); x.lineTo(fx + 7, py); x.lineTo(fx, py + 7); x.lineTo(fx - 7, py); x.closePath(); x.fillStyle = css('--bg'); x.fill(); x.stroke(); x.restore();
+      x.setLineDash([]); x.fillStyle = css('--acc'); x.font = '12px ' + css('--num'); x.textAlign = 'center'; x.fillText('next day', fx, ht - 6); const py = y(fc.price); x.beginPath(); x.moveTo(fx, py - 7); x.lineTo(fx + 7, py); x.lineTo(fx, py + 7); x.lineTo(fx - 7, py); x.closePath(); x.fillStyle = css('--bg'); x.fill(); x.stroke(); x.restore();
     }
     const line = (arr, col, dash) => { x.strokeStyle = col; x.lineWidth = 1.2; x.setLineDash(dash || []); x.beginPath(); let pen = false;
       arr.forEach((v, i) => { if (v == null) { pen = false; return; } pen ? x.lineTo(xs(i), y(v)) : x.moveTo(xs(i), y(v)); pen = true; }); x.stroke(); x.setLineDash([]); };
     if (opt.sma20) line(ind.sma20, css('--c1')); if (opt.sma50) line(ind.sma50, css('--c2'), [6, 3]);
     if (opt.bb) { line(ind.bb_upper, css('--mut'), [3, 3]); line(ind.bb_lower, css('--mut'), [3, 3]); }
     const vmax = Math.max(...bars.map(b => b.v)) || 1, vy0 = pB + 8 + volH;
-    x.fillStyle = css('--mut'); x.font = '11px ' + css('--num'); x.textAlign = 'left'; x.fillText('Volume (max ' + big(vmax) + ')', L + 4, pB + 20);
+    x.fillStyle = css('--mut'); x.font = '12px ' + css('--num'); x.textAlign = 'left'; x.fillText('Volume (max ' + big(vmax) + ')', L + 4, pB + 20);
     bars.forEach((b, i) => { x.globalAlpha = .55; x.fillStyle = b.c >= b.o ? green : red; const hh = b.v / vmax * (volH - 6); x.fillRect(Math.round(xs(i) - cw / 2), vy0 - hh, cw, hh); x.globalAlpha = 1; });
     if (opt.rsi) { const r0 = ht - B - rsiH, ry = v => r0 + (100 - v) / 100 * rsiH;
       x.strokeStyle = css('--line'); [30, 70].forEach(v => { x.beginPath(); x.moveTo(L, ry(v)); x.lineTo(w - R, ry(v)); x.stroke(); x.fillText(v, L - 6, ry(v) + 4); });
@@ -486,7 +486,7 @@ function proChart(box, o = {}) {
     const x = c.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, g.H);
     const pw = w - g.L - g.R, sw = pw / (S2.ve - S2.vs), X = i => g.L + (i - S2.vs + .5) * sw; g.sw = sw; g.X = X;
     const i0 = Math.max(0, Math.floor(S2.vs)), i1 = Math.min(n - 1, Math.ceil(S2.ve) - 1);
-    const fcVis = fc && n >= S2.vs && n < S2.ve, mono = '11px ' + css('--num'), line = css('--line'), mut = css('--mut');
+    const fcVis = fc && n >= S2.vs && n < S2.ve, mono = '12px ' + css('--num'), line = css('--line'), mut = css('--mut');
     const green = css('--gain'), red = css('--loss'), bg = css('--panel') || css('--bg');
     const overlays = d.indicators.filter(e => e.pane === 'price' && shown(e));
     // ---- price scale from the visible window only
@@ -643,7 +643,8 @@ const errBox = (e, retryFn) => {
 };
 function go(route) { location.hash = '#/' + route; }
 function needSymbol() {
-  return empty('Choose an instrument', 'Type a symbol in the bar above. Use NSE:RELIANCE or BSE:RELIANCE for Indian listings, VOD.L for London, or a bare symbol like AAPL for US.');
+  return empty('Choose an instrument', 'Type a symbol in the bar above. Use NSE:RELIANCE or BSE:RELIANCE for Indian listings, VOD.L for London, or a bare symbol like AAPL for US.',
+    h('div', { class: 'row', style: 'justify-content:center' }, DEFAULT_TOP_PILLS.map(sym => h('button', { class: 'btn sm', type: 'button', text: sym, onclick: () => setSymbol(sym) }))));
 }
 
 /* ---------------------------------------------------------------- quote strip */
@@ -769,7 +770,7 @@ VIEWS.overview = async root => {
     h('button', { class: 'btn', type: 'submit', text: 'Add' }),
     h('button', { class: 'btn', type: 'button', text: 'Refresh now', onclick: () => loadWatchQuotes(true) })
   );
-  const wlPanel = panel('Watchlist', [addForm, wlMsg, h('div', { style: 'margin-top:10px' }, wlBody)], 'Your default watchlist, saved on this server. Quotes are cached briefly and de-duplicated server-side. Manage every list in Watchlists.', h('a', { href: '#/watchlists', class: 'dim', text: 'All watchlists →' }));
+  const wlPanel = panel('Watchlist', [addForm, wlMsg, h('div', { style: 'margin-top:10px' }, wlBody)], 'Your default watchlist, saved on this server. Quotes are cached briefly.', h('a', { href: '#/watchlists', text: 'All watchlists' }));
 
   let centerTile;
   if (S.symbol) {
@@ -791,7 +792,7 @@ VIEWS.overview = async root => {
 
       if (chartMode === 'models' && fcPayload && fcPayload.evaluation && fcPayload.evaluation.series && fcPayload.evaluation.series.length) {
         const ev = fcPayload.evaluation;
-        const colMap = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--info)', lstm: 'var(--acc)', lr_lstm_ensemble: 'var(--gain)' };
+        const colMap = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--c2)', lstm: 'var(--c1)', lr_lstm_ensemble: 'var(--acc)' };
         const seriesList = ['actual', 'naive', 'drift', 'linear_regression', 'lstm', 'lr_lstm_ensemble']
           .filter(k => ev.series.some(s => s[k] != null))
           .map(k => ({
@@ -807,8 +808,8 @@ VIEWS.overview = async root => {
           series: seriesList
         });
         chartStats.replaceChildren(
-          metric('Test Window', `${ev.period.start} → ${ev.period.end}`),
-          metric('Out-of-Sample Days', `${ev.n_obs} sessions`),
+          metric('Test period', `${ev.period.start} → ${ev.period.end}`),
+          metric('Held-out days', `${ev.n_obs} sessions`),
           metric('Ensemble RMSE', nf((ev.models.find(m => m.model === 'lr_lstm_ensemble') || {}).rmse, 3))
         );
       } else {
@@ -825,7 +826,7 @@ VIEWS.overview = async root => {
     const fcCheck = S.forecast && S.forecast.instrument && S.forecast.instrument.yahoo_symbol === (S.quote ? S.quote.yahoo_symbol : S.symbol) ? S.forecast : null;
     if (fcCheck && fcCheck.evaluation && fcCheck.evaluation.series && fcCheck.evaluation.series.length) {
       const bCandles = h('button', { class: 'btn sm act', type: 'button', text: 'Candlesticks' });
-      const bModels = h('button', { class: 'btn sm', type: 'button', text: 'Actual vs Models' });
+      const bModels = h('button', { class: 'btn sm', type: 'button', text: 'Actual vs models' });
       bCandles.onclick = () => { chartMode = 'candles'; bCandles.className = 'btn sm act'; bModels.className = 'btn sm'; renderCenter(); };
       bModels.onclick = () => { chartMode = 'models'; bModels.className = 'btn sm act'; bCandles.className = 'btn sm'; renderCenter(); };
       toggleGroup = h('div', { class: 'btn-group' }, bCandles, bModels);
@@ -833,11 +834,11 @@ VIEWS.overview = async root => {
 
     let ovSeq = 0;
     const ovSym = S.symbol;
-    centerTile = panel(`${S.symbol} — Price Action & Context`, [chartBox, chartStats], 'Historical daily bars (and optional local Model Lab forecast marker if computed).', toggleGroup, 'c8');
+    centerTile = panel(`${S.symbol} daily prices`, [chartBox, chartStats], 'Historical daily bars. A marker shows the model estimate once a forecast has run.', toggleGroup);
     function loadOverviewChart() {
       const my = ++ovSeq;
       chartBox.setAttribute('aria-busy', 'true');
-      chartBox.replaceChildren(loading('Loading price action…'));
+      chartBox.replaceChildren(loading('Loading prices…'));
       api(`/history?symbol=${encodeURIComponent(ovSym)}&period=${prefs.period}`).then(hs => {
         if (my !== ovSeq || cur() !== 'overview' || S.symbol !== ovSym || !chartBox.isConnected) return;
         S.hist = hs;
@@ -850,17 +851,17 @@ VIEWS.overview = async root => {
     }
     loadOverviewChart();
   } else {
-    centerTile = panel('Quick Instrument Launcher', [
-      empty('No Active Instrument', 'Click an instrument below or enter one in the top bar to see its charts and evaluation.'),
-      h('div', { class: 'grid g3', style: 'margin-top:14px' },
-        h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('AAPL') }, h('b', { text: 'AAPL' }), h('div', { class: 'dim', text: 'Apple Inc. (NASDAQ)' })),
-        h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('MSFT') }, h('b', { text: 'MSFT' }), h('div', { class: 'dim', text: 'Microsoft Corp. (NASDAQ)' })),
-        h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('NVDA') }, h('b', { text: 'NVDA' }), h('div', { class: 'dim', text: 'NVIDIA Corp. (NASDAQ)' })),
-        h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('NSE:TCS') }, h('b', { text: 'NSE:TCS' }), h('div', { class: 'dim', text: 'Tata Consultancy (NSE)' })),
-        h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('NSE:RELIANCE') }, h('b', { text: 'NSE:RELIANCE' }), h('div', { class: 'dim', text: 'Reliance Ind. (NSE)' })),
-        h('button', { class: 'btn', type: 'button', onclick: () => setSymbol('VOD.L') }, h('b', { text: 'VOD.L' }), h('div', { class: 'dim', text: 'Vodafone Group (LSE)' }))
+    centerTile = panel('Open an instrument', [
+      h('p', { class: 'dim', style: 'margin:0 0 8px', text: 'Pick one here or type a symbol in the bar above.' }),
+      h('div', { class: 'ov-pick' },
+        h('button', { type: 'button', onclick: () => setSymbol('AAPL') }, h('b', { text: 'AAPL' }), h('span', { class: 'dim', text: 'Apple Inc. (NASDAQ)' })),
+        h('button', { type: 'button', onclick: () => setSymbol('MSFT') }, h('b', { text: 'MSFT' }), h('span', { class: 'dim', text: 'Microsoft Corp. (NASDAQ)' })),
+        h('button', { type: 'button', onclick: () => setSymbol('NVDA') }, h('b', { text: 'NVDA' }), h('span', { class: 'dim', text: 'NVIDIA Corp. (NASDAQ)' })),
+        h('button', { type: 'button', onclick: () => setSymbol('NSE:TCS') }, h('b', { text: 'NSE:TCS' }), h('span', { class: 'dim', text: 'Tata Consultancy (NSE)' })),
+        h('button', { type: 'button', onclick: () => setSymbol('NSE:RELIANCE') }, h('b', { text: 'NSE:RELIANCE' }), h('span', { class: 'dim', text: 'Reliance Industries (NSE)' })),
+        h('button', { type: 'button', onclick: () => setSymbol('VOD.L') }, h('b', { text: 'VOD.L' }), h('span', { class: 'dim', text: 'Vodafone Group (LSE)' }))
       )
-    ], null, null, 'c4');
+    ]);
   }
 
   const fcCurrent = S.forecast && S.forecast.instrument && S.symbol && S.forecast.instrument.yahoo_symbol === (S.quote ? S.quote.yahoo_symbol : S.symbol) ? S.forecast : null;
@@ -894,28 +895,28 @@ VIEWS.overview = async root => {
       : h('div', { class: 'dim dim-xs-mt' }, 'Prediction interval: insufficient evaluation data.');
 
     evalTile = panel(
-      `Quantitative Model Benchmark (${S.symbol})`,
+      `Models against the naive guess (${S.symbol})`,
       [
         table(evalCols, ev.models, { label: 'Model Benchmark vs Baselines' }),
         h('div', { style: 'margin-top:10px' },
-          note(ev.status === 'insufficient_evaluation_data' ? 'warn' : (ev.beats_naive ? 'ok' : ''), h('b', { text: 'Statistical Verdict: ' }), ev.conclusion + '.'),
+          note(ev.status === 'insufficient_evaluation_data' ? 'warn' : (ev.beats_naive ? 'ok' : ''), h('b', { text: 'Verdict: ' }), ev.conclusion + '.'),
           intervalSummary,
           h('div', { class: 'dim dim-xs' },
             `Held-out period: ${ev.period.start} → ${ev.period.end} (${ev.n_obs} trading days) · 1-day ahead horizon · Target: ${ev.target}. Statistical uncertainty is not guaranteed future accuracy or profitability.`)
         )
       ],
       'Evaluated on strictly held-out chronological test split. Training sets and scalers never saw these observations.',
-      h('a', { class: 'btn sm', href: '#/evaluation', text: 'Detailed Residuals & Evaluation →' }),
+      h('a', { class: 'btn sm', href: '#/evaluation', text: 'Full evaluation' }),
       'c12'
     );
   } else {
     const fcState = forecastFeatureState();
     const isUnknown = fcState === 'unknown', isDis = fcState === 'disabled';
     evalTile = panel(
-      'Quantitative Model Benchmark',
+      'Models against the naive guess',
       [
         empty(
-          isDis ? 'Model Fitting Disabled on Cloud Host' : (isUnknown ? 'Forecast Capabilities Unverified' : 'No Benchmark Evaluated Yet'),
+          isDis ? 'Model fitting is off on this server' : (isUnknown ? 'Forecast Capabilities Unverified' : 'No comparison yet'),
           isDis
             ? 'Forecasting and model fitting run in the local Model Lab only. In our recorded test on 4 US stocks over 99 days, these models did not beat naive persistence.'
             : (isUnknown
@@ -926,9 +927,9 @@ VIEWS.overview = async root => {
                 ? `Optional Model Lab diagnostic for ${S.symbol}: compares LSTM and Linear Regression against naive persistence baselines. Models are not validated to outperform naive persistence.`
                 : 'Select an instrument from the top bar to inspect quotes, historical price action, and experimental Model Lab diagnostics.')),
           h('div', { class: 'row', style: 'justify-content:center;gap:8px;margin-top:8px' },
-            (S.symbol && fcState === 'enabled') ? h('a', { class: 'btn pri sm', href: '#/forecast', text: '⚡ Open Forecast Lab' }) : null,
+            (S.symbol && fcState === 'enabled') ? h('a', { class: 'btn pri sm', href: '#/forecast', text: 'Open Forecast Lab' }) : null,
             (isUnknown && META_STATE.status === 'error') ? h('button', { class: 'btn pri sm', type: 'button', text: 'Retry capabilities check', onclick: retryMetaAndRender }) : null,
-            h('a', { class: 'btn sm', href: '#/evaluation', text: 'View Evaluation Methodology' })
+            h('a', { class: 'btn sm', href: '#/evaluation', text: 'How models are scored' })
           )
         )
       ],
@@ -946,8 +947,8 @@ VIEWS.overview = async root => {
     fcTile = panel('Model Forecast Snapshot', [
       verdictNote(fc),
       h('div', { class: 'grid g2' },
-        metric('Next Close Estimate', money(fc.final_price, fc.target.currency)),
-        metric('Implied Move', `${g} ${pct(fc.pct_change)}`, k)
+        metric('Next close, estimated', money(fc.final_price, fc.target.currency)),
+        metric('Implied move', `${g} ${pct(fc.pct_change)}`, k)
       ),
       h('div', { style: 'margin-top:10px' },
         h('div', { class: 'dim', text: `As of bar ${fc.as_of_bar} · Horizon: ${fc.horizon}` }),
@@ -955,7 +956,7 @@ VIEWS.overview = async root => {
           ? h('div', { class: 'dim', text: `${cov(iv)} interval: ${money(iv.low, fc.target.currency)} – ${money(iv.high, fc.target.currency)}` })
           : h('div', { class: 'dim', text: 'Interval: insufficient evaluation data' }),
         h('div', { class: 'dim dim-xs' }, `Ensemble weights: LR ${(fc.weights_used.linear_regression * 100).toFixed(0)}%, LSTM ${(fc.weights_used.lstm * 100).toFixed(0)}%, AI 0%`),
-        h('div', { style: 'margin-top:8px' }, h('a', { class: 'btn sm', href: '#/forecast', text: 'Open Forecast Lab →' }))
+        h('div', { style: 'margin-top:8px' }, h('a', { class: 'btn sm', href: '#/forecast', text: 'Open Forecast Lab' }))
       )
     ], 'Experimental Model Lab output only — not validated to beat naive persistence or predict returns.', null, 'c4');
   } else {
@@ -972,16 +973,18 @@ VIEWS.overview = async root => {
       null, null, 'c4');
   }
 
-  const modelHealthTile = panel('Workstation & Model Health', [workstationHealthKv(), quoteDetails()],
-    'Risk limits are enforced server-side on every order.', h('a', { class: 'btn sm', href: '#/health', text: 'System Health' }), 'c12');
+  const modelHealthTile = panel('System status', [workstationHealthKv(), quoteDetails()],
+    'Risk limits are enforced server-side on every order.', h('a', { class: 'btn sm', href: '#/health', text: 'Data & model health' }), 'c12');
 
   const indices = h('section', { class: 'ov-indices c12', 'aria-label': 'Market indices' }, loading('Loading market indices…'));
   const movers = h('div', { id: 'ov-movers' }), paper = h('div', {}, loading()), alertBox = h('div', {}, loading());
-  root.append(bento(indices, heroCard, centerTile, h('div', { class: 'ov-side ' + (S.symbol ? 'c4' : 'c8') }, wlPanel,
-    panel('Gainers and losers', movers, 'Change since the previous close, among the symbols in your watchlist and the tape. Not the whole market.')),
-    panel('Paper portfolio', paper, 'Simulated money, not a real account.', h('a', { href: '#/portfolio', class: 'dim', text: 'Open portfolio' }), 'c4'),
-    panel('Alerts', alertBox, 'Checked against completed daily bars, only when you run them.', h('a', { href: '#/alerts', class: 'dim', text: 'Open alerts' }), 'c4'),
-    fcTile, evalTile, modelHealthTile));
+  const moversPanel = panel('Gainers and losers', movers, 'Change since the previous close, among the symbols in your watchlist and the tape. Not the whole market.');
+  const summary = cls => [panel('Paper portfolio', paper, 'Simulated money, not a real account.', h('a', { href: '#/portfolio', text: 'Open portfolio' }), cls),
+    panel('Alerts', alertBox, 'Checked against completed daily bars, only when you run them.', h('a', { href: '#/alerts', text: 'Open alerts' }), cls)];
+  // Without an instrument there is no forecast to show, and evalTile already explains the models.
+  root.append(S.symbol
+    ? bento(indices, heroCard, h('div', { class: 'ov-side c8' }, centerTile, evalTile), h('div', { class: 'ov-side c4' }, wlPanel, moversPanel), summary('c4'), fcTile, modelHealthTile)
+    : bento(indices, heroCard, h('div', { class: 'ov-side c8' }, wlPanel, moversPanel, evalTile), h('div', { class: 'ov-side c4' }, centerTile, summary()), modelHealthTile));
   drawMovers(); loadIndices(indices); loadPaperSummary(paper); loadAlertSummary(alertBox);
   loadWatchQuotes();
 };
@@ -1024,8 +1027,8 @@ async function loadPaperSummary(box) {
     const pos = p.positions, known = pos.length && !p.incomplete && pos.every(x => x.unrealized_pnl != null) && new Set(pos.map(x => x.currency)).size === 1;
     const pnl = known ? pos.reduce((a, x) => a + x.unrealized_pnl, 0) : null;
     box.replaceChildren(h('p', { class: 'ov-equity' }, h('span', { text: 'Estimated value ' }), h('b', { text: p.equity_available ? money(p.equity_estimate, p.currency) : 'Not available' })),
-      p.equity_available ? '' : h('p', { class: 'dim', text: p.equity_reason }),
-      h('dl', { class: 'kv' }, h('dt', { text: 'Cash' }), h('dd', { text: nf(p.cash) }), h('dt', { text: 'Open positions' }), h('dd', { text: pos.length }),
+      p.equity_available ? (p.currency ? '' : h('p', { class: 'dim', text: 'Paper cash takes its currency from the first position you open.' })) : h('p', { class: 'dim', text: p.equity_reason }),
+      h('dl', { class: 'kv' }, h('dt', { text: 'Cash' }), h('dd', { text: p.currency ? money(p.cash, p.currency) : nf(p.cash) }), h('dt', { text: 'Open positions' }), h('dd', { text: pos.length }),
         h('dt', { text: 'Unrealized gain or loss' }), h('dd', { class: pnl == null ? '' : dir(Math.round(pnl * 100))[0], text: pnl == null ? (pos.length ? 'Not available' : '—') : signedMoney(pnl, pos[0].currency) }),
         pos.length ? [h('dt', { text: 'Prices used' }), h('dd', { text: [...new Set(pos.map(x => (FRESH[x.quote_freshness] || FRESH.unavailable)[1]))].join(', ') })] : '',
         h('dt', { text: 'Trades today' }), h('dd', { text: p.trades_today })));
@@ -1048,8 +1051,8 @@ function workstationHealthKv() {
     h('dt', { text: 'Order routing' }), h('dd', { text: ts.orders }),
     h('dt', { text: 'Live trading (server)' }), h('dd', { text: ts.live, title: ts.liveTitle }),
     h('dt', { text: 'API connection' }), h('dd', { text: apiLabel + (API_STATE.at ? ` · last response ${API_STATE.at.toLocaleTimeString()}` : '') }),
-    h('dt', { text: 'Forecast Models' }), h('dd', { text: forecastFeatureState() === 'disabled' ? 'Disabled on cloud host (local Model Lab only)' : (forecastFeatureState() === 'unknown' ? 'Unknown (capabilities unavailable)' : 'Experimental LSTM + LR (Model Lab)') }),
-    h('dt', { text: 'Baseline Anchors' }), h('dd', { text: 'Persistence (Naive) & Historical Drift' }));
+    h('dt', { text: 'Forecast models' }), h('dd', { text: forecastFeatureState() === 'disabled' ? 'Disabled on cloud host (local Model Lab only)' : (forecastFeatureState() === 'unknown' ? 'Unknown (capabilities unavailable)' : 'Experimental LSTM + LR (Model Lab)') }),
+    h('dt', { text: 'Baselines' }), h('dd', { text: 'Naive (last close) and historical drift' }));
 }
 // Overview hero: the selected instrument's quote. It is replaced in place when the quote arrives
 // (refreshOverviewHero), because setSymbol() renders before loadQuote() resolves. Previously the overview kept
@@ -1065,13 +1068,13 @@ function overviewHero() {
           h('span', { class: 'hero-sym', text: symLabel(q) || S.symbol }),
           badge(q),
           q.session ? h('span', { class: 'tag', text: q.session }) : '',
-          q.is_stale ? h('span', { class: 'badge b-stale', title: 'Data feed timestamp is older than session threshold' }, '▲ STALE FEED') : ''
+          q.is_stale ? h('span', { class: 'badge b-stale', title: 'Data feed timestamp is older than session threshold' }, '! Stale feed') : ''
         ),
         h('div', { class: 'hero-price-row' },
           h('span', { class: 'hero-px', text: q.price != null ? money(q.price, q.currency) : '—' }),
           chg != null ? h('span', { class: 'hero-chg ' + cls }, g, ' ', pct(chg)) : ''
         ),
-        h('div', { class: 'dim dim-xs', text: provenance(q) })
+        h('div', { class: 'dim dim-xs', text: provenanceShort(q) })
       ),
       h('div', { class: 'hero-stats' },
         [['Previous close', nf(q.prev_close)], ['Open', nf(q.open)], ['Day low', nf(q.low)], ['Day high', nf(q.high)], ['Volume', big(q.volume)]].map(([l, v]) =>
@@ -1133,10 +1136,9 @@ async function loadWatchQuotes(reloadList) {
     rememberQuotes('watchlist', quotes);
     const rows = quotes.map((q, i) => Object.assign({}, q, { _sym: shown[i] }));
     box.replaceChildren(table([
-      { h: 'Symbol', f: q => h('a', { href: '#/research', onclick: e => { e.preventDefault(); openResearch(q._sym); }, text: q._sym }) },
+      { h: 'Symbol', f: q => [h('a', { href: '#/research', onclick: e => { e.preventDefault(); openResearch(q._sym); }, text: q._sym }), h('span', { class: 'ov-fresh' }, freshEl(q))] },
       { h: 'Last', num: 1, f: q => nf(q.price, 2) }, { h: 'Change', num: 1, f: q => chgEl(chgPct(q)) },
-      { h: 'Freshness', f: freshEl },
-      { h: '', f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q._sym, title: 'Remove', text: '✕', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, q._sym); } catch { /* redraw shows the real state */ } loadWatchQuotes(); } }) }], rows, { label: `Default watchlist (${w.name})` }),
+      { h: 'Remove', num: 1, f: q => h('button', { class: 'btn sm', 'aria-label': 'Remove ' + q._sym, title: 'Remove', text: '✕', onclick: async e => { e.target.disabled = true; try { await wlRemove(w.id, q._sym); } catch { /* redraw shows the real state */ } loadWatchQuotes(); } }) }], rows, { label: `Default watchlist (${w.name})` }),
       w.symbols.length > shown.length ? h('p', { class: 'dim', style: 'margin-top:6px' }, `Showing the first ${shown.length} of ${w.symbols.length} symbols. `, h('a', { href: '#/watchlists', text: 'Open Watchlists' }), ' for all of them.') : '',
       legacyNote(w.id, loadWatchQuotes));
   } catch (e) { box.replaceChildren(errBox(e, () => loadWatchQuotes(false))); }
@@ -1212,7 +1214,7 @@ VIEWS.research = async root => {
       h('button', { type: 'button', class: 'btn sm', 'aria-label': 'Zoom in', title: 'Zoom in (+)', text: '+', onclick: () => pc.zoomIn() }),
       h('button', { type: 'button', class: 'btn sm', title: 'Show the whole range (0 or double-click)', text: 'Fit', onclick: () => pc.fit() }),
       h('button', { type: 'button', class: 'btn sm', title: 'Restore the default timeframe, chart type, indicators and zoom', text: 'Reset chart', onclick: () => { Object.assign(cfg, chartDefaults()); save(); syncToolbar(); renderIndPanel(); load(false); loadBench(); } }),
-      h('button', { type: 'button', class: 'btn sm', title: 'Fetch again (the server may answer from its short-lived cache; the cache age is shown)', text: '↺ Refresh', onclick: () => { S.tfNoData.set.clear(); syncToolbar(); load(true); loadBench(); loadQuote(true); } }))));
+      h('button', { type: 'button', class: 'btn sm', title: 'Fetch again (the server may answer from its short-lived cache; the cache age is shown)', text: 'Refresh', onclick: () => { S.tfNoData.set.clear(); syncToolbar(); load(true); loadBench(); loadQuote(true); } }))));
   function syncToolbar() {
     tfBtns.forEach(b => { const on = b.dataset.tf === cfg.tf, nd = S.tfNoData.set.has(b.dataset.tf);
       b.classList.toggle('act', on); b.setAttribute('aria-pressed', String(on)); b.disabled = nd && !on;
@@ -1334,7 +1336,7 @@ VIEWS.research = async root => {
   const newsPanel = panel('News', news, null, null, 'c4');
   newsPanel.hidden = true;
   root.lastChild.replaceWith(bento(panel(`${symLabel(S.quote) || sym} — interactive chart`, [toolbar, indPanel, chartBox, foot], null,
-    h('a', { class: 'btn sm', href: '#/workspace', title: 'Fundamentals, notes and theses for this symbol', text: '⌸ Research Workspace' }), 'c12'), benchPanel,
+    h('a', { class: 'btn sm', href: '#/workspace', title: 'Fundamentals, notes and theses for this symbol', text: 'Research Workspace' }), 'c12'), benchPanel,
     panel('Price & volume', stats, null, null, 'c6'), panel('Data quality & coverage', info, null, null, 'c6'), newsPanel));
   S.onQuote = () => { if (stats.isConnected) renderStats(); };
   syncToolbar(); renderStats(); load(false); loadBench();
@@ -1559,12 +1561,12 @@ VIEWS.watchlists = async root => {
         h('button', { class: 'btn sm', type: 'button', text: 'Yes, delete', onclick: async () => { try { const r = await api(`/watchlists/${enc(w.id)}?revision=${w.revision}`, undefined, 'DELETE'); sel = r.default_id; store.set('ws.wl.sel', sel); const m = msgLine(); m.ok(`Deleted “${w.name}”.`); refreshAll(m); } catch (x) { msg.err(x.message); confirmRow.hidden = true; if (x.status === 409) refreshAll(msg); } } }),
         h('button', { class: 'btn sm', type: 'button', text: 'Keep it', onclick: () => { confirmRow.hidden = true; delBtn.focus(); } })));
     delBtn.addEventListener('click', () => { confirmRow.hidden = false; confirmRow.querySelector('button').focus(); });
-    const actions = h('div', { class: 'btn-group', role: 'group', 'aria-label': 'Watchlist actions' },
+    const actions = h('div', { class: 'row', role: 'group', 'aria-label': 'Watchlist actions' },
       h('button', { class: 'btn sm', type: 'button', text: 'Rename', onclick: () => { renameForm.hidden = false; renameIn.focus(); renameIn.select(); } }),
       h('button', { class: 'btn sm', type: 'button', text: w.is_default ? 'Default ✓' : 'Make default', disabled: w.is_default, title: 'The default list is the one shown on Market Overview',
         onclick: async () => { try { await api(`/watchlists/${enc(w.id)}/default`, {}); msg.ok(`“${w.name}” is now the default list.`); refreshAll(msg); } catch (x) { msg.err(x.message); } } }),
       h('button', { class: 'btn sm', type: 'button', text: 'Screen this list', disabled: !w.count, onclick: () => { store.set('ws.scr.pending', { universe: 'watchlist', watchlist_id: w.id }); go('screener'); } }),
-      h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh', title: 'Reload quotes and recompute daily technicals', onclick: () => { msg.clear(); msg.force = true; drawDetail(msg); msg.force = false; } }), delBtn);
+      h('button', { class: 'btn sm', type: 'button', text: 'Refresh', title: 'Reload quotes and recompute daily technicals', onclick: () => { msg.clear(); msg.force = true; drawDetail(msg); msg.force = false; } }), delBtn);
     const tableBox = h('div', {});
     if (keepMsg && keepMsg.refocus) { keepMsg.refocus = false; setTimeout(() => addIn.focus(), 0); }   // keep typing symbols
     detail.replaceChildren(panel(w.name, [h('div', { class: 'row wl-head' }, actions), renameForm, confirmRow, addForm, msg, h('div', { style: 'margin-top:10px' }, tableBox)],
@@ -2245,27 +2247,27 @@ function renderForecast(root, f) {
 
   const chartBox = h('div', {});
   const explainerCard = h('div', { class: 'grid g3', style: 'margin-top:14px' },
-    h('div', { class: 'panel', style: 'padding:12px' },
-      h('div', { class: 'l mu', style: 'font-weight:600', text: '1. Observed Market Price (Fact)' }),
-      h('div', { class: 'v num', style: 'margin-top:4px', text: money(f.last_close, cur0) }),
-      h('div', { class: 'dim dim-xs-mt', text: `Real settled closing transaction executed on ${f.as_of_bar}. Empirical market observation; not a model estimation.` })
+    h('div', { class: 'metric' },
+      h('div', { class: 'l', text: 'Last close (observed)' }),
+      h('div', { class: 'v', text: money(f.last_close, cur0) }),
+      h('div', { class: 'dim dim-xs-mt', text: `The market close of ${f.as_of_bar}. Not a model output.` })
     ),
-    h('div', { class: 'panel', style: 'padding:12px' },
-      h('div', { class: 'l mu', style: 'font-weight:600', text: '2. Model Forecast Point (Expectation)' }),
-      h('div', { class: 'v num', style: 'margin-top:4px', text: money(f.final_price, cur0) }),
-      h('div', { class: 'dim dim-xs-mt', text: `Next-trading-day conditional expectation E[Price | Features] (${pct(f.pct_change)} implied move). Subject to estimation uncertainty and market regimes.` })
+    h('div', { class: 'metric' },
+      h('div', { class: 'l', text: 'Forecast (model estimate)' }),
+      h('div', { class: 'v', text: money(f.final_price, cur0) }),
+      h('div', { class: 'dim dim-xs-mt', text: `Next trading day, ${pct(f.pct_change)} from the last close. The real close can differ widely.` })
     ),
-    h('div', { class: 'panel', style: 'padding:12px' },
-      h('div', { class: 'l mu', style: 'font-weight:600', text: '3. Conformal Prediction Interval (Uncertainty)' }),
-      h('div', { class: 'v num', style: 'margin-top:4px', text: iv && iv.status === 'ok' ? `${money(iv.low, cur0)} – ${money(iv.high, cur0)}` : 'Insufficient Data' }),
-      h('div', { class: 'dim dim-xs-mt', text: `Nominal ${cov(iv)} coverage bracket calibrated on empirical out-of-sample residuals. Quantifies dispersion without assuming normality.` })
+    h('div', { class: 'metric' },
+      h('div', { class: 'l', text: 'Prediction interval (uncertainty)' }),
+      h('div', { class: 'v', text: iv && iv.status === 'ok' ? `${money(iv.low, cur0)} – ${money(iv.high, cur0)}` : 'Insufficient data' }),
+      h('div', { class: 'dim dim-xs-mt', text: `Nominal ${cov(iv)} coverage, calibrated on past forecast errors without assuming a normal distribution.` })
     )
   );
 
   const forecastVisualTile = panel(
-    `Forecast Visualisation · Recent History & Next-Day Prediction Target (${S.symbol})`,
+    `Recent closes and next-day forecast (${S.symbol})`,
     [chartBox, explainerCard],
-    `As of bar: ${f.as_of_bar} · Target Horizon: ${f.horizon} (${f.target.lstm}). Shows the last observed close, the forecast and its prediction interval.`,
+    `As of bar ${f.as_of_bar}. Horizon: ${f.horizon} (${f.target.lstm}).`,
     null,
     'c12'
   );
@@ -2277,22 +2279,22 @@ function renderForecast(root, f) {
       const actualData = [...evSeries.map(s => s.actual), null];
       const ensembleData = [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.final_price];
       const series = [
-        { name: 'Observed Close', color: 'var(--tx)', data: actualData, width: 2 },
+        { name: 'Observed close', color: 'var(--tx)', data: actualData, width: 2 },
         { name: `${f.model_label} forecast (◆)`, color: 'var(--acc)', data: ensembleData, width: 2, dash: [4, 3] }
       ];
       if (f.components) {
         if (f.components.linear_regression != null) {
           series.push({
-            name: 'Linear Regression',
-            color: 'var(--info)',
+            name: 'Linear regression',
+            color: 'var(--c2)',
             data: [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.components.linear_regression],
             dash: [2, 3]
           });
         }
         if (f.components.lstm != null) {
           series.push({
-            name: 'LSTM Estimate',
-            color: 'var(--gain)',
+            name: 'LSTM',
+            color: 'var(--c1)',
             data: [...evSeries.map((s, idx) => idx === evSeries.length - 1 ? s.actual : null), f.components.lstm],
             dash: [2, 3]
           });
@@ -2330,7 +2332,7 @@ function renderForecast(root, f) {
         h('div', { class: 'dim fs-xs' }, `${f.model_label} model estimate, generated ${f.generated_ts}. Not an observed price.`)
       ),
       h('div', { class: 'hero-stats' },
-        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Last Completed Bar' }), h('div', { class: 'v', text: `${money(f.last_close, cur0)}` }), h('div', { class: 'dim fs-xs' }, f.as_of_bar)),
+        h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Last completed bar' }), h('div', { class: 'v', text: `${money(f.last_close, cur0)}` }), h('div', { class: 'dim fs-xs' }, f.as_of_bar)),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Target' }), h('div', { class: 'v', text: f.target.lstm })),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Provider' }), h('div', { class: 'v', text: f.data_provider })),
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Beat naive?' }), h('div', { class: 'v', text: f.evaluation.beats_naive ? 'Yes' : 'No' }))
@@ -2386,16 +2388,14 @@ VIEWS.evaluation = async root => {
     : h('div', { class: 'c12' }, note('', 'Walk-forward was not run for this forecast. Tick “Also run walk-forward” in the Forecast Lab to add it.'));
 
   const emhExplainer = note('info',
-    h('b', { text: 'Why do quantitative models struggle to beat naive persistence? ' }),
-    'Under the Efficient Market Hypothesis and empirical finance literature (Fama, 1970; Campbell, Lo & MacKinlay, 1997), daily stock prices closely follow a martingale: E[P_{t+1} | I_t] ≈ P_t. ' +
-    'The naive persistence benchmark (tomorrow\'s price = today\'s price) has an out-of-sample squared error bounded by the variance of true daily market innovations. ' +
-    'Any parameterized statistical model (Linear Regression, LSTM) predicting price levels directly in non-stationary space adds estimation variance (Var(β̂)) to the irreducible market noise, ' +
-    'frequently yielding a slightly higher MSE out-of-sample than naive persistence. This is standard financial econometrics, not model failure.'
+    h('b', { text: 'Why is the naive guess hard to beat? ' }),
+    'Daily stock prices behave much like a random walk (Fama, 1970; Campbell, Lo & MacKinlay, 1997), so the simplest good guess for tomorrow is today\'s price. ' +
+    'A model has to estimate its parameters from past data. That adds its own error to the market noise, so on held-out days it often scores slightly worse than the naive guess.'
   );
 
   root.append(bento(
     h('div', { class: 'c12' }, emhExplainer),
-    panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.blend_is_lstm ? ev.models.filter(m => m.model !== 'lr_lstm_ensemble') : ev.models), ev.blend_is_lstm ? h('div', { class: 'dim', text: 'The forecast shown in this app is the LSTM alone: Linear Regression has weight 0, so there is no separate ensemble result.' }) : '', ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), ev.conclusion + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
+    panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.blend_is_lstm ? ev.models.filter(m => m.model !== 'lr_lstm_ensemble') : ev.models, { label: 'Out-of-sample comparison (scrollable)' }), ev.blend_is_lstm ? h('div', { class: 'dim', text: 'The forecast shown in this app is the LSTM alone: Linear Regression has weight 0, so there is no separate ensemble result.' }) : '', ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), ev.conclusion + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
       reasons.length ? h('details', {}, h('summary', { text: `Metrics that could not be computed (${reasons.length})` }), h('ul', {}, reasons.map(t => h('li', { text: t })))) : '',
       h('div', { class: 'dim', text: `Horizon: ${ev.horizon.definition}.` }), h('div', { class: 'dim', text: ev.mase_note }), h('div', { class: 'dim', text: ev.ci_note }),
       ev.n_dropped_gap ? note('warn', `${ev.n_dropped_gap} target(s) were excluded because more than ${ev.max_gap_days} calendar days separated them from their base bar (missing data), so they are not next-day forecasts.`) : '',
@@ -2412,7 +2412,7 @@ VIEWS.evaluation = async root => {
     wfTile
   ));
 
-  const col = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--info)', lstm: 'var(--acc)', lr_lstm_ensemble: 'var(--gain)' };
+  const col = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--c2)', lstm: 'var(--c1)', lr_lstm_ensemble: 'var(--acc)' };
   lineChart(a, { labels: lab, aria: 'Actual versus predicted closes', series: ['actual', 'naive', 'linear_regression', 'lstm', 'lr_lstm_ensemble'].map(k => ({ name: k.replace(/_/g, ' '), color: col[k], data: ev.series.map(s => s[k] ?? null), dash: k === 'naive' ? [3, 3] : null, width: k === 'actual' ? 2 : 1.3 })) });
   const res = ev.residual_series.lr_lstm_ensemble; histChart(r1, res.map(x => x.residual), { aria: 'Histogram of ensemble residuals' });
   lineChart(r2, { labels: res.map(x => x.date), zero: 0, height: 200, aria: 'Ensemble residuals over time', series: [{ name: 'residual', color: 'var(--info)', data: res.map(x => x.residual) }] });
@@ -2484,10 +2484,10 @@ function renderBacktest(r) {
     const sens = sd.threshold_sensitivity || [];
 
     const distMetrics = h('div', { class: 'grid g4' },
-      metric('Min Predicted Return', pct(minP), dir(minP || 0)[0]),
-      metric('Max Predicted Return', pct(maxP), dir(maxP || 0)[0]),
-      metric('Mean Predicted Return', pct(meanP), dir(meanP || 0)[0]),
-      metric('Signal Volatility (σ)', pct(stdP))
+      metric('Lowest predicted return', pct(minP), dir(minP || 0)[0]),
+      metric('Highest predicted return', pct(maxP), dir(maxP || 0)[0]),
+      metric('Average predicted return', pct(meanP), dir(meanP || 0)[0]),
+      metric('Signal volatility (σ)', pct(stdP))
     );
 
     const pctRow = p.p50 != null ? h('div', { class: 'grid g5', style: 'margin-top:10px' },
@@ -2505,10 +2505,10 @@ function renderBacktest(r) {
       { h: 'Execution Status', f: row => row.threshold_pct === (sd.buy_threshold_pct || 0.50) ? (row.buy_count > 0 ? '✓ Executed' : '0 trades (stays in cash)') : (row.threshold_pct < (sd.buy_threshold_pct || 0.50) ? 'More aggressive threshold' : 'More conservative threshold') }
     ], sens) : null;
 
-    diagTile = panel('Signal Distribution & Threshold Sensitivity Analysis', [
+    diagTile = panel('Signal distribution and threshold sensitivity', [
       distMetrics,
       pctRow,
-      sensTable ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'l mu', style: 'margin-bottom:6px', text: 'Threshold Sensitivity Breakdown' }), sensTable) : '',
+      sensTable ? h('div', { style: 'margin-top:12px' }, h('div', { class: 'l mu', style: 'margin-bottom:6px', text: 'Results by threshold' }), sensTable) : '',
       note('warn', h('b', { text: 'Scientific Caution: ' }),
         'Do NOT artificially lower thresholds merely to generate trades or maximize historical backtest returns. ' +
         'Selecting a threshold after observing the out-of-sample signal distribution is in-sample parameter snooping (p-hacking). ' +
@@ -2608,7 +2608,7 @@ function equityMissingNote(positions, payload) {
   };
 }
 VIEWS.portfolio = async root => {
-  root.append(h('h1', {}, 'Portfolio & Paper Trading ', h('span', { class: 'sim', text: 'SIMULATED' })), h('p', { class: 'sub', text: 'A local paper portfolio. Balances here are a simulation parameter you set, never a real account. Orders are priced from a freshly retrieved quote.' }));
+  root.append(h('h1', {}, 'Portfolio & Paper Trading ', h('span', { class: 'sim', text: 'Simulated' })), h('p', { class: 'sub', text: 'A local paper portfolio. Balances here are a simulation parameter you set, never a real account. Orders are priced from a freshly retrieved quote.' }));
   const body = h('div', {}); root.append(body); await drawPortfolio(body);
 };
 async function drawPortfolio(body, done) {   // `done`: a message to show above the redrawn order form
@@ -2696,7 +2696,7 @@ const fsp = (v, d = 2) => v == null ? '—' : h('span', { class: dir(v)[0] }, pc
 const reasonNote = (title, x) => note('', h('b', { text: title + ' ' }), x && x.reason ? x.reason : 'Not available.');
 
 VIEWS.intelligence = async root => {
-  root.append(h('h1', {}, 'Portfolio Intelligence ', h('span', { class: 'sim', text: 'SIMULATED' })),
+  root.append(h('h1', {}, 'Portfolio Intelligence ', h('span', { class: 'sim', text: 'Simulated' })),
     h('p', { class: 'sub', text: 'Read-only analytics of the paper portfolio: holdings, allocation, concentration, risk, benchmark comparison and — when the trade log allows it — actual performance. Nothing here can place, change or cancel an order. Descriptive only: not investment advice and not a forecast.' }));
   const cfg = Object.assign({ benchmark: 'auto', rf: 0, tab: 'overview' }, store.get('ws.pi', {}));
   if (!PI_TABS.some(t => t[0] === cfg.tab)) cfg.tab = 'overview';
@@ -2706,7 +2706,7 @@ VIEWS.intelligence = async root => {
     [['^NSEI', 'NIFTY 50'], ['^BSESN', 'SENSEX'], ['^NSEBANK', 'NIFTY Bank'], ['^GSPC', 'S&P 500'], ['^IXIC', 'NASDAQ Composite']].map(([v, l]) => h('option', { value: v, text: l })));
   benchSel.value = cfg.benchmark;
   const rfIn = h('input', { class: 'inp sm', id: 'pi-rf', type: 'number', min: '0', max: '20', step: '0.25', value: String(cfg.rf), style: 'width:90px' });
-  const reloadBtn = h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh' }), status = h('span', { class: 'dim pi-status', role: 'status', 'aria-live': 'polite' });
+  const reloadBtn = h('button', { class: 'btn sm', type: 'button', text: 'Refresh' }), status = h('span', { class: 'dim pi-status', role: 'status', 'aria-live': 'polite' });
   const bar = h('div', { class: 'row pi-bar' }, h('div', { class: 'fld' }, h('label', { for: 'pi-bench', text: 'Benchmark' }), benchSel),
     h('div', { class: 'fld' }, h('label', { for: 'pi-rf', text: 'Risk-free rate (annual %)' }), rfIn), reloadBtn, status);
   const tabs = h('div', { class: 'pi-tabs', role: 'tablist', 'aria-label': 'Portfolio Intelligence sections' });
@@ -2986,7 +2986,7 @@ VIEWS.workspace = async root => {
       busy(p, 'Loading fundamentals from the provider…');
       let f; try { f = await fund(force); } catch (e) { if (alive()) { p.replaceChildren(errBox(e, () => DRAW.fundamentals(p, force)), note('', 'Nothing is substituted when the provider fails. Try again in a minute.')); done(p); } return; }
       if (!alive()) return;
-      const refresh = h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh from provider', title: 'Ask the provider again (rate limited; normally cached for 12 hours)', onclick: () => { drawn.add('fundamentals'); DRAW.fundamentals(p, true); } });
+      const refresh = h('button', { class: 'btn sm', type: 'button', text: 'Refresh from provider', title: 'Ask the provider again (rate limited; normally cached for 12 hours)', onclick: () => { drawn.add('fundamentals'); DRAW.fundamentals(p, true); } });
       if (f.status === 'no_data') { p.replaceChildren(empty('No company data', f.message + ' Check the symbol (Indian listings need NSE: or .NS).'), h('div', {}, refresh)); done(p); return; }
       const cur0 = f.currency || {};
       const head = h('div', { class: 'row rw-head' }, provTag(), h('span', { class: 'dim', text: `${f.provider} · retrieved ${tsLocal(f.retrieved_ts)}${f.from_cache ? ` · cached ${age(f.cache_age_seconds)}` : ''} · trading currency ${cur0.trading || '—'} · reporting currency ${cur0.reporting || '—'}` }), refresh);
@@ -3265,7 +3265,7 @@ VIEWS.risk = async root => {
 
 VIEWS.health = async root => {
   root.append(
-    h('div', { class: 'page-head' }, h('h1', { text: 'Data & Model Health' }), h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh', onclick: () => render() })),
+    h('div', { class: 'page-head' }, h('h1', { text: 'Data & Model Health' }), h('button', { class: 'btn sm', type: 'button', text: 'Refresh', onclick: () => render() })),
     h('p', { class: 'sub', text: 'Measured, not claimed: provider outcomes, latencies, caches, background jobs and saved models.' })
   );
   const body = h('div', {}); root.append(body); body.append(loading());
@@ -3431,18 +3431,18 @@ function buildTickerTape(quotes) {
     const [fg, fl] = FRESH[q.freshness] || FRESH.unavailable;
     return h('button', { type: 'button', class: `tick-item f-${q.freshness || 'unavailable'}`, tabindex: dup ? '-1' : (i === 0 ? '0' : '-1'),
       title: `${fullSym} · ${fl}${q.age_seconds != null ? ` (${age(q.age_seconds)} old)` : ''} · ${provenanceShort(q)}`,
-      'aria-label': dup ? null : `${fullSym} ${q.price != null ? nf(q.price) : 'no price'}${chg != null ? `, ${pct(chg)}` : ''}, ${fl}. Load instrument.`,
+      'aria-label': dup ? null : `${fullSym} ${q.price != null ? nf(q.price) : 'no price'}${chg != null ? ` ${g} ${nf(Math.abs(chg), 2)}%` : ''} ${fl}. Load instrument.`,
       onclick: () => setSymbol(fullSym) },
-      h('span', { class: 'tick-sym', text: fullSym }),
-      h('span', { class: 'tick-px', text: q.price != null ? nf(q.price) : '—' }),
+      h('span', { class: 'tick-sym', text: fullSym }), ' ',
+      h('span', { class: 'tick-px', text: q.price != null ? nf(q.price) : '—' }), ' ',
       chg != null ? h('span', { class: `tick-chg ${cls}`, text: g + ' ' + nf(Math.abs(chg), 2) + '%' }) : '',
-      h('span', { class: 'tick-fresh', 'aria-hidden': 'true', text: fg }));
+      h('span', { class: 'tick-fresh', 'aria-hidden': 'true', 'data-glyph': fg }));
   };
   scroll.replaceChildren(h('div', { class: 'tick-half' }, quotes.map((q, i) => makeItem(q, i, false))),
     h('div', { class: 'tick-half tick-dup', 'aria-hidden': 'true' }, quotes.map((q, i) => makeItem(q, i, true))));
   // Tape label summarises freshness so the strip never implies real-time data it does not have.
   const kinds = [...new Set(quotes.map(q => q.freshness || 'unavailable'))], lab = $('#tape-label');
-  if (lab) { lab.textContent = !quotes.length ? 'MARKETS' : kinds.length === 1 ? `MARKETS · ${(FRESH[kinds[0]] || FRESH.unavailable)[1].toUpperCase()}` : 'MARKETS · MIXED FRESHNESS';
+  if (lab) { lab.textContent = !quotes.length ? 'Markets' : kinds.length === 1 ? `Markets · ${(FRESH[kinds[0]] || FRESH.unavailable)[1]}` : 'Markets · Mixed freshness';
     lab.title = 'Freshness of the quotes in this tape; hover or focus an item for its source time.'; }
 }
 function initTape() {
@@ -3496,7 +3496,7 @@ function updateRailFooter(q) {
 /* ---------------------------------------------------------------- router */
 const cur = () => (location.hash.replace(/^#\//, '') || 'overview').split('?')[0];
 // Section names come from the navigation itself, so titles and shortcuts never drift from the visible labels.
-const navLabel = name => { const a = document.querySelector(`.rail nav a[href="#/${name}"]`); return a ? a.textContent.replace(/\s+/g, ' ').trim().replace(/^\S+\s/, '') : name; };
+const navLabel = name => { const a = document.querySelector(`.rail nav a[href="#/${name}"]`); return a ? a.textContent.replace(/\s+/g, ' ').trim() : name; };
 let _renderGen = 0;
 function render() {
   const gen = ++_renderGen;
