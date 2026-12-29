@@ -6,7 +6,9 @@ All notable changes to Stock Prediction Python are documented in this file. Hist
 
 - **Cold start:** the free Render server stops when idle, and opening the site then showed a bare "502". Vercel now shows a starting page that checks `/api/health` every 5 seconds for at most 2.5 minutes and then opens the same address. A page that is already open waits in the same way, with one check for all its reads. Forms and orders are never sent twice.
 - **PDF export:** a damaged font file no longer stops the export (`TTFError`); amounts then show INR instead of ₹.
-- **Calibrated model files:** loading an unsigned file is refused unless the caller passes `allow_unsigned=True`. An interrupted save leaves no half-written file.
+- **Calibrated model files:** loading an unsigned file is refused unless the caller passes `allow_unsigned=True`. An interrupted save leaves no half-written file. A correctly signed file is also refused when its format or the scikit-learn version that wrote it does not match.
+- **Starting page:** opened directly at `/wake/index.html` it reloaded itself for ever once the server was awake. Vercel now serves only its script and style there.
+- **Tests:** every address the browser code asks for must exist in the API, with the method it uses.
 
 ## 2026-12-28
 

@@ -29,12 +29,14 @@ import hmac
 import math
 import hashlib
 import tempfile
+import warnings
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Sequence
 
 import numpy as np
 import pandas as pd
 import joblib
+from sklearn.exceptions import InconsistentVersionWarning
 
 import config
 import logging_utils
@@ -69,6 +71,14 @@ DEFAULT_EXECUTION_MODE = "next_open"
 _SIGNED_ENVELOPE_MAGIC = b"CALP_HMAC_V1\x00\x00\x00\x00"  # 16-byte raw header
 _SIGNED_DIGEST_LEN = 32  # SHA-256 digest size in bytes
 _MIN_HMAC_KEY_LEN = 16
+_FORMAT_VERSION = "1.0"
+
+
+def _deserialize(raw: bytes) -> Any:
+    with warnings.catch_warnings():
+        # scikit-learn only warns about a model from another version, which may then give wrong results.
+        warnings.simplefilter("error", InconsistentVersionWarning)
+        return joblib.load(io.BytesIO(raw))
 
 
 def _finite_float_or_none(value: Any) -> Optional[float]:
@@ -474,7 +484,7 @@ class CalibratedEnsemblePipeline:
 
         os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
         payload = {
-            "version": "1.0",
+            "version": _FORMAT_VERSION,
             "saved_at_utc": datetime.now(timezone.utc).isoformat(),
             "target_type": self.target_type,
             "execution_mode": self.execution_mode,
@@ -569,7 +579,7 @@ class CalibratedEnsemblePipeline:
             if not hmac.compare_digest(actual_sig, expected_sig):
                 raise ValueError("Pipeline checkpoint HMAC-SHA256 verification failed.")
             try:
-                payload = joblib.load(io.BytesIO(payload_bytes))
+                payload = _deserialize(payload_bytes)
             except Exception as e:
                 raise ValueError(f"Failed to deserialize verified pipeline payload: {e}") from e
         else:
@@ -582,12 +592,14 @@ class CalibratedEnsemblePipeline:
                     "Unsigned pipeline checkpoint refused: set CAL_PIPELINE_HMAC_KEY, or pass allow_unsigned=True for a file you made yourself."
                 )
             try:
-                payload = joblib.load(io.BytesIO(raw))
+                payload = _deserialize(raw)
             except Exception as e:
                 raise ValueError(f"Failed to deserialize pipeline checkpoint: {e}") from e
 
         if not isinstance(payload, dict):
             raise ValueError("Invalid pipeline checkpoint payload: expected dict.")
+        if payload.get("version") != _FORMAT_VERSION:
+            raise ValueError(f"Pipeline checkpoint format {payload.get('version')!r} is not supported (expected {_FORMAT_VERSION!r}); train and save the model again.")
 
         saved_feature_names = payload.get("feature_names")
         if not saved_feature_names or not isinstance(saved_feature_names, (list, tuple)):
