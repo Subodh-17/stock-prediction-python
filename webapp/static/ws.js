@@ -1214,7 +1214,7 @@ VIEWS.research = async root => {
       h('button', { type: 'button', class: 'btn sm', 'aria-label': 'Zoom in', title: 'Zoom in (+)', text: '+', onclick: () => pc.zoomIn() }),
       h('button', { type: 'button', class: 'btn sm', title: 'Show the whole range (0 or double-click)', text: 'Fit', onclick: () => pc.fit() }),
       h('button', { type: 'button', class: 'btn sm', title: 'Restore the default timeframe, chart type, indicators and zoom', text: 'Reset chart', onclick: () => { Object.assign(cfg, chartDefaults()); save(); syncToolbar(); renderIndPanel(); load(false); loadBench(); } }),
-      h('button', { type: 'button', class: 'btn sm', title: 'Fetch again (the server may answer from its short-lived cache; the cache age is shown)', text: '↺ Refresh', onclick: () => { S.tfNoData.set.clear(); syncToolbar(); load(true); loadBench(); loadQuote(true); } }))));
+      h('button', { type: 'button', class: 'btn sm', title: 'Fetch again (the server may answer from its short-lived cache; the cache age is shown)', text: 'Refresh', onclick: () => { S.tfNoData.set.clear(); syncToolbar(); load(true); loadBench(); loadQuote(true); } }))));
   function syncToolbar() {
     tfBtns.forEach(b => { const on = b.dataset.tf === cfg.tf, nd = S.tfNoData.set.has(b.dataset.tf);
       b.classList.toggle('act', on); b.setAttribute('aria-pressed', String(on)); b.disabled = nd && !on;
@@ -1336,7 +1336,7 @@ VIEWS.research = async root => {
   const newsPanel = panel('News', news, null, null, 'c4');
   newsPanel.hidden = true;
   root.lastChild.replaceWith(bento(panel(`${symLabel(S.quote) || sym} — interactive chart`, [toolbar, indPanel, chartBox, foot], null,
-    h('a', { class: 'btn sm', href: '#/workspace', title: 'Fundamentals, notes and theses for this symbol', text: '⌸ Research Workspace' }), 'c12'), benchPanel,
+    h('a', { class: 'btn sm', href: '#/workspace', title: 'Fundamentals, notes and theses for this symbol', text: 'Research Workspace' }), 'c12'), benchPanel,
     panel('Price & volume', stats, null, null, 'c6'), panel('Data quality & coverage', info, null, null, 'c6'), newsPanel));
   S.onQuote = () => { if (stats.isConnected) renderStats(); };
   syncToolbar(); renderStats(); load(false); loadBench();
@@ -1561,12 +1561,12 @@ VIEWS.watchlists = async root => {
         h('button', { class: 'btn sm', type: 'button', text: 'Yes, delete', onclick: async () => { try { const r = await api(`/watchlists/${enc(w.id)}?revision=${w.revision}`, undefined, 'DELETE'); sel = r.default_id; store.set('ws.wl.sel', sel); const m = msgLine(); m.ok(`Deleted “${w.name}”.`); refreshAll(m); } catch (x) { msg.err(x.message); confirmRow.hidden = true; if (x.status === 409) refreshAll(msg); } } }),
         h('button', { class: 'btn sm', type: 'button', text: 'Keep it', onclick: () => { confirmRow.hidden = true; delBtn.focus(); } })));
     delBtn.addEventListener('click', () => { confirmRow.hidden = false; confirmRow.querySelector('button').focus(); });
-    const actions = h('div', { class: 'btn-group', role: 'group', 'aria-label': 'Watchlist actions' },
+    const actions = h('div', { class: 'row', role: 'group', 'aria-label': 'Watchlist actions' },
       h('button', { class: 'btn sm', type: 'button', text: 'Rename', onclick: () => { renameForm.hidden = false; renameIn.focus(); renameIn.select(); } }),
       h('button', { class: 'btn sm', type: 'button', text: w.is_default ? 'Default ✓' : 'Make default', disabled: w.is_default, title: 'The default list is the one shown on Market Overview',
         onclick: async () => { try { await api(`/watchlists/${enc(w.id)}/default`, {}); msg.ok(`“${w.name}” is now the default list.`); refreshAll(msg); } catch (x) { msg.err(x.message); } } }),
       h('button', { class: 'btn sm', type: 'button', text: 'Screen this list', disabled: !w.count, onclick: () => { store.set('ws.scr.pending', { universe: 'watchlist', watchlist_id: w.id }); go('screener'); } }),
-      h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh', title: 'Reload quotes and recompute daily technicals', onclick: () => { msg.clear(); msg.force = true; drawDetail(msg); msg.force = false; } }), delBtn);
+      h('button', { class: 'btn sm', type: 'button', text: 'Refresh', title: 'Reload quotes and recompute daily technicals', onclick: () => { msg.clear(); msg.force = true; drawDetail(msg); msg.force = false; } }), delBtn);
     const tableBox = h('div', {});
     if (keepMsg && keepMsg.refocus) { keepMsg.refocus = false; setTimeout(() => addIn.focus(), 0); }   // keep typing symbols
     detail.replaceChildren(panel(w.name, [h('div', { class: 'row wl-head' }, actions), renameForm, confirmRow, addForm, msg, h('div', { style: 'margin-top:10px' }, tableBox)],
@@ -2706,7 +2706,7 @@ VIEWS.intelligence = async root => {
     [['^NSEI', 'NIFTY 50'], ['^BSESN', 'SENSEX'], ['^NSEBANK', 'NIFTY Bank'], ['^GSPC', 'S&P 500'], ['^IXIC', 'NASDAQ Composite']].map(([v, l]) => h('option', { value: v, text: l })));
   benchSel.value = cfg.benchmark;
   const rfIn = h('input', { class: 'inp sm', id: 'pi-rf', type: 'number', min: '0', max: '20', step: '0.25', value: String(cfg.rf), style: 'width:90px' });
-  const reloadBtn = h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh' }), status = h('span', { class: 'dim pi-status', role: 'status', 'aria-live': 'polite' });
+  const reloadBtn = h('button', { class: 'btn sm', type: 'button', text: 'Refresh' }), status = h('span', { class: 'dim pi-status', role: 'status', 'aria-live': 'polite' });
   const bar = h('div', { class: 'row pi-bar' }, h('div', { class: 'fld' }, h('label', { for: 'pi-bench', text: 'Benchmark' }), benchSel),
     h('div', { class: 'fld' }, h('label', { for: 'pi-rf', text: 'Risk-free rate (annual %)' }), rfIn), reloadBtn, status);
   const tabs = h('div', { class: 'pi-tabs', role: 'tablist', 'aria-label': 'Portfolio Intelligence sections' });
@@ -2986,7 +2986,7 @@ VIEWS.workspace = async root => {
       busy(p, 'Loading fundamentals from the provider…');
       let f; try { f = await fund(force); } catch (e) { if (alive()) { p.replaceChildren(errBox(e, () => DRAW.fundamentals(p, force)), note('', 'Nothing is substituted when the provider fails. Try again in a minute.')); done(p); } return; }
       if (!alive()) return;
-      const refresh = h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh from provider', title: 'Ask the provider again (rate limited; normally cached for 12 hours)', onclick: () => { drawn.add('fundamentals'); DRAW.fundamentals(p, true); } });
+      const refresh = h('button', { class: 'btn sm', type: 'button', text: 'Refresh from provider', title: 'Ask the provider again (rate limited; normally cached for 12 hours)', onclick: () => { drawn.add('fundamentals'); DRAW.fundamentals(p, true); } });
       if (f.status === 'no_data') { p.replaceChildren(empty('No company data', f.message + ' Check the symbol (Indian listings need NSE: or .NS).'), h('div', {}, refresh)); done(p); return; }
       const cur0 = f.currency || {};
       const head = h('div', { class: 'row rw-head' }, provTag(), h('span', { class: 'dim', text: `${f.provider} · retrieved ${tsLocal(f.retrieved_ts)}${f.from_cache ? ` · cached ${age(f.cache_age_seconds)}` : ''} · trading currency ${cur0.trading || '—'} · reporting currency ${cur0.reporting || '—'}` }), refresh);
@@ -3265,7 +3265,7 @@ VIEWS.risk = async root => {
 
 VIEWS.health = async root => {
   root.append(
-    h('div', { class: 'page-head' }, h('h1', { text: 'Data & Model Health' }), h('button', { class: 'btn sm', type: 'button', text: '↺ Refresh', onclick: () => render() })),
+    h('div', { class: 'page-head' }, h('h1', { text: 'Data & Model Health' }), h('button', { class: 'btn sm', type: 'button', text: 'Refresh', onclick: () => render() })),
     h('p', { class: 'sub', text: 'Measured, not claimed: provider outcomes, latencies, caches, background jobs and saved models.' })
   );
   const body = h('div', {}); root.append(body); body.append(loading());
