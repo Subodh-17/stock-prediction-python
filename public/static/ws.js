@@ -364,14 +364,15 @@ function lineChart(box, o) {   // o: {labels, series:[{name,color,data,dash,widt
       x.strokeStyle = ink(r.color); x.lineWidth = 1.5; x.setLineDash([]); x.beginPath();
       x.moveTo(cx, yt); x.lineTo(cx, yb); x.moveTo(cx - half, yt); x.lineTo(cx + half, yt); x.moveTo(cx - half, yb); x.lineTo(cx + half, yb); x.stroke();
     }
-    for (const mk of o.markers || []) { x.fillStyle = ink(mk.color); x.font = '12px ' + css('--sans'); x.textAlign = 'center'; x.fillText(mk.glyph, xs(mk.i), y(mk.y) + (mk.glyph === '▲' ? 14 : -6)); }
+    for (const mk of o.markers || []) { x.fillStyle = ink(mk.color); x.font = '12px ' + css('--sans'); x.textAlign = 'center'; const on = !'▲▼'.includes(mk.glyph); x.textBaseline = on ? 'middle' : 'alphabetic';   // a point marker sits on its value; trade arrows sit beside it
+      x.fillText(mk.glyph, xs(mk.i), y(mk.y) + (on ? 0 : mk.glyph === '▲' ? 14 : -6)); x.textBaseline = 'alphabetic'; }
     const rangeAt = i => ranges.filter(r => r.i === i).map(r => `${r.name}: ${yf(r.lo)} – ${yf(r.hi)}`);
     hover(m, o.labels, i => [o.labels[i], ...o.series.map(s => `${s.name}: ${s.data[i] == null ? '—' : yf(s.data[i])}`), ...rangeAt(i)].join('\n'),
       px => { const i = Math.round((px - L) / (w - L - R) * (n - 1)); return i >= 0 && i < n ? i : null; });
   };
   draw(); m.c.redraw = draw; new ResizeObserver(draw).observe(box);
   box.prepend(h('div', { class: 'legend' },
-    o.series.map(s => h('span', {}, h('i', { class: 'sw', style: `border-color:${s.color};${s.dash ? 'border-top-style:dashed' : ''}` }), s.name)),
+    o.series.map(s => h('span', {}, h('i', { class: 'sw', style: `border-color:${s.color};${s.dash ? `border-top-style:${s.dash[0] < 3 ? 'dotted' : 'dashed'}` : ''}` }), s.name)),
     ranges.map(r => h('span', {}, h('i', { class: 'sw sw-range', style: `border-color:${r.color};background:${r.color}` }), r.name))));
   const rangeCols = ranges.map(r => r.name);
   dataTable(box, o.aria || 'Chart data', ['Date', ...o.series.map(s => s.name), ...rangeCols],
@@ -536,7 +537,7 @@ function proChart(box, o = {}) {
         vmax = vmax || 1; p.lo = 0; p.hi = vmax; p.Y = v => p.bot - v / vmax * (p.h - 4);
         for (let i = i0; i <= i1; i++) { const b = bars[i]; if (b.v == null) continue; x.globalAlpha = .5; x.fillStyle = b.c >= b.o ? green : red; const hh = b.v / vmax * (p.h - 4); x.fillRect(Math.round(X(i) - cw / 2), p.bot - hh, Math.max(1, cw), hh); } x.globalAlpha = 1;
         if (vm) path(vm.lines.value, colorOf(vm), null, 1.3, p.Y);
-        x.fillStyle = mut; x.fillText('Vol', g.L + 4, p.top + 11); x.fillText(big(vmax), w - g.R + 6, p.top + 10); x.fillText('0', w - g.R + 6, p.bot); }
+        const vw = x.measureText('Vol').width; x.globalAlpha = .85; x.fillStyle = bg; x.fillRect(g.L + 1, p.top, vw + 6, 14); x.globalAlpha = 1; x.fillStyle = mut; x.fillText('Vol', g.L + 4, p.top + 11); x.fillText(big(vmax), w - g.R + 6, p.top + 10); x.fillText('0', w - g.R + 6, p.bot); }
       else { p.lo = 0; p.hi = 100; p.Y = v => p.top + (100 - v) / 100 * p.h; x.save(); x.setLineDash([3, 3]);
         [30, 70].forEach(v => { x.beginPath(); x.moveTo(g.L, Math.round(p.Y(v)) + .5); x.lineTo(w - g.R, Math.round(p.Y(v)) + .5); x.stroke(); x.fillText(v, w - g.R + 6, p.Y(v) + 4); }); x.restore();
         x.save(); x.beginPath(); x.rect(g.L, p.top, pw, p.h); x.clip(); path(p.e.lines.value, colorOf(p.e), null, 1.4, p.Y); x.restore();
@@ -626,15 +627,21 @@ function proChart(box, o = {}) {
 }
 
 /* ---------------------------------------------------------------- shared UI pieces */
-const panel = (title, body, foot, right, cls) => h('section', { class: 'pan' + (cls ? ' ' + cls : '') }, h('div', { class: 'pan-hd' }, h('h2', { text: title }), right || ''), h('div', { class: 'bd' }, body), foot ? h('div', { class: 'pan-ft', text: foot }) : '');
+const panel = (title, body, foot, right, cls) => nameTables(title, h('section', { class: 'pan' + (cls ? ' ' + cls : '') }, h('div', { class: 'pan-hd' }, h('h2', { text: title }), right || ''), h('div', { class: 'bd' }, body), foot ? h('div', { class: 'pan-ft', text: foot }) : ''));
+// A table without its own label takes its panel's title, so screen readers can tell the tables of a page apart.
+const nameTables = (title, el) => { for (const t of el.querySelectorAll(`.tw[aria-label="${TABLE_LABEL}"]`)) t.setAttribute('aria-label', title); return el; };
+const TABLE_LABEL = 'Data table (scrollable)';
 const bento = (...tiles) => h('div', { class: 'bento' }, ...tiles);
 const empty = (t, msg, action) => h('div', { class: 'empty' }, h('b', { text: t }), msg, action ? h('div', { style: 'margin-top:10px' }, action) : '');
 const note = (kind, ...c) => h('div', { class: 'note ' + kind }, c);
+const MODEL_NAMES = { actual: 'Actual close', naive: 'Naive (last close)', drift: 'Drift', linear_regression: 'Linear Regression', lstm: 'LSTM', lr_lstm_ensemble: 'Ensemble (LR + LSTM)' };
+const modelName = k => MODEL_NAMES[k] || String(k).replace(/_/g, ' ');
+const verdictText = s => String(s || '').replace(/\b(linear_regression|lr_lstm_ensemble|lstm|drift|naive)(?=:)/g, modelName).replace(/ -- /g, ', ').replace(/\.$/, '');   // server verdicts carry model keys
 const metric = (l, v, cls, title) => h('div', { class: 'metric', title }, h('div', { class: 'l', text: l }), h('div', { class: 'v ' + (cls || ''), text: v }));
 const loading = t => h('div', { class: 'empty' }, h('span', { class: 'spin' }), t || 'Loading…');
 function table(cols, rows, o = {}) {
   // Scrollable region must be keyboard-focusable (WCAG 2.1.1) and named, so arrow keys can scroll a wide table.
-  return h('div', { class: 'tw', tabindex: '0', role: 'region', 'aria-label': o.label || 'Data table (scrollable)' }, h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col', class: c.num ? 'num' : '', text: c.h })))),
+  return h('div', { class: 'tw', tabindex: '0', role: 'region', 'aria-label': o.label || TABLE_LABEL }, h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col', class: c.num ? 'num' : '', text: c.h })))),
     h('tbody', {}, rows.map(r => h('tr', {}, cols.map(c => { const v = c.f(r); return h('td', { class: (c.num ? 'num ' : '') + (c.cls ? c.cls(r) : '') }, v); }))))));
 }
 const errBox = (e, retryFn) => {
@@ -796,7 +803,7 @@ VIEWS.overview = async root => {
         const seriesList = ['actual', 'naive', 'drift', 'linear_regression', 'lstm', 'lr_lstm_ensemble']
           .filter(k => ev.series.some(s => s[k] != null))
           .map(k => ({
-            name: k.replace(/_/g, ' '),
+            name: modelName(k),
             color: colMap[k] || 'var(--mut)',
             data: ev.series.map(s => s[k] ?? null),
             dash: (k === 'naive' || k === 'drift') ? [3, 3] : null,
@@ -870,7 +877,7 @@ VIEWS.overview = async root => {
     const ev = fcCurrent.evaluation;
     const na = (r, k) => r[k] == null ? h('span', { class: 'dim', title: (r.unavailable || {})[k] || 'unavailable', text: 'n/a' }) : null;
     const evalCols = [
-      { h: 'Model / Baseline', f: r => r.model.replace(/_/g, ' ') },
+      { h: 'Model / Baseline', f: r => modelName(r.model) },
       { h: 'N', num: 1, f: r => r.n_obs },
       { h: 'Price RMSE ($)', num: 1, f: r => na(r, 'rmse') || nf(r.rmse, 3) },
       { h: 'Price MAE ($)', num: 1, f: r => na(r, 'mae') || nf(r.mae, 3) },
@@ -899,7 +906,7 @@ VIEWS.overview = async root => {
       [
         table(evalCols, ev.models, { label: 'Model Benchmark vs Baselines' }),
         h('div', { style: 'margin-top:10px' },
-          note(ev.status === 'insufficient_evaluation_data' ? 'warn' : (ev.beats_naive ? 'ok' : ''), h('b', { text: 'Verdict: ' }), ev.conclusion + '.'),
+          note(ev.status === 'insufficient_evaluation_data' ? 'warn' : (ev.beats_naive ? 'ok' : ''), h('b', { text: 'Verdict: ' }), verdictText(ev.conclusion) + '.'),
           intervalSummary,
           h('div', { class: 'dim dim-xs' },
             `Held-out period: ${ev.period.start} → ${ev.period.end} (${ev.n_obs} trading days) · 1-day ahead horizon · Target: ${ev.target}. Statistical uncertainty is not guaranteed future accuracy or profitability.`)
@@ -1101,7 +1108,7 @@ function quoteDetails(wasOpen = false) {
     h('dt', { text: 'Provider and feed' }), h('dd', { text: `${q.provider || '—'} (${q.data_type || 'unknown'})` }),
     h('dt', { text: 'Observed' }), h('dd', { text: tsLocal(q.exchange_ts || q.provider_ts || q.source_ts) }),
     h('dt', { text: 'Retrieved' }), h('dd', { text: tsLocal(q.retrieved_ts) + (q.from_cache ? `, cached ${age(q.cache_age_seconds)} ago` : '') }),
-    h('dt', { text: 'Quality flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.join(', ') : ((q.freshness === 'unavailable' || q.price == null) ? 'unavailable (no usable quote)' : ((q.freshness === 'stale' || q.is_stale) ? 'stale (fallback/expired quote)' : 'none reported')) })));
+    h('dt', { text: 'Quality flags' }), h('dd', { text: (q.quality_flags && q.quality_flags.length) ? q.quality_flags.map(k => k.replace(/_/g, ' ')).join(', ') : ((q.freshness === 'unavailable' || q.price == null) ? 'unavailable (no usable quote)' : ((q.freshness === 'stale' || q.is_stale) ? 'stale (fallback/expired quote)' : 'none reported')) })));
 }
 function refreshOverviewHero() {
   const old = document.getElementById('ov-hero');
@@ -2329,7 +2336,7 @@ function renderForecast(root, f) {
           h('span', { class: 'hero-px', text: money(f.final_price, cur0) }),
           h('span', { class: 'hero-chg ' + k }, g, ' ', pct(f.pct_change))
         ),
-        h('div', { class: 'dim fs-xs' }, `${f.model_label} model estimate, generated ${f.generated_ts}. Not an observed price.`)
+        h('div', { class: 'dim fs-xs' }, `${f.model_label} model estimate, generated ${tsLocal(f.generated_ts)}. Not an observed price.`)
       ),
       h('div', { class: 'hero-stats' },
         h('div', { class: 'hero-stat' }, h('div', { class: 'l', text: 'Last completed bar' }), h('div', { class: 'v', text: `${money(f.last_close, cur0)}` }), h('div', { class: 'dim fs-xs' }, f.as_of_bar)),
@@ -2341,7 +2348,7 @@ function renderForecast(root, f) {
     forecastVisualTile,
     f.dropped_partial_bar ? h('div', { class: 'c12' }, note('', `The ${f.dropped_partial_bar} bar belongs to a session that was still open, so it was excluded from modelling.`)) : '',
     panel('Components & uncertainty', [table([{ h: 'Model', f: r => r[0] }, { h: 'Predicted close', num: 1, f: r => nf(r[1]) }, { h: 'vs last close', num: 1, f: r => pct((r[1] / f.last_close - 1) * 100) }, { h: 'Weight', num: 1, f: r => nf((f.weights_used[r[2]] || 0) * 100, 0) + '%' }],
-      Object.entries(f.components).map(([n, v]) => [n.replace('_', ' '), v, n])), h('div', { style: 'height:10px' }), h('div', { class: 'l mu', text: 'Prediction interval' }), ivEl,
+      Object.entries(f.components).map(([n, v]) => [modelName(n), v, n])), h('div', { style: 'height:10px' }), h('div', { class: 'l mu', text: 'Prediction interval' }), ivEl,
       note('', 'No AI model contributes to this number by default (its weight is 0%). Model agreement is not a probability of being right.'),
       h('details', {}, h('summary', { text: 'Legacy heuristic confidence (not calibrated)' }), h('p', { class: 'mu', text: `Label: ${f.heuristic_confidence_legacy.label}. ${f.heuristic_confidence_legacy.note}` }))],
       `Horizon: ${f.horizon} · target: ${f.target.lstm} · ${f.target.adjustment}`, null, 'c6'),
@@ -2350,7 +2357,7 @@ function renderForecast(root, f) {
       h('dt', { text: 'LSTM training data ends' }), h('dd', { text: `${f.training.lstm_training_data_ends} (first evaluated date ${f.training.first_evaluated_date})` }),
       h('dt', { text: 'Timings of the run that produced this result' }), h('dd', { text: Object.entries(f.timings_ms).map(([a, b]) => `${a} ${nf(b / 1000, 1)}s`).join(' · ') || 'n/a' }), h('dt', { text: 'Generated' }), h('dd', { text: tsLocal(f.generated_ts) })),
       f.disclaimer, null, 'c6'),
-    h('div', { class: 'c12' }, note('', h('b', { text: 'Evaluation verdict: ' }), f.evaluation_summary + '. See Model Evaluation for the full comparison.'))
+    h('div', { class: 'c12' }, note('', h('b', { text: 'Evaluation verdict: ' }), verdictText(f.evaluation_summary) + '. See Model Evaluation for the full comparison.'))
   ));
 }
 
@@ -2371,7 +2378,7 @@ VIEWS.evaluation = async root => {
     root.append(empty('No forecast yet', 'Run a forecast first; evaluation is computed with it.', h('a', { class: 'btn pri', href: '#/forecast', text: 'Open Forecast Lab' }))); return;
   }
   const ev = f.evaluation, na = (r, k) => r[k] == null ? h('span', { class: 'dim', title: (r.unavailable || {})[k] || 'unavailable', text: 'n/a' }) : null;
-  const cols = [{ h: 'Model', f: r => r.model.replace(/_/g, ' ') }, { h: 'n', num: 1, f: r => r.n_obs }, { h: 'MAE', num: 1, f: r => na(r, 'mae') || nf(r.mae, 3) }, { h: 'RMSE', num: 1, f: r => na(r, 'rmse') || nf(r.rmse, 3) },
+  const cols = [{ h: 'Model', f: r => modelName(r.model) }, { h: 'n', num: 1, f: r => r.n_obs }, { h: 'MAE', num: 1, f: r => na(r, 'mae') || nf(r.mae, 3) }, { h: 'RMSE', num: 1, f: r => na(r, 'rmse') || nf(r.rmse, 3) },
     { h: 'Return RMSE', num: 1, f: r => r.return_rmse == null ? 'n/a' : nf(r.return_rmse * 100, 3) + '%' }, { h: 'MAPE', num: 1, f: r => na(r, 'mape') || nf(r.mape, 2) + '%' },
     { h: 'Direction', num: 1, f: r => na(r, 'directional_accuracy_pct') || nf(r.directional_accuracy_pct, 1) + '%' },
     { h: 'MASE', num: 1, f: r => na(r, 'mase') || nf(r.mase, 3) },
@@ -2395,7 +2402,7 @@ VIEWS.evaluation = async root => {
 
   root.append(bento(
     h('div', { class: 'c12' }, emhExplainer),
-    panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.blend_is_lstm ? ev.models.filter(m => m.model !== 'lr_lstm_ensemble') : ev.models, { label: 'Out-of-sample comparison (scrollable)' }), ev.blend_is_lstm ? h('div', { class: 'dim', text: 'The forecast shown in this app is the LSTM alone: Linear Regression has weight 0, so there is no separate ensemble result.' }) : '', ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), ev.conclusion + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
+    panel(`Out-of-sample comparison — ${ev.period.start} → ${ev.period.end} (${ev.n_obs} days)`, [table(cols, ev.blend_is_lstm ? ev.models.filter(m => m.model !== 'lr_lstm_ensemble') : ev.models, { label: 'Out-of-sample comparison (scrollable)' }), ev.blend_is_lstm ? h('div', { class: 'dim', text: 'The forecast shown in this app is the LSTM alone: Linear Regression has weight 0, so there is no separate ensemble result.' }) : '', ev.status === 'insufficient_evaluation_data' ? note('warn', h('b', { text: 'Insufficient evaluation data. ' }), ev.conclusion) : note('', h('b', { text: 'Verdict: ' }), verdictText(ev.conclusion) + '.'), ev.n_dropped_nonfinite ? note('warn', `${ev.n_dropped_nonfinite} day(s) with non-finite values were excluded (not imputed).`) : '',
       reasons.length ? h('details', {}, h('summary', { text: `Metrics that could not be computed (${reasons.length})` }), h('ul', {}, reasons.map(t => h('li', { text: t })))) : '',
       h('div', { class: 'dim', text: `Horizon: ${ev.horizon.definition}.` }), h('div', { class: 'dim', text: ev.mase_note }), h('div', { class: 'dim', text: ev.ci_note }),
       ev.n_dropped_gap ? note('warn', `${ev.n_dropped_gap} target(s) were excluded because more than ${ev.max_gap_days} calendar days separated them from their base bar (missing data), so they are not next-day forecasts.`) : '',
@@ -2413,11 +2420,11 @@ VIEWS.evaluation = async root => {
   ));
 
   const col = { actual: 'var(--tx)', naive: 'var(--dim)', drift: 'var(--mut)', linear_regression: 'var(--c2)', lstm: 'var(--c1)', lr_lstm_ensemble: 'var(--acc)' };
-  lineChart(a, { labels: lab, aria: 'Actual versus predicted closes', series: ['actual', 'naive', 'linear_regression', 'lstm', 'lr_lstm_ensemble'].map(k => ({ name: k.replace(/_/g, ' '), color: col[k], data: ev.series.map(s => s[k] ?? null), dash: k === 'naive' ? [3, 3] : null, width: k === 'actual' ? 2 : 1.3 })) });
+  lineChart(a, { labels: lab, aria: 'Actual versus predicted closes', series: ['actual', 'naive', 'linear_regression', 'lstm', ...(ev.blend_is_lstm ? [] : ['lr_lstm_ensemble'])].map(k => ({ name: modelName(k), color: col[k], data: ev.series.map(s => s[k] ?? null), dash: k === 'naive' ? [3, 3] : null, width: k === 'actual' ? 2 : 1.3 })) });
   const res = ev.residual_series.lr_lstm_ensemble; histChart(r1, res.map(x => x.residual), { aria: 'Histogram of ensemble residuals' });
   lineChart(r2, { labels: res.map(x => x.date), zero: 0, height: 200, aria: 'Ensemble residuals over time', series: [{ name: 'residual', color: 'var(--info)', data: res.map(x => x.residual) }] });
   if (ie.status === 'ok') lineChart(ib, { labels: ie.series.map(x => x.date), height: 240, aria: 'Actual close against the evaluated prediction interval', series: [
-    { name: 'actual', color: 'var(--tx)', data: ie.series.map(x => x.actual), width: 1.8 }, { name: 'interval low', color: 'var(--info)', data: ie.series.map(x => x.low), dash: [3, 3] }, { name: 'interval high', color: 'var(--info)', data: ie.series.map(x => x.high), dash: [3, 3] }] });
+    { name: 'Actual close', color: 'var(--tx)', data: ie.series.map(x => x.actual), width: 1.8 }, { name: 'Interval low', color: 'var(--info)', data: ie.series.map(x => x.low), dash: [2, 3] }, { name: 'Interval high', color: 'var(--info)', data: ie.series.map(x => x.high), dash: [7, 3] }] });
 };
 
 VIEWS.backtest = async root => {
@@ -2445,7 +2452,7 @@ VIEWS.backtest = async root => {
     catch (er) { out.replaceChildren(errBox(er)); } } },
     h('div', { class: 'bt-grid' },
       btGrp('Strategy & thresholds',
-        h('div', { class: 'fld' }, h('label', { for: 'bm', text: 'Signal source' }), h('select', { class: 'sel sm', id: 'bm' }, ['lr_lstm_ensemble', 'linear_regression', 'lstm'].map(m => h('option', { value: m, text: m.replace(/_/g, ' ') })))),
+        h('div', { class: 'fld' }, h('label', { for: 'bm', text: 'Signal source' }), h('select', { class: 'sel sm', id: 'bm' }, ['lr_lstm_ensemble', 'linear_regression', 'lstm'].map(m => h('option', { value: m, text: modelName(m) })))),
         F('bc', 'Initial capital', 100000), F('bp', 'Position size %', 100), F('bb', 'Buy ≥ %', 0.5), F('bl', 'Sell ≤ %', -0.5)),
       btGrp('Costs & execution',
         F('bt', 'Cost % per side', 0.1), F('bs', 'Slippage bps', 2),
@@ -2458,8 +2465,8 @@ VIEWS.backtest = async root => {
 function renderBacktest(r) {
   const [k] = dir(r.total_return_pct - r.buy_hold_return_pct), nfx = (v, d = 2) => v == null ? 'n/a' : nf(v, d);
   const eq = h('div', {}), dd = h('div', {});
-  const metricsTile = h('div', { class: 'grid g3' }, metric('Strategy return', pct(r.total_return_pct), dir(r.total_return_pct)[0]), metric('Buy & Hold (same entry/costs)', pct(r.buy_hold_return_pct), dir(r.buy_hold_return_pct)[0]),
-    metric('Strategy minus Buy & Hold', pct(r.total_return_pct - r.buy_hold_return_pct), k), metric('Max drawdown', pct(r.max_drawdown_pct), 'dn'), metric('Sharpe (rf as configured)', nfx(r.sharpe_ratio)), metric('Trades (round trips closed)', `${r.num_trades} fills`),
+  const metricsTile = h('div', { class: 'grid g3 bt-tiles' }, metric('Strategy return', pct(r.total_return_pct), dir(r.total_return_pct)[0]), metric('Buy & Hold (same entry/costs)', pct(r.buy_hold_return_pct), dir(r.buy_hold_return_pct)[0]),
+    metric('Strategy minus Buy & Hold', pct(r.total_return_pct - r.buy_hold_return_pct), k), metric('Max drawdown', pct(r.max_drawdown_pct), r.max_drawdown_pct ? 'dn' : ''), metric('Sharpe (rf as configured)', nfx(r.sharpe_ratio)), metric('Trades (round trips closed)', `${r.num_trades} fills`),
     metric('Win rate', r.win_rate_pct == null ? 'n/a (no closed trades)' : nf(r.win_rate_pct, 1) + '%'), metric('Costs paid', nf(r.total_transaction_costs)), metric('Skipped fills (no valid open)', r.skipped_fills), metric('Exposure (days in market)', r.exposure_pct == null ? 'n/a' : nf(r.exposure_pct, 1) + '%'), metric('Turnover (x capital traded)', r.turnover_x == null ? 'n/a' : nf(r.turnover_x, 2) + 'x'));
   
   let noteTile = null;
@@ -2467,8 +2474,8 @@ function renderBacktest(r) {
   if (r.num_trades === 0) {
     const minP = sd ? (sd.min_pct ?? sd.min_predicted_pct_change) : null;
     const maxP = sd ? (sd.max_pct ?? sd.max_predicted_pct_change) : null;
-    const diag = sd && sd.zero_trade_reason ? ` (${sd.zero_trade_reason}. Forecast range: [${nfx(minP, 2)}%, ${nfx(maxP, 2)}%], Buy threshold: +${nfx(sd.buy_threshold_pct, 2)}%).` : '';
-    noteTile = note('warn', h('b', { text: 'No trades were made. ' }), 'The strategy stayed in cash, so "Strategy minus Buy & Hold" below only reflects how the market moved over this window (a falling market flatters cash). It is not evidence of skill.' + diag);
+    const diag = sd && sd.zero_trade_reason ? ` (${sd.zero_trade_reason} Forecast range: [${nfx(minP, 2)}%, ${nfx(maxP, 2)}%], Buy threshold: +${nfx(sd.buy_threshold_pct, 2)}%).` : '';
+    noteTile = note('warn', h('b', { text: 'No trades were made. ' }), 'The strategy stayed in cash, so "Strategy minus Buy & Hold" above only reflects how the market moved over this window (a falling market flatters cash). It is not evidence of skill.' + diag);
   }
   else if (r.exposure_pct != null && r.exposure_pct < 50) {
     noteTile = note('', h('b', { text: `Invested only ${nf(r.exposure_pct, 0)}% of the time. ` }), 'A strategy that is often in cash will beat Buy & Hold in a falling market and lag in a rising one without any forecasting skill; compare risk-adjusted metrics and drawdown, not just the return difference.');
@@ -2490,12 +2497,12 @@ function renderBacktest(r) {
       metric('Signal volatility (σ)', pct(stdP))
     );
 
-    const pctRow = p.p50 != null ? h('div', { class: 'grid g5', style: 'margin-top:10px' },
-      metric('P10 (10th %ile)', pct(p.p10)),
-      metric('P25 (25th %ile)', pct(p.p25)),
-      metric('P50 (Median)', pct(p.p50)),
-      metric('P75 (75th %ile)', pct(p.p75)),
-      metric('P90 (90th %ile)', pct(p.p90))
+    const pctRow = p.p50 != null ? h('div', { class: 'grid g4', style: 'margin-top:12px' },
+      metric('10th percentile', pct(p.p10)),
+      metric('25th percentile', pct(p.p25)),
+      metric('Median', pct(p.p50)),
+      metric('75th percentile', pct(p.p75)),
+      metric('90th percentile', pct(p.p90))
     ) : '';
 
     const sensTable = sens.length ? table([
