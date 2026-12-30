@@ -2,6 +2,7 @@ name: Backend uptime
 
 # Conservative 6-hour observation (4 checks/day), NOT a keep-alive:
 # Render Free shares 750 instance-hours/month/workspace across all services.
+# It asks through the public address, as visitors do. Asked directly from GitHub, the host never starts a sleeping server.
 on:
   schedule:
     - cron: "41 */6 * * *"
@@ -18,23 +19,23 @@ jobs:
   check:
     name: Backend liveness probe
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 20
     steps:
       - name: Check backend liveness (Stock Prediction Python)
         env:
-          TARGET_URL: https://stock-prediction-python-api-wxbu.onrender.com/api/health
+          TARGET_URL: https://stock-prediction-python.vercel.app/api/health
         run: |
           set -u
           started_at=$(date +%s)
           attempt=1
-          max_attempts=4
-          backoffs=(15 25 35)
+          max_attempts=7
+          backoffs=(15 30 60 90 120 120)
           code="000"
           time_s="0"
           curl_rc=0
           history=""
           while [ "$attempt" -le "$max_attempts" ]; do
-            if out=$(curl -sS -D headers.txt -o body.txt -w '%{http_code} %{time_total}' --max-time 60 "$TARGET_URL"); then
+            if out=$(curl -sS -D headers.txt -o body.txt -w '%{http_code} %{time_total}' --max-time 90 "$TARGET_URL"); then
               curl_rc=0
             else
               curl_rc=$?
@@ -49,7 +50,7 @@ jobs:
             if [ "$code" = "200" ]; then
               break
             fi
-            if [ "$attempt" -lt "$max_attempts" ] && { [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; }; then
+            if [ "$attempt" -lt "$max_attempts" ] && { [ "$code" = "429" ] || [ "$code" = "502" ] || [ "$code" = "503" ] || [ "$code" = "504" ] || [ "$code" = "000" ]; }; then
               wait_s="${backoffs[$((attempt - 1))]}"
               echo "Transient wakeup/connect response (HTTP $code); retrying in ${wait_s}s..."
               sleep "$wait_s"
