@@ -394,6 +394,28 @@ def test_walk_forward_classification_slices_chronology_and_purge():
             assert tr_e == slices[i - 1][3]
 
 
+def test_walk_forward_reports_a_fold_that_could_not_be_trained(monkeypatch):
+    """A fold whose training fails is left out of the average; that used to leave no trace."""
+    from models import directional_classification as dc
+
+    class FailsOnce(LogisticRegressionDirectionalPredictor):
+        calls = 0
+
+        def fit(self, *a, **k):
+            FailsOnce.calls += 1
+            if FailsOnce.calls == 1:
+                raise ValueError("one class only")
+            return super().fit(*a, **k)
+
+    warnings_seen = []
+    monkeypatch.setattr(dc._log, "warning", lambda msg, *args: warnings_seen.append(msg % args))
+    rng = np.random.default_rng(1)
+    X, y = rng.normal(size=(200, 3)), rng.integers(-1, 2, size=200)
+    res = walk_forward_classification(X, y, lambda: FailsOnce(random_state=42), n_splits=3)
+    assert (res.n_folds, res.n_folds_requested) == (2, 3)
+    assert len(warnings_seen) == 1 and "fold 1 of 3" in warnings_seen[0] and "one class only" in warnings_seen[0]
+
+
 def test_walk_forward_classification_no_data_leakage():
     """Validates that scalers and model fits do not leak future information across folds."""
     df = fixture_bars(n=200, seed=42)

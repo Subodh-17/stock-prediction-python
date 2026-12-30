@@ -46,11 +46,14 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 import data_loader
+import logging_utils
 from models.regularized_regression import (
     BaseLogReturnEstimator,
     RidgeLogReturnPredictor,
     ElasticNetLogReturnPredictor,
 )
+
+_log = logging_utils.get_logger("directional_classification")
 
 
 # ==============================================================================
@@ -865,7 +868,8 @@ def walk_forward_classification(
 
         try:
             fold_model.fit(X_tr, y_tr, feature_names=feature_names)
-        except Exception:
+        except Exception as exc:  # the result reports n_folds beside n_folds_requested
+            _log.warning("walk-forward fold %d of %d left out, %s could not be trained: %s", k, len(slices), model_name, exc)
             continue
 
         eval_res = fold_model.evaluate(X_val, y_val, classes=classes)
