@@ -162,7 +162,6 @@ function forecastFeatureState() {
 }
 const isAiDisabled = () => aiFeatureState() !== 'enabled';
 const isCosmicEnabled = () => !!(S.meta && S.meta.features && S.meta.features.cosmic_enabled);   // off until the server says on
-const isForecastDisabled = () => forecastFeatureState() !== 'enabled';
 function renderFeatureNav() {
   const aiAllowed = aiFeatureState() === 'enabled';
   const aiLink = document.querySelector('.rail nav a[href="#/ai"]');
@@ -398,7 +397,7 @@ function candleChart(box, hist, opt) {   // real OHLCV only; up = hollow, down =
   m.c.setAttribute('aria-label', `Candlestick chart, ${bars.length} daily bars from ${bars[0].t} to ${bars[bars.length - 1].t}${opt.forecast ? '; a dashed marker to the right is a model estimate for the next trading day, not an observation' : ''}`);
   const draw = () => {
     const [x, w, ht] = m.fit(); x.clearRect(0, 0, w, ht); const L = 62, R = 12, T = 8, B = 24, n = bars.length;
-    const rsiH = opt.rsi ? 70 : 0, volH = 64, pH = ht - T - B - volH - rsiH - 8, pB = ht - B - volH - rsiH - 8;
+    const rsiH = opt.rsi ? 70 : 0, volH = 64, pB = ht - B - volH - rsiH - 8;
     let lo = Infinity, hi = -Infinity; bars.forEach(b => { lo = Math.min(lo, b.l); hi = Math.max(hi, b.h); });
     const fc = opt.forecast, FW = fc ? 56 : 0;   // fixed-pixel zone for the model estimate, independent of how many bars there are
     if (fc) { lo = Math.min(lo, fc.low ?? fc.price); hi = Math.max(hi, fc.high ?? fc.price); }
@@ -763,7 +762,6 @@ const VIEWS = {};
 
 VIEWS.overview = async root => {
   root.append(h('h1', { text: 'Market Overview' }), h('p', { class: 'sub', text: 'Indices, your watchlist, paper portfolio and alerts in one place. Every price says how fresh it is.' }));
-  const q = S.quote;
   const heroCard = overviewHero();
 
   const wlBody = h('div', { id: 'wl' });
@@ -1703,7 +1701,7 @@ VIEWS.screener = async root => {
   if (st.universe === 'watchlist' && !lists.some(w => w.id === st.watchlist_id)) st.watchlist_id = lists.length ? WL.data.default_id : '';
   if (st.universe === 'watchlist' && !lists.length) st.universe = 'us_large_caps';
   if (st.universe === 'configured' && !caps.universes.some(u => u.id === 'configured')) st.universe = 'us_large_caps';
-  const D = caps.defaults, B = caps.bounds;
+  const B = caps.bounds;
 
   // ---- form controls (each bound to one field of st)
   let uid = 0; const ctl = [];
@@ -3204,7 +3202,7 @@ VIEWS.workspace = async root => {
       const max = caps ? caps.compare_max_symbols : 4;
       const inp = h('input', { class: 'inp rw-wide', id: 'rw-cmp', value: cfg.cmp || (sym ? sym + ', ' : ''), maxlength: '200', placeholder: 'e.g. AAPL, MSFT, NSE:TCS', autocomplete: 'off', spellcheck: 'false' });
       const out = h('div', { class: 'minw0', 'aria-live': 'polite' }), m = msgLine();
-      const fromWl = h('button', { class: 'btn sm', type: 'button', text: `Use my default watchlist (first ${max})`, onclick: async () => { try { const d = await wlLoad(), w = wlDefault(); if (!w || !w.symbols.length) { m.err('Your default watchlist is empty.'); return; } inp.value = w.symbols.slice(0, max).join(', '); } catch (x) { m.err(x.message); } } });
+      const fromWl = h('button', { class: 'btn sm', type: 'button', text: `Use my default watchlist (first ${max})`, onclick: async () => { try { await wlLoad(); const w = wlDefault(); if (!w || !w.symbols.length) { m.err('Your default watchlist is empty.'); return; } inp.value = w.symbols.slice(0, max).join(', '); } catch (x) { m.err(x.message); } } });
       const runCompare = async () => {
         const b = form.querySelector('button[type=submit]'); cfg.cmp = inp.value; save(); m.clear(); b.disabled = true;
         out.setAttribute('aria-busy', 'true'); out.replaceChildren(loading('Collecting evidence (fundamentals may need a few provider requests per symbol)…'));
