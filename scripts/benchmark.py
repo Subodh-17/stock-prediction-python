@@ -9,7 +9,7 @@ ap = argparse.ArgumentParser(); ap.add_argument("--epochs", type=int, default=5)
 a = ap.parse_args()
 tmp = tempfile.mkdtemp(prefix="bench_")
 os.environ.update(CHECKPOINT_DIR=tmp + "/ck", PAPER_PORTFOLIO_PATH=tmp + "/p.json", TRADE_LOG_PATH=tmp + "/l.csv", OUTPUT_DIR=tmp + "/o")
-import config, perf, market_data as md, forecast_service as fs
+import perf, market_data as md, forecast_service as fs
 from tests.v17_helpers import fixture_bars
 from tests.test_v17_market_data import Fake, raw
 import data_sources.yfinance_source as ys

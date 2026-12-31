@@ -3,7 +3,7 @@ Not part of the test suite and NOT run by pytest. Needs:  pip install playwright
 Run against the QA harness (synthetic inputs):   python tests/qa_harness.py &   AXE_JS=node_modules/axe-core/axe.min.js python scripts/browser_audit.py
 Reports console/page errors, horizontal overflow, keyboard focus visibility and axe violations for every route at 3 viewports.
 axe finds only a subset of accessibility problems; a clean run is not a conformance claim."""
-import json, sys, time
+import time
 from playwright.sync_api import sync_playwright
 import os
 BASE=os.environ.get("AUDIT_BASE","http://127.0.0.1:5057")

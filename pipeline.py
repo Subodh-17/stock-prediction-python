@@ -325,7 +325,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
             wf_lr, wf_lstm, min_folds_required=config.DYNAMIC_WEIGHTS_MIN_FOLDS
         )
         if ensemble_weights["mode"] == "dynamic":
-            log(f"      Weighting mode: dynamic")
+            log("      Weighting mode: dynamic")
             log(f"      LR validation RMSE:  {ensemble_weights['basis']['lr_mean_rmse']:.4f} "
                 f"({ensemble_weights['basis']['lr_folds']} folds)")
             log(f"      LSTM validation RMSE: {ensemble_weights['basis']['lstm_mean_rmse']:.4f} "
@@ -336,7 +336,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
                 f"LSTM: {ensemble_weights['lstm']:.0%}  "
                 f"LLM: {ensemble_weights['llm_panel']:.0%}")
         else:
-            log(f"      Weighting mode: fixed_fallback")
+            log("      Weighting mode: fixed_fallback")
             log(f"      Reason: {ensemble_weights['basis']['reason']}")
             log(f"      Final weights -> LR: {ensemble_weights['linear_regression']:.0%}  "
                 f"LSTM: {ensemble_weights['lstm']:.0%}  "

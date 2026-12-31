@@ -458,7 +458,6 @@ def compute_backtest_performance_metrics(
         daily_returns = np.array([0.0])
 
     daily_rf = float(risk_free_rate_annual / trading_days_per_year)
-    excess_returns = daily_returns - daily_rf
 
     # Volatility
     sample_std = float(np.std(daily_returns, ddof=1)) if len(daily_returns) >= 2 else 0.0

@@ -392,7 +392,7 @@ def test_upstox_non_eq_symbol_does_not_trip_circuit_and_falls_back_to_yahoo(monk
         q = svc.get_quote("^NSEI", force=True)
         assert q.provider == "yahoo" and q.price == 24000.0
         assert q.selection_trail[0] == {"provider": "upstox", "outcome": "no_data",
-                                        "reason": f"'^NSEI' not found in the Upstox NSE instrument list."}
+                                        "reason": "'^NSEI' not found in the Upstox NSE instrument list."}
 
     assert upx.health.failures == 0
     assert upx.health.no_data_queries == 5
