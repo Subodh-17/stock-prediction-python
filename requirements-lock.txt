@@ -93,7 +93,7 @@ soupsieve==4.1.6
 tensorflow_cpu==2.21.0
 termcolor==3.3.0
 threadpoolctl==3.7.0
-truststore==0.10.4
+truststore==0.10.5
 typing-inspection==0.4.4
 typing_extensions==4.16.0
 tzdata==2026.4
