@@ -6,53 +6,53 @@
 
 :root {
   /* Surfaces & Elevation */
-  --bg:             #030c17;
-  --surface:        #071525;
-  --panel:          #0a1e35;
-  --raise:          #0f2744;
-  --glass:          rgba(7, 21, 37, 0.90);
-  --glass-bd:       rgba(0, 201, 232, 0.08);
-  --th-bg:          rgba(0, 0, 0, 0.14);
-  --row-hover:      rgba(0, 201, 232, 0.05);
-  --overlay:        rgba(3, 12, 23, 0.60);
-  --modal-backdrop: rgba(3, 12, 23, 0.84);
-  --shadow:         0 4px 32px rgba(0, 0, 0, 0.55);
-  --shadow-sm:      0 2px 12px rgba(0, 0, 0, 0.40);
+  --bg:             #0e1217;
+  --surface:        #13181f;
+  --panel:          #171d25;
+  --raise:          #1f2731;
+  --glass:          #13181f;
+  --glass-bd:       #2a3440;
+  --th-bg:          #1a212a;
+  --row-hover:      rgba(255, 255, 255, 0.03);
+  --overlay:        rgba(6, 9, 12, 0.60);
+  --modal-backdrop: rgba(6, 9, 12, 0.80);
+  --shadow:         0 8px 28px rgba(0, 0, 0, 0.45);
+  --shadow-sm:      none;
 
   /* Borders & Radii */
-  --line:           #1a3a5c;
-  --line2:          #26507c;
-  --ctl:            #5078a0;
+  --line:           #2a3440;
+  --line2:          #3b4856;
+  --ctl:            #6f8294;
   --border-w:       1px;
-  --r:              4px;
-  --r-lg:           6px;
+  --r:              6px;
+  --r-lg:           8px;
 
   /* Typography Color Hierarchy */
-  --tx:             #f0f6fc;
-  --tx-dim:         #b8d4ea;
-  --mut:            #8cb8db;
-  --dim:            #7aa8c9;
+  --tx:             #eef2f6;
+  --tx-dim:         #cdd6df;
+  --mut:            #a7b4c1;
+  --dim:            #98a6b4;
 
   /* Primary Accent & Interactive States */
-  --acc:            #00c9e8;
-  --acc-hover:      #1dd9f5;
-  --acc-tx:         #030c17;
-  --acc-dim:        rgba(0, 201, 232, 0.12);
-  --acc-bd:         rgba(0, 201, 232, 0.28);
-  --acc-glow:       0 0 18px rgba(0, 201, 232, 0.35);
-  --focus-ring:     #00c9e8;
+  --acc:            #62bfe6;
+  --acc-hover:      #86cfee;
+  --acc-tx:         #0b1116;
+  --acc-dim:        rgba(98, 191, 230, 0.12);
+  --acc-bd:         rgba(98, 191, 230, 0.30);
+  --acc-glow:       none;
+  --focus-ring:     #62bfe6;
 
   /* Semantic Status */
-  --gain:           #00e599;
-  --gain-dim:       rgba(0, 229, 153, 0.10);
-  --loss:           #ff637d;
-  --loss-dim:       rgba(255, 99, 125, 0.10);
-  --info:           #38bdf8;
-  --info-dim:       rgba(56, 189, 248, 0.10);
-  --warn:           #f5a623;
-  --amber:          #f5a623;
-  --amber-dim:      rgba(245, 166, 35, 0.12);
-  --btn-pri-tx:     #15120a;
+  --gain:           #45c98d;
+  --gain-dim:       rgba(69, 201, 141, 0.12);
+  --loss:           #ff7f8d;
+  --loss-dim:       rgba(255, 127, 141, 0.12);
+  --info:           #7fb4f0;
+  --info-dim:       rgba(127, 180, 240, 0.12);
+  --warn:           #eeb04e;
+  --amber:          #eeb04e;
+  --amber-dim:      rgba(238, 176, 78, 0.12);
+  --btn-pri-tx:     #0b1116;
   --sim-tx:         #1a1405;
 
   /* Chart Series Palette */
@@ -65,14 +65,14 @@
 
   /* Typography Scale */
   --sans: "Segoe UI", "SF Pro Text", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --num:  "Cascadia Mono", "SF Mono", ui-monospace, Consolas, "Liberation Mono", monospace;
-  --fs-xs:   11px;
-  --fs-sm:   12px;
-  --fs-base: 13px;
-  --fs-md:   14px;
-  --fs-lg:   18px;
+  --num:  "Segoe UI", "SF Pro Text", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --fs-xs:   13px;
+  --fs-sm:   14px;
+  --fs-base: 15px;
+  --fs-md:   16px;
+  --fs-lg:   20px;
   --fs-hero: 32px;
-  --lh-base: 1.5;
+  --lh-base: 1.55;
   --lh-tight: 1.2;
 
   /* Spacing & Content Scale */
@@ -87,45 +87,45 @@
 }
 
 :root[data-theme="light"] {
-  --bg:             #f2f6fa;
+  --bg:             #f4f6f8;
   --surface:        #ffffff;
   --panel:          #ffffff;
-  --raise:          #e4edf5;
-  --glass:          rgba(255, 255, 255, 0.95);
-  --glass-bd:       rgba(0, 93, 130, 0.15);
-  --th-bg:          #e4edf5;
-  --row-hover:      rgba(0, 93, 130, 0.05);
-  --overlay:        rgba(7, 21, 37, 0.45);
-  --modal-backdrop: rgba(7, 21, 37, 0.55);
-  --shadow:         0 4px 24px rgba(7, 21, 37, 0.10);
-  --shadow-sm:      0 2px 8px rgba(7, 21, 37, 0.06);
+  --raise:          #eff2f5;
+  --glass:          #ffffff;
+  --glass-bd:       #dbe1e7;
+  --th-bg:          #f7f9fa;
+  --row-hover:      rgba(20, 26, 32, 0.03);
+  --overlay:        rgba(20, 26, 32, 0.40);
+  --modal-backdrop: rgba(20, 26, 32, 0.50);
+  --shadow:         0 8px 28px rgba(20, 26, 32, 0.14);
+  --shadow-sm:      none;
 
-  --line:           #b0c8dc;
-  --line2:          #8aaec8;
-  --ctl:            #385870;
+  --line:           #dbe1e7;
+  --line2:          #b8c2cc;
+  --ctl:            #647585;
 
-  --tx:             #071525;
-  --tx-dim:         #1a3a5c;
-  --mut:            #2c5375;
-  --dim:            #385870;
+  --tx:             #141a20;
+  --tx-dim:         #2b3640;
+  --mut:            #46535f;
+  --dim:            #53616d;
 
-  --acc:            #005d82;
-  --acc-hover:      #004561;
+  --acc:            #0a5a86;
+  --acc-hover:      #084667;
   --acc-tx:         #ffffff;
-  --acc-dim:        rgba(0, 93, 130, 0.10);
-  --acc-bd:         rgba(0, 93, 130, 0.28);
-  --acc-glow:       0 0 12px rgba(0, 93, 130, 0.20);
-  --focus-ring:     #005d82;
+  --acc-dim:        rgba(10, 90, 134, 0.08);
+  --acc-bd:         rgba(10, 90, 134, 0.28);
+  --acc-glow:       none;
+  --focus-ring:     #0a5a86;
 
-  --gain:           #007038;
-  --gain-dim:       rgba(0, 112, 56, 0.10);
-  --loss:           #c2182b;
-  --loss-dim:       rgba(194, 24, 43, 0.10);
-  --info:           #0d5ea6;
-  --info-dim:       rgba(13, 94, 166, 0.08);
-  --warn:           #8a4800;
-  --amber:          #8a4800;
-  --amber-dim:      rgba(138, 72, 0, 0.10);
+  --gain:           #0a6b3c;
+  --gain-dim:       rgba(10, 107, 60, 0.08);
+  --loss:           #b3202f;
+  --loss-dim:       rgba(179, 32, 47, 0.07);
+  --info:           #1d5a99;
+  --info-dim:       rgba(29, 90, 153, 0.08);
+  --warn:           #85480a;
+  --amber:          #85480a;
+  --amber-dim:      rgba(133, 72, 10, 0.09);
   --btn-pri-tx:     #ffffff;
   --sim-tx:         #ffffff;
 

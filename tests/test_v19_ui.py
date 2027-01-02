@@ -2,16 +2,17 @@
 scripts/browser_audit.py (not part of pytest)."""
 import os
 import re
+from tests.ui_source import ws_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
-CSS = open(os.path.join(ROOT, "webapp/static/ws.css"), encoding="utf-8").read()
+JS = ws_source()
+CSS = open(os.path.join(ROOT, "public/static/ws.css"), encoding="utf-8").read()
 
 
 def test_forecast_is_drawn_in_its_own_slots_never_as_a_candle():
     body = JS[JS.index("function candleChart"):JS.index("/* ---------------------------------------------------------------- shared UI pieces")]
     assert "FW = fc ? 56 : 0" in body and "R + FW" in body                            # fixed-pixel zone to the right of the last real bar
-    assert "L + n * step + FW * .6" in body and "setLineDash([5, 3])" in body         # dashed whisker/diamond, outside the observed area
+    assert "L + n * step + FW * 0.6" in body and "setLineDash([5, 3])" in body         # dashed whisker/diamond, outside the observed area
     assert "px > L + n * step + 10" in body                                           # hovering that zone explains it
     assert "bars.forEach((b, i)" in body and "bars.push" not in body and "unshift" not in body    # observed series is never extended
     assert "MODEL ESTIMATE (not observed)" in body                                    # tooltip says what it is
@@ -32,7 +33,7 @@ def test_missing_interval_is_shown_as_unavailable_not_as_a_made_up_range():
 
 def test_forecast_survives_a_reload_but_is_forgotten_when_the_symbol_changes():
     assert "sessionStorage.setItem('ws.fkey'" in JS and "sessionStorage.getItem('ws.fkey'" in JS
-    assert re.search(r"S\.forecast = null; S\.fkey = null; try \{ sessionStorage\.removeItem\('ws\.fkey'\)", JS)
+    assert re.search(r"S\.forecast = null;\s+S\.fkey = null;\s+try \{\s+sessionStorage\.removeItem\('ws\.fkey'\)", JS)
     assert "saved.symbol === S.symbol" in JS                                         # never restore another instrument's forecast
 
 

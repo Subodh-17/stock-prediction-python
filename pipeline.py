@@ -9,6 +9,7 @@ logic rather than maintaining two copies of it.
 
 from datetime import datetime, timezone
 
+import logging_utils
 import config
 import data_loader
 import reproducibility
@@ -19,6 +20,8 @@ import ensemble
 import validation as validation_mod
 import confidence as confidence_mod
 import checkpoints as checkpoints_mod
+
+log = logging_utils.get_logger("pipeline")
 
 
 def run_pipeline(ticker: str, period: str = None, epochs: int = None,
@@ -175,8 +178,8 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
                     log(f"      NOTE: this checkpoint is {age_days:.0f} day(s) old. Market "
                         f"conditions/data since then aren't reflected in the loaded weights -- "
                         f"use --retrain-checkpoint if you want a fresh fit on current data.")
-            except (ValueError, KeyError):
-                pass  # saved_at missing/malformed -- not worth failing the run over an age warning
+            except (ValueError, KeyError) as exc:
+                log.warning("the saved model has no readable date (%s)", type(exc).__name__)  # saved_at missing/malformed -- not worth failing the run over an age warning
             # The checkpoint's scaler was fit on ITS OWN training data, not
             # necessarily this run's -- rebuild this run's test sequences
             # using that scaler (transform only, never re-fit), following
@@ -325,7 +328,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
             wf_lr, wf_lstm, min_folds_required=config.DYNAMIC_WEIGHTS_MIN_FOLDS
         )
         if ensemble_weights["mode"] == "dynamic":
-            log(f"      Weighting mode: dynamic")
+            log("      Weighting mode: dynamic")
             log(f"      LR validation RMSE:  {ensemble_weights['basis']['lr_mean_rmse']:.4f} "
                 f"({ensemble_weights['basis']['lr_folds']} folds)")
             log(f"      LSTM validation RMSE: {ensemble_weights['basis']['lstm_mean_rmse']:.4f} "
@@ -336,7 +339,7 @@ def run_pipeline(ticker: str, period: str = None, epochs: int = None,
                 f"LSTM: {ensemble_weights['lstm']:.0%}  "
                 f"LLM: {ensemble_weights['llm_panel']:.0%}")
         else:
-            log(f"      Weighting mode: fixed_fallback")
+            log("      Weighting mode: fixed_fallback")
             log(f"      Reason: {ensemble_weights['basis']['reason']}")
             log(f"      Final weights -> LR: {ensemble_weights['linear_regression']:.0%}  "
                 f"LSTM: {ensemble_weights['lstm']:.0%}  "

@@ -7,10 +7,11 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.ui_source import ws_source
 
 ROOT = Path(__file__).resolve().parent.parent
-JS = (ROOT / "webapp/static/ws.js").read_text(encoding="utf-8")
-CSS = (ROOT / "webapp/static/ws.css").read_text(encoding="utf-8")
+JS = ws_source()
+CSS = (ROOT / "public/static/ws.css").read_text(encoding="utf-8")
 TPL = (ROOT / "webapp/templates/workstation.html").read_text(encoding="utf-8")
 PUB = (ROOT / "public/index.html").read_text(encoding="utf-8")
 
@@ -57,10 +58,10 @@ def test_market_tape_is_exposed_and_pausable(html):
 
 def test_tape_items_state_freshness_and_use_roving_tabindex():
     body = JS[JS.index("function buildTickerTape(quotes)"):JS.index("async function loadTape()")]
-    assert "h('button'" in body and "FRESH[q.freshness]" in body
+    assert re.search(r"h\(\s*'button'", body) and "FRESH[q.freshness]" in body
     assert "'tick-half tick-dup', 'aria-hidden': 'true'" in body, "the marquee duplicate must be hidden from AT"
     assert "tabindex: dup ? '-1'" in body
-    assert "MIXED FRESHNESS" in body
+    assert "Mixed freshness" in body
 
 
 def test_tape_motion_can_be_stopped():

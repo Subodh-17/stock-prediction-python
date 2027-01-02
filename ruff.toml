@@ -1,0 +1,7 @@
+[lint]
+# Syntax errors, undefined names, unused imports and variables.
+select = ["E9", "F"]
+
+[lint.per-file-ignores]
+# Tests import fixtures by name, which looks unused to the linter.
+"tests/**" = ["F401", "F811", "F841"]

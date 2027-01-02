@@ -1,6 +1,6 @@
 """Interactive research chart in a real browser (Playwright + local Chrome/Edge), fully offline.
 
-Runs the real Flask app and ws.js. Test-only stubs (the app never substitutes data at runtime):
+Runs the real Flask app and the page's scripts. Test-only stubs (the app never substitutes data at runtime):
   * history source: data_sources.yfinance_source.fetch returns deterministic synthetic frames (daily, weekly and
     exchange-timezone intraday); '1m' returns "no data" so the empty state and timeframe disabling can be checked;
   * quote provider: a fake "yahoo" provider; news: not configured.

@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from scripts import export_demo  # noqa: E402
+from tests.ui_source import ws_source  # noqa: E402
 
 VERCEL = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
 PAGES = {"overview": "Market Overview", "research": "Instrument Research", "forecast": "Forecast Lab",
@@ -44,7 +45,7 @@ def _route(path):
 
 
 def test_the_demo_is_served_as_files_and_never_reaches_the_app():
-    for path in ("/demo", "/demo/data.json", "/static/ws.js"):
+    for path in ("/demo", "/demo/data.json", "/static/ws/core.js"):
         assert _route(path)[0].startswith("/"), path
     assert _route("/api/v2/meta")[0].startswith("https://")
 
@@ -70,7 +71,7 @@ def test_the_recording_names_no_real_source_and_holds_nothing_private(data):
 def test_the_demo_page_is_the_normal_page_plus_the_banner_and_one_script():
     normal = (ROOT / "public/index.html").read_text(encoding="utf-8")
     assert (ROOT / "public/demo/index.html").read_text(encoding="utf-8") == export_demo.page(normal)
-    assert "/demo/" not in normal and "/demo/" not in (ROOT / "public/static/ws.js").read_text(encoding="utf-8")
+    assert "/demo/" not in normal and "/demo/" not in ws_source()
 
 
 def test_the_recording_still_has_the_shape_the_app_answers_with():

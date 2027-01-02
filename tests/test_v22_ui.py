@@ -7,10 +7,11 @@
 """
 import os
 import re
+from tests.ui_source import ws_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CSS = open(os.path.join(ROOT, "webapp/static/ws.css"), encoding="utf-8").read()
-JS = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+CSS = open(os.path.join(ROOT, "public/static/ws.css"), encoding="utf-8").read()
+JS = ws_source()
 HTML = open(os.path.join(ROOT, "webapp/templates/workstation.html"), encoding="utf-8").read()
 
 
@@ -44,12 +45,14 @@ def test_quick_pills_in_template_and_js():
     assert "'+ ' + sym" in JS or "'+ ' + s" in JS or "+ AAPL" in JS or "'+ ' +" in JS
 
 
-def test_terminal_branding_and_navigation_icons_in_template():
-    assert "QUANT TERMINAL" in HTML
+def test_branding_and_navigation_labels_in_template():
+    assert "<b>Quant Workstation</b>" in HTML
     assert "status-dot" in HTML
-    glyphs = ["◈", "⌕", "⚡", "☷", "⇄", "✦", "⊞", "⚠", "♥", "⚙"]
-    for g in glyphs:
-        assert g in HTML, f"Missing navigation glyph {g}"
+    nav = HTML[HTML.index('<nav id="rail-nav"'):HTML.index("</nav>")]
+    for group in ("Markets", "Models", "Portfolio", "System"):
+        assert f'<div class="grp">{group}</div>' in nav, f"Missing navigation group {group}"
+    labels = re.findall(r'<a href="#/[\w-]+"[^>]*>([^<]+)</a>', nav)
+    assert len(labels) == 16, "every section is a plain-text link"
 
 
 def test_bento_grid_helper_and_views_usage_in_js():
@@ -63,9 +66,9 @@ def test_bento_grid_helper_and_views_usage_in_js():
     assert "wlPanel" in body_overview
     # Batch 3: Overview features baseline model benchmark bento card and dual-mode visualization
     assert "evalTile" in body_overview
-    assert "STALE FEED" in body_overview
-    assert "Actual vs Models" in body_overview
-    assert "Quantitative Model Benchmark" in body_overview
+    assert "Stale feed" in body_overview
+    assert "Actual vs models" in body_overview
+    assert "Models against the naive guess" in body_overview
 
 
 def test_no_innerhtml_or_eval_in_v22_code():
@@ -77,4 +80,4 @@ def test_no_innerhtml_or_eval_in_v22_code():
 
 def test_live_badge_is_strictly_singular_in_js():
     occurrences = [m.start() for m in re.finditer(r"'Live'", JS)]
-    assert len(occurrences) == 1, f"Found 'Live' {len(occurrences)} times in ws.js"
+    assert len(occurrences) == 1, f"Found 'Live' {len(occurrences)} times in the scripts"

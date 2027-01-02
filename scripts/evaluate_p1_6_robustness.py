@@ -35,13 +35,11 @@ Saves complete machine-readable metrics to outputs/p1_6_evaluation_results.json.
 """
 
 import json
-import math
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
-import pandas as pd
 
 # Add repo root to path
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,16 +49,12 @@ if ROOT_DIR not in sys.path:
 from data_loader import (
     fetch_stock_data,
     prepare_log_return_dataset,
-    prepare_directional_classification_data,
     compute_directional_targets,
     add_stationary_technical_features,
     STATIONARY_LR_FEATURE_COLUMNS,
     TARGET_OPEN_TO_OPEN,
     TARGET_OPEN_TO_CLOSE,
     TARGET_NEXT_CLOSE_TO_CLOSE,
-    TARGET_CLOSE_TO_CLOSE,
-    VALID_TARGET_TYPES,
-    get_minimum_safe_purge_gap,
 )
 from models.regularized_regression import (
     RidgeLogReturnPredictor,
@@ -71,7 +65,6 @@ from models.regularized_regression import (
 from models.directional_classification import (
     LogisticRegressionDirectionalPredictor,
     RandomForestDirectionalPredictor,
-    evaluate_directional_predictions,
 )
 from models.ensemble_and_calibration import (
     CalibratedDirectionalClassifier,
@@ -83,9 +76,7 @@ from models.backtesting import (
     RealisticBacktestEngine,
     RealisticBacktestResult,
     walk_forward_backtest,
-    WalkForwardBacktestResult,
     validate_target_execution_compatibility,
-    validate_model_target_compatibility,
 )
 from tests.v17_helpers import fixture_bars
 
@@ -117,7 +108,6 @@ def run_full_model_suite(
     )
     n_test = len(X_test)
     y_train_dir = compute_directional_targets(y_train_returns, threshold=threshold)
-    y_test_dir = compute_directional_targets(y_test_returns, threshold=threshold)
 
     results: Dict[str, RealisticBacktestResult] = {}
 

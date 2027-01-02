@@ -44,7 +44,6 @@ class GeminiClient(BaseLLMClient):
         # since header auth could NOT be verified against the live Google API
         # from this environment (no network access to it, and no key) -- see
         # README's "LLM integrations" section.
-        import requests
         headers = {"Content-Type": "application/json"}
         url = f"{self.BASE_URL}/{self.model}:generateContent"
         if auth_mode == "query":

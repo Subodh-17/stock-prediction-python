@@ -1466,8 +1466,8 @@ def _atomic_write_spend_locked(path: str, data: dict) -> None:
     except BaseException:
         try:
             os.remove(tmp_path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _log.warning("a temporary file could not be removed (%s)", type(exc).__name__)
         raise
 
 

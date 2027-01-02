@@ -1,7 +1,7 @@
 """Watchlists and Market Screener in a real browser (Playwright + local Chrome/Edge), fully offline.
 
 Runs the real Flask app, the real watchlist store (file in tmp_path, see tests/conftest.py), the real screener job runner
-and ws.js. Test-only stubs (the app never substitutes data at runtime):
+and the page's scripts. Test-only stubs (the app never substitutes data at runtime):
   * history source: data_sources.yfinance_source.fetch returns deterministic synthetic daily frames; FAILX fails,
     NODATAX has no data, SHORTX has 10 bars, SLOW* symbols take a while (to observe progress and cancellation);
   * quote provider: a fake "yahoo" provider; news: not configured.

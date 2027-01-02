@@ -342,6 +342,6 @@ resp = client.get("/api/v2/risk")
 check(resp.status_code == 200 and "equity_available" in resp.get_json(),
       "GET /api/v2/risk exposes equity_available contract")
 
-print(f"\n========================================")
+print("\n========================================")
 print(f"ALL {n_pass} WEBAPP TESTS PASSED")
-print(f"========================================")
+print("========================================")

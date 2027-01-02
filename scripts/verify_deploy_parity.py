@@ -23,19 +23,15 @@ import urllib.request
 
 VERCEL = "https://stock-prediction-python.vercel.app"
 RENDER = "https://stock-prediction-python-api-wxbu.onrender.com"
+# The page's own scripts, in the order it loads them (public/index.html).
+WS = ("core.js", "charts.js", "pro-chart.js", "ui.js", "overview.js", "overview-panels.js", "research.js", "watchlist-data.js", "watchlists.js", "screener-form.js",
+      "screener.js", "alerts.js", "forecast.js", "evaluation.js", "ai.js", "portfolio.js", "intelligence.js", "workspace.js", "system.js", "shell.js")
+STATIC = (*(f"ws/{n}" for n in WS), "ws.css", "theme-init.js", "cosmic.js", "cosmic.css")
 # (host label, URL path, file in the repository at the release commit)
 FILES = (
-    ("vercel", "/static/ws.js", "public/static/ws.js"),
-    ("vercel", "/static/ws.css", "public/static/ws.css"),
-    ("vercel", "/static/theme-init.js", "public/static/theme-init.js"),
-    ("vercel", "/static/cosmic.js", "public/static/cosmic.js"),
-    ("vercel", "/static/cosmic.css", "public/static/cosmic.css"),
+    *(("vercel", f"/static/{n}", f"public/static/{n}") for n in STATIC),
     ("vercel", "/wake/wake.js", "public/wake/wake.js"),
-    ("render", "/static/ws.js", "webapp/static/ws.js"),
-    ("render", "/static/ws.css", "webapp/static/ws.css"),
-    ("render", "/static/theme-init.js", "webapp/static/theme-init.js"),
-    ("render", "/static/cosmic.js", "webapp/static/cosmic.js"),
-    ("render", "/static/cosmic.css", "webapp/static/cosmic.css"),
+    *(("render", f"/static/{n}", f"public/static/{n}") for n in STATIC),
 )
 
 

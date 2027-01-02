@@ -1,7 +1,7 @@
 """Milestone S-3: browser smoke tests for the v2 workstation (real Chrome via Playwright, fully offline).
 
 What runs for real: the Flask app, every /api/v2 route, the market-data service (freshness labelling,
-caching, instrument parsing), the forecast job runner (real LR + a 1-epoch LSTM) and ws.js in a real browser.
+caching, instrument parsing), the forecast job runner (real LR + a 1-epoch LSTM) and the page's scripts in a real browser.
 
 What is stubbed, test-only (the app never substitutes data at runtime):
   * the quote provider: a fake "yahoo" provider returning one fixed raw quote;

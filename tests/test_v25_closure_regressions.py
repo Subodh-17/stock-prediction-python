@@ -250,7 +250,7 @@ def test_package_release_hardening_and_parity_theme_init(tmp_path):
     assert any("outside stock_prediction_python/: stock_prediction_python/../evil.txt" in p for p in probs)
 
     # verify_deploy_parity checks render theme-init.js
-    assert ("render", "/static/theme-init.js", "webapp/static/theme-init.js") in verify_deploy_parity.FILES
+    assert ("render", "/static/theme-init.js", "public/static/theme-init.js") in verify_deploy_parity.FILES
 
 
 @pytest.mark.parametrize("name", ["workstation-backup-2026-11-29.json", "workstation-backup-2026-11-29 (1).json",

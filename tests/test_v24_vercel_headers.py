@@ -23,7 +23,7 @@ def _route(path, method="GET", headers=None, cookies=()):
 
 
 def test_vercel_json_static_cache_and_security_headers_match_flask():
-    assert _route("/static/ws.js")[1].get("Cache-Control") == "public, max-age=0, must-revalidate"
+    assert _route("/static/ws/core.js")[1].get("Cache-Control") == "public, max-age=0, must-revalidate"
 
     flask_resp = webapp_app.app.test_client().get("/")
     assert flask_resp.status_code == 200
@@ -33,9 +33,14 @@ def test_vercel_json_static_cache_and_security_headers_match_flask():
             assert _route(path)[1].get(key) == flask_resp.headers.get(key), f"Header mismatch on {path} {key}"
 
 
-@pytest.mark.parametrize("path", ["/demo", "/demo/", "/demo/demo.js", "/demo/data.json", "/static/ws.js", "/static/cosmic.css"])
+@pytest.mark.parametrize("path", ["/demo", "/demo/", "/demo/demo.js", "/demo/data.json", "/static/ws/core.js", "/static/cosmic.css"])
 def test_the_demo_and_static_files_come_from_the_published_folder(path):
     assert (ROOT / CFG["outputDirectory"] / _route(path)[0].lstrip("/")).is_file()
+
+
+def test_a_page_from_before_the_split_still_gets_its_script():
+    # Vercel is updated before the server: until then the server's page asks for the old single file, which only it still has.
+    assert _route("/static/ws.js")[0] == "https://stock-prediction-python-api-wxbu.onrender.com/static/ws.js"
 
 
 def test_the_release_check_compares_only_files_vercel_serves_itself():

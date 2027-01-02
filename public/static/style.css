@@ -4,12 +4,12 @@
    ============================================================================ */
 
 :root {
-    --surface-alt: var(--panel, #0a1e35);
-    --border: var(--line, #1a3a5c);
-    --text: var(--tx, #f0f6fc);
-    --text-muted: var(--mut, #8cb8db);
-    --accent: var(--acc, #00c9e8);
-    --accent-dim: var(--acc-dim, rgba(0, 201, 232, 0.12));
+    --surface-alt: var(--panel, #151b22);
+    --border: var(--line, #2a333d);
+    --text: var(--tx, #e8edf2);
+    --text-muted: var(--mut, #a9b5c1);
+    --accent: var(--acc, #62bfe6);
+    --accent-dim: var(--acc-dim, rgba(98, 191, 230, 0.12));
     --buy: var(--gain, #00e599);
     --buy-bg: var(--gain-dim, rgba(0, 229, 153, 0.10));
     --sell: var(--loss, #ff637d);
@@ -40,8 +40,7 @@ body {
     border-bottom: 1px solid var(--border);
     flex-wrap: wrap;
     gap: 8px 16px;
-    background: var(--glass, rgba(7, 21, 37, 0.95));
-    backdrop-filter: blur(12px);
+    background: var(--glass, #0e1217);
 }
 
 .topbar-right {
@@ -66,11 +65,10 @@ body {
 .topbar-link:hover {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--acc-tx, #030c17);
+    color: var(--acc-tx, #0e1217);
 }
 
 .brand {
-    font-family: var(--mono);
     font-weight: 600;
     font-size: 1rem;
     color: var(--text);
@@ -78,11 +76,9 @@ body {
     letter-spacing: 0.02em;
 }
 .brand-mark { color: var(--accent); }
-.brand-dim { color: var(--text-muted); font-weight: 400; }
 
 .topbar-note {
-    font-family: var(--mono);
-    font-size: 0.78rem;
+    font-size: 0.88rem;
     color: var(--text-muted);
 }
 
@@ -94,7 +90,7 @@ body {
 
 .footer {
     text-align: center;
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     padding: 24px;
     border-top: 1px solid var(--border);
@@ -113,8 +109,6 @@ h2 {
     font-weight: 700;
     color: var(--accent);
     margin: 28px 0 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
 }
 p.lede { color: var(--text-muted); margin-top: 0; }
 
@@ -130,10 +124,8 @@ p.lede { color: var(--text-muted); margin-top: 0; }
 .field label {
     display: block;
     font-family: var(--mono);
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
     margin-bottom: 6px;
 }
 .field input[type=text], .field input[type=number], .field input[type=password], .field select {
@@ -166,7 +158,7 @@ p.lede { color: var(--text-muted); margin-top: 0; }
     font-size: 0.88rem;
     color: var(--text-muted);
 }
-.hint { font-size: 0.76rem; color: var(--text-muted); margin-top: 4px; }
+.hint { font-size: 0.82rem; color: var(--text-muted); margin-top: 4px; }
 
 button, .btn {
     font-family: var(--mono);
@@ -177,7 +169,7 @@ button, .btn {
     border: 1px solid var(--accent);
     cursor: pointer;
     background: var(--accent);
-    color: var(--acc-tx, #030c17);
+    color: var(--acc-tx, #0e1217);
     text-decoration: none;
     display: inline-block;
     transition: all 0.15s ease;
@@ -185,22 +177,21 @@ button, .btn {
 button:hover, .btn:hover {
     background: var(--acc-hover, #1dd9f5);
     border-color: var(--acc-hover, #1dd9f5);
-    color: var(--acc-tx, #030c17);
-    box-shadow: var(--acc-glow, 0 0 14px rgba(0, 201, 232, 0.30));
+    color: var(--acc-tx, #0e1217);
 }
 button:focus-visible, .btn:focus-visible {
     outline: 2px solid var(--focus-ring, var(--accent));
     outline-offset: 2px;
 }
-button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shadow: none; }
+button[disabled], .btn[disabled] { opacity: 0.6; cursor: not-allowed; box-shadow: none; }
 .btn-secondary {
     background: transparent;
     border: 1px solid var(--border);
     color: var(--text);
 }
 .btn-secondary:hover { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
-.btn-danger { background: var(--sell); color: var(--acc-tx, #030c17); border-color: var(--sell); }
-.btn-danger:hover { filter: brightness(0.92); color: var(--acc-tx, #030c17); }
+.btn-danger { background: var(--sell); color: var(--acc-tx, #0e1217); border-color: var(--sell); }
+.btn-danger:hover { filter: brightness(0.92); color: var(--acc-tx, #0e1217); }
 
 /* --- vote strip (signature element): each model's individual signal
    converging toward one final badge --- */
@@ -217,7 +208,7 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
 }
 .vote-chip {
     font-family: var(--mono);
-    font-size: 0.80rem;
+    font-size: 0.82rem;
     padding: 8px 12px;
     border-radius: var(--radius);
     border: 1px solid var(--border);
@@ -227,7 +218,7 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
     transition: border-color .12s;
 }
 .vote-chip:hover { border-color: var(--accent); }
-.vote-chip .vote-name { display: block; color: var(--text-muted); font-size: 0.70rem; margin-bottom: 3px; letter-spacing: .04em; text-transform: uppercase; }
+.vote-chip .vote-name { display: block; color: var(--text-muted); font-size: 0.82rem; margin-bottom: 3px; }
 .vote-chip .vote-dir { font-weight: 700; font-size: 0.98rem; }
 .vote-arrow { color: var(--text-muted); font-size: 1.2rem; }
 .vote-final {
@@ -267,7 +258,7 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
     position: absolute;
     bottom: 0; left: 0; right: 0;
     height: 2px;
-    background: linear-gradient(90deg, var(--accent), transparent);
+    background: var(--border);
     opacity: 0;
     transition: opacity .15s;
 }
@@ -275,10 +266,8 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
 .metric:hover::after { opacity: 1; }
 .metric .metric-label {
     font-family: var(--mono);
-    font-size: 0.70rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
     overflow-wrap: anywhere;
 }
 .metric .metric-value {
@@ -352,7 +341,7 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
     background: var(--buy-bg);
     color: var(--buy);
     font-family: var(--mono);
-    font-size: 0.80rem;
+    font-size: 0.82rem;
     font-weight: 700;
 }
 .badge-neg {
@@ -362,7 +351,7 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
     background: var(--sell-bg);
     color: var(--sell);
     font-family: var(--mono);
-    font-size: 0.80rem;
+    font-size: 0.82rem;
     font-weight: 700;
 }
 .badge-neutral {
@@ -372,7 +361,7 @@ button[disabled], .btn[disabled] { opacity: 0.42; cursor: not-allowed; box-shado
     background: var(--hold-bg);
     color: var(--text-muted);
     font-family: var(--mono);
-    font-size: 0.80rem;
+    font-size: 0.82rem;
 }
 
 table { width: 100%; border-collapse: collapse; margin: 14px 0; }
@@ -385,9 +374,7 @@ th, td {
 }
 th {
     color: var(--text-muted);
-    text-transform: uppercase;
-    font-size: 0.70rem;
-    letter-spacing: 0.06em;
+    font-size: 0.82rem;
     background: var(--th-bg, rgba(0,0,0,0.15));
     border-bottom-color: var(--accent);
 }
@@ -420,18 +407,9 @@ tbody tr:hover { background: var(--row-hover, var(--accent-dim)); }
 .login-head h1 {
     font-size: 1.25rem;
     margin: 0;
-    letter-spacing: 0.05em;
-}
-.login-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: var(--acc-glow, 0 0 8px var(--accent));
-    flex-shrink: 0;
 }
 .login-lede {
-    font-size: 0.88rem;
+    font-size: 0.95rem;
     margin-bottom: 20px;
 }
 .login-err {

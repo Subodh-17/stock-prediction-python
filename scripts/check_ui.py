@@ -1,5 +1,4 @@
 import urllib.request
-import json
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -18,7 +17,8 @@ def check(path, label=""):
 # Check main routes
 html = check("/", "Main page (workstation)")
 check("/static/ws.css", "ws.css")
-check("/static/ws.js", "ws.js")
+check("/static/ws/core.js", "ws/core.js")
+check("/static/ws/shell.js", "ws/shell.js")
 check("/static/cosmic.js", "cosmic.js")
 check("/static/cosmic.css", "cosmic.css")
 check("/api/v2/health", "API health")
@@ -43,6 +43,6 @@ if html:
     has_bento = "bento" in html
     
     print(f"\nStructure: rail={has_rail}, shell={has_shell}, workstation={has_workstation}, bento={has_bento}")
-    print(f"\nFirst 2000 chars of body:")
+    print("\nFirst 2000 chars of body:")
     body_start = html.find("<body>")
     print(html[body_start:body_start+2000])

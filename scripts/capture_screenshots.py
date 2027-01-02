@@ -93,13 +93,13 @@ def main():
                 pg.wait_for_selector("#quote .badge")
 
                 # Run quick forecast so forecast/evaluation/backtest/ai views are hydrated
-                print(f"  [-] Hydrating forecast lab (epochs=2)...", flush=True)
+                print("  [-] Hydrating forecast lab (epochs=2)...", flush=True)
                 pg.click("a[href='#/forecast']")
                 pg.wait_for_selector("#run")
                 pg.fill("#fe", "2")
                 pg.click("#run")
                 pg.wait_for_selector(".hero-card", timeout=120000)
-                print(f"  [-] Forecast ready.", flush=True)
+                print("  [-] Forecast ready.", flush=True)
 
                 # Iterate through all routes
                 for r in ROUTES:

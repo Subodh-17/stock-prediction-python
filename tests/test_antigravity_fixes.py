@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "webapp"), str(ROOT)]
 
 from tests.v17_helpers import fixture_bars  # noqa: E402
+from tests.ui_source import ws_source  # noqa: E402
 
 
 # --------------------------------------------------------------------------- 1. forecast_service concurrency
@@ -253,7 +254,7 @@ def test_public_html_has_no_raw_jinja_comments_and_ws_js_fixes_present():
     html = (ROOT / "public" / "index.html").read_text(encoding="utf-8")
     assert "{#" not in html and "#}" not in html
 
-    js = (ROOT / "public" / "static" / "ws.js").read_text(encoding="utf-8")
+    js = ws_source()
     assert "cloneNode(true)" not in js or "makeItem" in js
     assert "const reqSym = S.symbol;" in js
     assert "if (!bars.length)" in js

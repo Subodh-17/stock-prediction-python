@@ -47,11 +47,14 @@ import re
 import tempfile
 from typing import Iterator, Optional
 
+import logging_utils
 import config
 import json_store
 import workstation_backup
 from trading import trade_log
 from trading.brokers import paper_broker
+
+log = logging_utils.get_logger("portfolio_backup")
 
 FORMAT = workstation_backup.FORMAT
 VERSION = 2
@@ -860,8 +863,8 @@ def _prune_old_archives(path: str) -> None:
     for old in middle:
         try:
             os.remove(old)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.warning("an old archive could not be removed (%s)", type(exc).__name__)
 
 
 def _rollback_trading(committed_trading: list[dict]) -> tuple[list[str], dict[str, dict]]:
@@ -1110,8 +1113,8 @@ def _stream_inspect_existing_log_for_restore(
                 finally:
                     try:
                         text_stream.detach()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("the log stream was already closed (%s)", type(exc).__name__)
         except UnicodeDecodeError:
             if idx_enc + 1 < len(encodings):
                 continue
@@ -1320,8 +1323,8 @@ def _clear_analytics_cache() -> None:
         import portfolio_analytics
         with portfolio_analytics._cache_lock:
             portfolio_analytics._CACHE.clear()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        log.warning("the analytics cache was not cleared (%s)", type(exc).__name__)
 
 
 def restore(payload, replace, *, delete_absent: bool = False) -> dict:

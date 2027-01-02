@@ -26,7 +26,10 @@ import tempfile
 import threading
 from datetime import datetime, date, timedelta
 
+import logging_utils
 import config
+
+log = logging_utils.get_logger("trade_log")
 
 _LOG_LOCK = threading.Lock()
 _ROW_END = "\r\n"            # csv module's default line terminator; every row has always ended with it
@@ -172,8 +175,8 @@ def log_trade(ticker: str, action: str, mode: str, broker: str,
                     except BaseException:
                         try:
                             os.remove(tmp)
-                        except OSError:
-                            pass
+                        except OSError as exc:
+                            log.warning("a temporary file could not be removed (%s)", type(exc).__name__)
                         raise
                     _SIZE_AFTER_OUR_LAST_WRITE[key] = len(promoted)
 

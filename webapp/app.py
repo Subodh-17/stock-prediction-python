@@ -70,7 +70,9 @@ import workstation_backup
 log = logging_utils.get_logger("webapp")
 access_log = logging_utils.get_logger("access")
 
-app = Flask(__name__)
+# The same files that Vercel serves at /static (vercel.json), so there is only one copy of them.
+app = Flask(__name__, static_url_path="/static",
+            static_folder=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public", "static"))
 # `or`, not a getenv default: a BLANK value (copied from .env.example) is "" and used to leave Flask
 # with no secret key, so every page returned 500.
 app.secret_key = os.getenv("WEBAPP_SECRET_KEY") or secrets.token_hex(32)
@@ -866,8 +868,8 @@ def _compute_legacy_predict(p: dict) -> str:
             try:
                 bt = backtest_mod.backtest_from_pipeline_result(result, model=model_name)
                 backtest_results[model_name] = bt.to_dict()
-            except ValueError:
-                pass  # not enough overlapping data for this model -- skip it quietly
+            except ValueError as exc:
+                log.info("a model had too little data for a backtest (%s)", type(exc).__name__)  # not enough overlapping data for this model -- skip it quietly
 
     import visualize   # loads matplotlib
     chart_comparison = _fig_to_base64(

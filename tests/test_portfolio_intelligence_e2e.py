@@ -1,6 +1,6 @@
 """Sprint 5: Portfolio Intelligence in a real browser (Playwright + local Chrome/Edge), fully offline.
 
-Real Flask app, real analytics module, real ws.js. Test-only stubs: synthetic daily history (fake yfinance fetch), a
+Real Flask app, real analytics module, real page scripts. Test-only stubs: synthetic daily history (fake yfinance fetch), a
 per-symbol fake quote provider, and the paper portfolio / trade log files in a temporary directory. The page must stay
 read-only: it may only send GET requests. Skips when Playwright or a Chromium browser is unavailable.
 """

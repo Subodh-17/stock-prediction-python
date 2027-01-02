@@ -164,7 +164,7 @@ def test_anonymous_requests_refused_and_authenticated_lifecycle_works(tmp_path, 
         assert resp.status_code == 401, (method, path, resp.status_code)
 
     # Static JS/CSS assets still load cleanly and leak no data
-    assert anon.get("/static/ws.js").status_code == 200
+    assert anon.get("/static/ws/core.js").status_code == 200
 
     # Login via /api/v2/auth/login requires valid CSRF obtained from /api/v2/auth/status
     bad_csrf = anon.post("/api/v2/auth/login", json={"username": "admin", "password": pwd})
@@ -285,8 +285,8 @@ def test_default_ensemble_excludes_linear_regression_and_prod_disables_forecasti
 
 
 def test_abort_controller_present_in_frontend_clients():
-    for name in ("ws.js", "job_poll.js"):
-        txt = (ROOT / "webapp" / "static" / name).read_text(encoding="utf-8")
+    for name in ("ws/core.js", "job_poll.js"):
+        txt = (ROOT / "public" / "static" / name).read_text(encoding="utf-8")
         assert "AbortController" in txt, name
 
 
@@ -499,7 +499,7 @@ def test_e2e_timeout_retry_stale_guard_and_honesty(tmp_path):
         while time.monotonic() < deadline:
             qtxt = pg2s.inner_text("#quote")
             vtxt = pg2s.inner_text("#view")
-            if "MSFT" in qtxt and "222.22" in qtxt and "MSFT — Price Action" in vtxt:
+            if "MSFT" in qtxt and "222.22" in qtxt and "MSFT daily prices" in vtxt:
                 break
             time.sleep(0.05)
         time.sleep(0.85)  # wait past slow AAPL quote + history completion
@@ -507,8 +507,8 @@ def test_e2e_timeout_retry_stale_guard_and_honesty(tmp_path):
         assert "111.11" not in pg2s.inner_text("#quote") and "AAPL" not in pg2s.inner_text("#quote")
         assert "MSFT" in pg2s.inner_text("#rft-session")
         assert "MSFT" in pg2s.inner_text("#ov-hero") and "222.22" in pg2s.inner_text("#ov-hero")
-        assert "MSFT — Price Action" in pg2s.inner_text("#view")
-        assert "AAPL — Price Action" not in pg2s.inner_text("#view")
+        assert "MSFT daily prices" in pg2s.inner_text("#view")
+        assert "AAPL daily prices" not in pg2s.inner_text("#view")
 
         # Also test delayed AAPL quote failure does not taint healthy MSFT quote
         delay_quote["aapl_sleep"] = 0.5
