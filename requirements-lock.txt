@@ -98,7 +98,7 @@ typing-inspection==0.4.4
 typing_extensions==4.16.0
 tzdata==2026.4
 urllib3==2.8.0
-websockets==17.2
+websockets==17.4
 Werkzeug==3.1.9
 wrapt==2.5.0
 yfinance==1.7.0
