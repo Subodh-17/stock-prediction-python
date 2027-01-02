@@ -10,7 +10,7 @@
 # 2026-12-24: certifi, pillow and soupsieve raised to versions without the known vulnerabilities; astronomy-engine and
 #   tzdata added. Checked that every pin resolves to a Linux x86_64 wheel for 3.12; the suite was NOT re-run from this lock.
 # NOT VERIFIED: Windows, macOS, Python 3.10/3.11/3.13. The previous Windows + Python 3.11.0 lock (user-verified for V16
-#   only) is kept, unchanged, as requirements-lock-windows-py311-legacy.txt. It has NOT been re-run against V18.
+#   only, originally requirements-lock-windows-py311-legacy.txt) was removed because it was unused and pinned vulnerable V16 packages.
 #   On Windows the honest path is:  py -3.12 -m venv .venv ; pip install -r requirements.txt -r webapp/requirements.txt ;
 #   run the tests ; then freeze that result as your own lock. Do not assume this Linux lock resolves identically there.
 #
