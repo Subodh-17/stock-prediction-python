@@ -17,7 +17,8 @@ def check(path, label=""):
 # Check main routes
 html = check("/", "Main page (workstation)")
 check("/static/ws.css", "ws.css")
-check("/static/ws.js", "ws.js")
+check("/static/ws/core.js", "ws/core.js")
+check("/static/ws/shell.js", "ws/shell.js")
 check("/static/cosmic.js", "cosmic.js")
 check("/static/cosmic.css", "cosmic.css")
 check("/api/v2/health", "API health")

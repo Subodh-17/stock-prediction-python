@@ -164,7 +164,7 @@ def test_anonymous_requests_refused_and_authenticated_lifecycle_works(tmp_path, 
         assert resp.status_code == 401, (method, path, resp.status_code)
 
     # Static JS/CSS assets still load cleanly and leak no data
-    assert anon.get("/static/ws.js").status_code == 200
+    assert anon.get("/static/ws/core.js").status_code == 200
 
     # Login via /api/v2/auth/login requires valid CSRF obtained from /api/v2/auth/status
     bad_csrf = anon.post("/api/v2/auth/login", json={"username": "admin", "password": pwd})
@@ -285,8 +285,8 @@ def test_default_ensemble_excludes_linear_regression_and_prod_disables_forecasti
 
 
 def test_abort_controller_present_in_frontend_clients():
-    for name in ("ws.js", "job_poll.js"):
-        txt = (ROOT / "webapp" / "static" / name).read_text(encoding="utf-8")
+    for name in ("ws/core.js", "job_poll.js"):
+        txt = (ROOT / "public" / "static" / name).read_text(encoding="utf-8")
         assert "AbortController" in txt, name
 
 

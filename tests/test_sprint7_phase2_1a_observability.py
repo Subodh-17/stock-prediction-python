@@ -218,14 +218,11 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
 
     blobs = {
         "public/index.html": b"<html>",
-        "public/static/ws.js": b"js",
+        **{f"public/static/ws/{n}": b"js" for n in vdp.WS},
         "public/static/ws.css": b"css",
         "public/static/theme-init.js": b"ti",
-        "webapp/static/ws.js": b"js",
-        "webapp/static/ws.css": b"css",
-        "webapp/static/theme-init.js": b"ti",
         "public/wake/wake.js": b"wk",
-        **{f"{d}/static/cosmic.{e}": b"cz" for d in ("public", "webapp") for e in ("js", "css")},
+        **{f"public/static/cosmic.{e}": b"cz" for e in ("js", "css")},
     }
 
     def run_check(host_responses, *extra_args):
@@ -241,7 +238,7 @@ def test_verify_deploy_parity_compatible_with_mandatory_auth_and_catches_false_p
 
     base_host = lambda: {
         "/": (200, b"<html>"),
-        "/static/ws.js": (200, b"js"),
+        **{f"/static/ws/{n}": (200, b"js") for n in vdp.WS},
         "/static/ws.css": (200, b"css"),
         "/static/theme-init.js": (200, b"ti"),
         "/static/cosmic.js": (200, b"cz"),

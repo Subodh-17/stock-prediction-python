@@ -28,7 +28,7 @@
       </div>
       <div class="brand-status">
         <span class="mob-cur" id="mob-cur-sec" aria-hidden="true"></span>
-        <!-- Reflects real API responses (ws.js renderSysStrip); never a fixed "Operational" claim. -->
+        <!-- Reflects real API responses (ws/core.js renderSysStrip); never a fixed "Operational" claim. -->
         <span class="status-dot" id="brand-dot" role="img" aria-label="API status: checking" title="Checking API…"></span>
         <button type="button" class="btn sm nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="rail-nav" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</button>
       </div>
@@ -59,7 +59,7 @@
       <a href="#/intelligence" aria-keyshortcuts="g i">Portfolio Intelligence</a>
       <a href="#/risk" aria-keyshortcuts="g k">Risk &amp; Exposure</a>
 
-      <!-- Shown by ws.js only when the server has COSMIC_ENABLED on. -->
+      <!-- Shown by ws/core.js only when the server has COSMIC_ENABLED on. -->
       <div class="grp" data-feature="cosmic" hidden>Entertainment</div>
       <a href="#/cosmic" aria-keyshortcuts="g c" data-feature="cosmic" hidden>Astrology Stock Insights</a>
 
@@ -69,7 +69,7 @@
     </nav>
 
     <div class="rail-footer">
-      <!-- Filled from /api/v2/meta and the current quote (ws.js updateRailFooter); "Checking…" until the server answers. -->
+      <!-- Filled from /api/v2/meta and the current quote (ws/shell.js updateRailFooter); "Checking…" until the server answers. -->
       <dl class="kv" aria-label="Trading and data status">
         <dt>Orders</dt><dd id="rft-mode">Checking…</dd>
         <dt>Live trading</dt><dd id="rft-safe">Checking…</dd>
@@ -109,7 +109,7 @@
       <div class="quote" id="quote" role="group" aria-label="Quote for the selected symbol" tabindex="0" aria-live="polite" aria-atomic="true"></div>
 
       <span class="status-strip" id="sys-strip" aria-live="polite">
-        <!-- Filled from real API responses and /api/v2/meta (ws.js renderSysStrip); never a fixed claim. -->
+        <!-- Filled from real API responses and /api/v2/meta (ws/core.js renderSysStrip); never a fixed claim. -->
         <span class="dot" id="api-dot"></span>
         <span id="api-state">Checking API…</span>
         <span class="dot" style="background:var(--line2)"></span>
@@ -165,7 +165,7 @@
   </div>
 </div>
 
-<!-- Keyboard shortcuts (opened with "?" or the ⌨ button; wired in ws.js). Shortcuts are ignored while typing in a field. -->
+<!-- Keyboard shortcuts (opened with "?" or the ⌨ button; wired in ws/shell.js). Shortcuts are ignored while typing in a field. -->
 <dialog id="kbd-help" class="kbd-dialog" aria-labelledby="kbd-title">
   <h2 id="kbd-title">Keyboard shortcuts</h2>
   <table class="kbd-table">
@@ -205,6 +205,25 @@
 
 <script src="/demo/demo.js"></script>
 <script src="/static/cosmic.js"></script>
-<script src="/static/ws.js"></script>
+<script src="/static/ws/core.js"></script>
+<script src="/static/ws/charts.js"></script>
+<script src="/static/ws/pro-chart.js"></script>
+<script src="/static/ws/ui.js"></script>
+<script src="/static/ws/overview.js"></script>
+<script src="/static/ws/overview-panels.js"></script>
+<script src="/static/ws/research.js"></script>
+<script src="/static/ws/watchlist-data.js"></script>
+<script src="/static/ws/watchlists.js"></script>
+<script src="/static/ws/screener-form.js"></script>
+<script src="/static/ws/screener.js"></script>
+<script src="/static/ws/alerts.js"></script>
+<script src="/static/ws/forecast.js"></script>
+<script src="/static/ws/evaluation.js"></script>
+<script src="/static/ws/ai.js"></script>
+<script src="/static/ws/portfolio.js"></script>
+<script src="/static/ws/intelligence.js"></script>
+<script src="/static/ws/workspace.js"></script>
+<script src="/static/ws/system.js"></script>
+<script src="/static/ws/shell.js"></script>
 </body>
 </html>

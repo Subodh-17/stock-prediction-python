@@ -37,7 +37,7 @@ KEEP = {".env.example"}                     # the template is REQUIRED and holds
 
 REQUIRED = [
     ".env.example", ".gitignore", "README.md", "requirements.txt", "requirements-lock.txt", "requirements-dev-lock.txt", "config.py",
-    "pipeline.py", "evaluation.py", "market_data.py", "webapp/app.py", "webapp/static/ws.js", "webapp/templates/workstation.html",
+    "pipeline.py", "evaluation.py", "market_data.py", "webapp/app.py", "webapp/templates/workstation.html",
     "docs/API.md", "docs/V20_ENGINEERING_AUDIT.md", "docs/V20_RELEASE_NOTES.md", "docs/V20_FINAL_VERIFICATION_REPORT.md",
     "docs/V20_1_MODEL_INVESTIGATION.md",
     "docs/V21_BASELINE_AUDIT.md", "docs/V21_CHANGELOG.md", "docs/V21_RUNTIME_QA_REPORT.md", "docs/V21_UI_GUIDE.md",
@@ -45,7 +45,7 @@ REQUIRED = [
     "reports/V23_BASELINE_AUDIT.md", "reports/V23_DEFECT_REGISTER.md", "reports/V23_TEST_REPORT.md",
     "reports/V23_RUNTIME_ACCEPTANCE.md", "reports/V23_RELEASE_REPORT.md", "reports/V23_1_RELEASE_REPORT.md",
     "tests/test_v23_audit_repairs.py",
-    "wsgi.py", "render.yaml", "vercel.json", "public/index.html", "public/static/ws.js",
+    "wsgi.py", "render.yaml", "vercel.json", "public/index.html", "public/static/ws/core.js", "public/static/ws/shell.js",
     "requirements-constraints-py311.txt", "docs/DEPLOYMENT_AND_RECOVERY.md", "docs/USER_GUIDE.md",
     "scripts/restore_drill.py", "scripts/verify_deploy_parity.py",
     "scripts/release_gate.py", "scripts/package_release.py"

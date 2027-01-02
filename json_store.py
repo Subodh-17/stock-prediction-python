@@ -31,7 +31,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Callable, Iterator, Optional, Tuple
 
+import logging_utils
 import config
+
+log = logging_utils.get_logger("json_store")
 
 _OS_LOCK_TIMEOUT_SECONDS = 5.0
 _REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1, 0.15)   # Windows: another program may briefly hold the file open
@@ -140,8 +143,8 @@ def atomic_write(path: str, data: bytes, label: str) -> None:
     except BaseException as e:
         try:
             os.remove(tmp)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.warning("a temporary file could not be removed (%s)", type(exc).__name__)
         if isinstance(e, OSError):
             raise StorageError(f"Could not save {label} ({type(e).__name__}). Nothing was changed.") from None
         raise
@@ -232,8 +235,8 @@ class JsonDocStore:
         if previous is not None:
             try:
                 atomic_write(path + ".bak", previous, self.label)
-            except StorageError:
-                pass                           # the backup is best effort; the main write below is what matters
+            except StorageError as exc:
+                log.warning("the backup copy was not written (%s)", type(exc).__name__)  # the backup is best effort; the main write below is what matters
         atomic_write(path, serialize(doc), self.label)
 
     def mutate(self, fn: Callable[[dict], object]) -> Tuple[object, dict]:

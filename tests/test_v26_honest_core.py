@@ -13,6 +13,7 @@ import market_data
 import webapp.app as webapp_app
 from tests.test_v17_evaluation import make_result
 from tests.test_v24_p2_remediation import _run_all_three_buy_paths, _setup_paper
+from tests.ui_source import WS_FILES, ws_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,15 +106,15 @@ def test_verdict_comes_before_any_price_or_signal():
     page = (ROOT / "webapp/templates/results.html").read_text(encoding="utf-8")
     verdict = page.index("r.evaluation.verdict")
     assert verdict < page.index("final_predicted_price") and verdict < page.index("Ensemble Vote")
-    js = (ROOT / "webapp/static/ws.js").read_text(encoding="utf-8")
-    body = js[js.index("function renderForecast("):]; body = body[body.index("root.append(bento("):]
+    js = ws_source()
+    body = js[js.index("function renderForecast("):]; body = body[re.search(r"root\.append\(\s*bento\(", body).start():]
     assert body.index("verdictNote(") < body.index("f.final_price")
-    snap = js[js.index("panel('Model Forecast Snapshot'"):]
+    snap = js[re.search(r"panel\(\s*'Model Forecast Snapshot'", js).start():]
     assert snap.index("verdictNote(") < snap.index("fc.final_price")
 
 
 def test_no_page_promises_real_time_prices():
-    for p in ("webapp/templates/workstation.html", "public/index.html", "webapp/static/ws.js", "public/static/ws.js"):
+    for p in ("webapp/templates/workstation.html", "public/index.html", *WS_FILES):
         text = (ROOT / p).read_text(encoding="utf-8")
         assert not re.search(r"real-time (quotes|charts)", text), p
         assert "on 12 instruments" not in text, p

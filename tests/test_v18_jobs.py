@@ -156,7 +156,7 @@ def test_running_job_past_the_limit_is_reported_as_timeout_not_forever_running(c
 
 
 def test_polling_script_is_bounded_and_waits_for_the_real_status():
-    js = open(os.path.join(ROOT, "webapp/static/job_poll.js")).read()
+    js = open(os.path.join(ROOT, "public/static/job_poll.js")).read()
     assert "limitMs" in js and "Date.now() - t0 > limitMs" in js and "/api/v2/jobs/" in js
     assert js.count("claim") >= 1 and "timeout" in js
     assert "innerHTML" not in js

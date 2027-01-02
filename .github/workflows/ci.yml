@@ -40,7 +40,10 @@ jobs:
           ruff check .
 
       - name: Lint the website's JavaScript
-        run: npx --yes eslint@10.17.0 --max-warnings 0 webapp/static
+        run: npx --yes eslint@10.17.0 --max-warnings 0 public/static
+
+      - name: Check the formatting of the website's JavaScript
+        run: npx --yes prettier@2.8.8 --check "public/**/*.js" eslint.config.mjs
 
       - name: Run security, hardening and route tests
         run: |
@@ -70,7 +73,7 @@ jobs:
   browser-smoke:
     name: Deterministic browser smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -89,18 +92,17 @@ jobs:
       - name: Run deterministic browser smoke checks
         env:
           STOCK_E2E: "1"
+          PYTHONPATH: tests  # for ui_coverage, which prints how much of the website's scripts these tests run
         shell: bash      # pipefail: a pytest failure must not be hidden by tee
         # Tests are selected by ID: a -k filter would apply to every file listed. These tests skip themselves when no
         # browser starts, so a skip fails the job instead of passing it with nothing checked.
         run: |
-          pytest -p no:cacheprovider -rfEs \
+          pytest -p no:cacheprovider -p ui_coverage -rfEs \
+            tests/test_*e2e*.py \
             tests/test_v24_render_race.py \
             tests/test_phase2_ui_contracts.py \
-            tests/test_v25_ui_e2e.py \
             tests/test_v28_static_demo.py \
             tests/test_v31_sleeping_server.py \
-            tests/test_ux1_shell_e2e.py::test_stage22c_landmarks_topbar_pills_and_portfolio_ux \
-            tests/test_ux1_shell_e2e.py::test_stage22d_screener_alerts_backtest_settings_ai_and_health_ergonomics \
             | tee "$RUNNER_TEMP/browser.txt"
           if grep -qE '[0-9]+ skipped' "$RUNNER_TEMP/browser.txt"; then
             echo "::error::Browser tests were skipped"; exit 1
@@ -108,7 +110,7 @@ jobs:
 
   full:
     # The complete suite; a failure anywhere fails CI. Playwright is not installed here, so browser tests skip themselves
-    # (listed by -rs): the browser-smoke job runs the forecast-race and UI-contract ones.
+    # (listed by -rs): the browser-smoke job runs the files made for the browser.
     name: Full pytest suite
     runs-on: ubuntu-latest
     timeout-minutes: 60

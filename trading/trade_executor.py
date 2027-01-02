@@ -33,10 +33,13 @@ is written to the audit log via trade_log.py.
 
 import contextlib
 
+import logging_utils
 import config
 import security
 from . import order_ledger, signal_generator, risk_manager, trade_log
 from .brokers.paper_broker import PaperBroker
+
+log = logging_utils.get_logger("trade_executor")
 
 DISCLAIMER = (
     "\n" + "!" * 70 +
@@ -227,8 +230,8 @@ def execute_trade_decision(ticker: str, final_ensemble: dict, mode: str = "paper
                     closed = market_data.fill_basis(hit[0])[0] == "closed"
             if closed:
                 price_note += " " + market_data.MARKET_CLOSED_NOTE
-        except market_data.InvalidSymbol:
-            pass
+        except market_data.InvalidSymbol as exc:
+            log.warning("the market hours note was left out (%s)", type(exc).__name__)
     if isinstance(broker, PaperBroker) and signal["action"] == "BUY":
         import market_data
         import portfolio_analytics

@@ -33,7 +33,7 @@ outputs/*
 *.manifest.json
 *.sha256
 *.png
-!webapp/static/**/*.png
+!public/static/**/*.png
 !docs/screenshots/**/*.png
 
 # --- Model checkpoints (can be large binary files) ---

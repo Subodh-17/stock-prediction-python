@@ -17,7 +17,7 @@ ALLOWED = [
     ("CSRF token is rendered by Flask; Vercel fetches it from /api/v2/auth/status",
      r'content="\{\{ csrf_token\(\) \}\}"', 'content=""'),
     ("Flask builds static URLs; Vercel serves /static directly",
-     r"\{\{ url_for\('static', filename='([\w.-]+)'\) \}\}", r"/static/\1"),
+     r"\{\{ url_for\('static', filename='([\w./-]+)'\) \}\}", r"/static/\1"),
     ("signed-in user and logout form: Flask session only",
      r"\n *\{% if session\.get\('user'\) %\}.*?\{% endif %\}", ""),
     ("no-JS text points to the classic form, which only Flask has (D5)",

@@ -1,6 +1,6 @@
 """Sprint 6: Research Workspace in a real browser (Playwright + local Chrome/Edge), fully offline.
 
-Real Flask app, real research modules, real ws.js. Test-only stubs: fake yfinance tickers for fundamentals, synthetic
+Real Flask app, real research modules, real page scripts. Test-only stubs: fake yfinance tickers for fundamentals, synthetic
 daily history (fake yfinance download), a per-symbol fake quote provider, and every store in a temporary directory.
 Non-GET requests may only go to /api/v2/research/*, /api/v2/watchlists* or the read-only /api/v2/screener/scan. Skips when Playwright or a
 Chromium browser is unavailable. Set STOCK_E2E_SHOTS=<dir> to save screenshots.

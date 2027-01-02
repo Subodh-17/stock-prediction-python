@@ -21,6 +21,7 @@ import config  # noqa: E402
 import cosmic  # noqa: E402
 from cosmic import chart, ephemeris, insights, interpretation, profile  # noqa: E402
 from tests.offline_market import no_network, offline_market  # noqa: E402,F401
+from tests.ui_source import ws_source  # noqa: E402
 
 FULL = {"birth_date": "1991-07-04", "birth_time": "06:45", "timezone": "Asia/Kolkata", "birthplace": "Zanzibar-Marker",
         "latitude": 19.07, "longitude": 72.88}
@@ -281,13 +282,11 @@ def test_every_answer_carries_the_full_disclaimer(client):
     assert all(r.status_code == 200 and r.get_json()["disclaimer"] == VERBATIM for r in answers)
 
 
-def test_the_page_shows_the_same_disclaimer_and_both_copies_of_its_files_match():
-    for name in ("cosmic.js", "cosmic.css"):
-        assert (ROOT / "public/static" / name).read_bytes() == (ROOT / "webapp/static" / name).read_bytes(), name
+def test_the_page_shows_the_same_disclaimer():
     js = (ROOT / "public/static/cosmic.js").read_text(encoding="utf-8")
     assert VERBATIM in js and "innerHTML" not in js
     assert set(re.findall(r"api\('([^']+)'", js)) == {"/cosmic", "/cosmic/profile", "/cosmic/watchlist", "/cosmic/themes", "/cosmic/history"}
-    ws = (ROOT / "public/static/ws.js").read_text(encoding="utf-8")
+    ws = ws_source()
     assert ws.count("CosmicView") == 2 and "/cosmic" not in ws
 
 
