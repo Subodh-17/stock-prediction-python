@@ -7,7 +7,7 @@ from werkzeug.exceptions import MethodNotAllowed, NotFound
 
 import webapp.app as webapp_app
 
-STATIC = Path(webapp_app.__file__).resolve().parent / "static"
+STATIC = Path(webapp_app.app.static_folder)
 CALL = re.compile(r"\b(api|downloadFrom|apiUrl|fetchT|fetch)\((['`])(/.*?)\2(.*)")
 
 

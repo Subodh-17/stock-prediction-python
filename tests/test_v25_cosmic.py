@@ -281,9 +281,7 @@ def test_every_answer_carries_the_full_disclaimer(client):
     assert all(r.status_code == 200 and r.get_json()["disclaimer"] == VERBATIM for r in answers)
 
 
-def test_the_page_shows_the_same_disclaimer_and_both_copies_of_its_files_match():
-    for name in ("cosmic.js", "cosmic.css"):
-        assert (ROOT / "public/static" / name).read_bytes() == (ROOT / "webapp/static" / name).read_bytes(), name
+def test_the_page_shows_the_same_disclaimer():
     js = (ROOT / "public/static/cosmic.js").read_text(encoding="utf-8")
     assert VERBATIM in js and "innerHTML" not in js
     assert set(re.findall(r"api\('([^']+)'", js)) == {"/cosmic", "/cosmic/profile", "/cosmic/watchlist", "/cosmic/themes", "/cosmic/history"}

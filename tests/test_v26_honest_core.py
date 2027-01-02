@@ -105,7 +105,7 @@ def test_verdict_comes_before_any_price_or_signal():
     page = (ROOT / "webapp/templates/results.html").read_text(encoding="utf-8")
     verdict = page.index("r.evaluation.verdict")
     assert verdict < page.index("final_predicted_price") and verdict < page.index("Ensemble Vote")
-    js = (ROOT / "webapp/static/ws.js").read_text(encoding="utf-8")
+    js = (ROOT / "public/static/ws.js").read_text(encoding="utf-8")
     body = js[js.index("function renderForecast("):]; body = body[body.index("root.append(bento("):]
     assert body.index("verdictNote(") < body.index("f.final_price")
     snap = js[js.index("panel('Model Forecast Snapshot'"):]
@@ -113,7 +113,7 @@ def test_verdict_comes_before_any_price_or_signal():
 
 
 def test_no_page_promises_real_time_prices():
-    for p in ("webapp/templates/workstation.html", "public/index.html", "webapp/static/ws.js", "public/static/ws.js"):
+    for p in ("webapp/templates/workstation.html", "public/index.html", "public/static/ws.js"):
         text = (ROOT / p).read_text(encoding="utf-8")
         assert not re.search(r"real-time (quotes|charts)", text), p
         assert "on 12 instruments" not in text, p

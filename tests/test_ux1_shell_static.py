@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-JS = (ROOT / "webapp/static/ws.js").read_text(encoding="utf-8")
-CSS = (ROOT / "webapp/static/ws.css").read_text(encoding="utf-8")
+JS = (ROOT / "public/static/ws.js").read_text(encoding="utf-8")
+CSS = (ROOT / "public/static/ws.css").read_text(encoding="utf-8")
 TPL = (ROOT / "webapp/templates/workstation.html").read_text(encoding="utf-8")
 PUB = (ROOT / "public/index.html").read_text(encoding="utf-8")
 

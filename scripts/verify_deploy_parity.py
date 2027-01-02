@@ -31,11 +31,11 @@ FILES = (
     ("vercel", "/static/cosmic.js", "public/static/cosmic.js"),
     ("vercel", "/static/cosmic.css", "public/static/cosmic.css"),
     ("vercel", "/wake/wake.js", "public/wake/wake.js"),
-    ("render", "/static/ws.js", "webapp/static/ws.js"),
-    ("render", "/static/ws.css", "webapp/static/ws.css"),
-    ("render", "/static/theme-init.js", "webapp/static/theme-init.js"),
-    ("render", "/static/cosmic.js", "webapp/static/cosmic.js"),
-    ("render", "/static/cosmic.css", "webapp/static/cosmic.css"),
+    ("render", "/static/ws.js", "public/static/ws.js"),
+    ("render", "/static/ws.css", "public/static/ws.css"),
+    ("render", "/static/theme-init.js", "public/static/theme-init.js"),
+    ("render", "/static/cosmic.js", "public/static/cosmic.js"),
+    ("render", "/static/cosmic.css", "public/static/cosmic.css"),
 )
 
 

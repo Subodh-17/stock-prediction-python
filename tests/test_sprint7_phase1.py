@@ -286,7 +286,7 @@ def test_default_ensemble_excludes_linear_regression_and_prod_disables_forecasti
 
 def test_abort_controller_present_in_frontend_clients():
     for name in ("ws.js", "job_poll.js"):
-        txt = (ROOT / "webapp" / "static" / name).read_text(encoding="utf-8")
+        txt = (ROOT / "public" / "static" / name).read_text(encoding="utf-8")
         assert "AbortController" in txt, name
 
 

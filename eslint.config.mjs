@@ -2,7 +2,7 @@
 const names = (list) => Object.fromEntries(list.split(" ").map((n) => [n, "readonly"]));
 
 export default [{
-  files: ["webapp/static/**/*.js"],
+  files: ["public/static/**/*.js"],
   languageOptions: {
     ecmaVersion: 2024, sourceType: "script",
     globals: names("window document navigator location history localStorage sessionStorage console fetch URL URLSearchParams AbortController AbortSignal Blob FormData Image FileReader Event CustomEvent HTMLElement Element Node crypto performance matchMedia getComputedStyle setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame ResizeObserver IntersectionObserver MutationObserver CSS confirm alert prompt devicePixelRatio innerWidth innerHeight addEventListener"),

@@ -50,7 +50,7 @@ def test_every_page_and_asset_renders(env):
         assert href in {"overview", "research", "workspace", "watchlists", "screener", "alerts", "forecast", "evaluation",
                         "backtest", "ai", "portfolio", "intelligence", "risk", "cosmic", "health", "settings"}
     assert len(set(re.findall(r'href="#/(\w+)"', html))) == 16      # Sprint 3: 2 views; Sprint 4: Alerts; Sprint 5: Portfolio Intelligence; Sprint 6: Research Workspace; V25: Cosmic Insights
-    js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
     for view in set(re.findall(r'href="#/(\w+)"', html)):
         assert f"VIEWS.{view} =" in js, f"nav link #{view} has no implementation"
     assert c.get("/static/ws.js").status_code == 200 and c.get("/static/ws.css").status_code == 200
@@ -74,7 +74,7 @@ def test_javascript_has_no_syntax_errors():
     import shutil
     if not shutil.which("node"):
         pytest.skip("node not installed")
-    r = subprocess.run(["node", "--check", os.path.join(ROOT, "webapp/static/ws.js")], capture_output=True, text=True)
+    r = subprocess.run(["node", "--check", os.path.join(ROOT, "public/static/ws.js")], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
 
@@ -82,7 +82,7 @@ def test_static_assets_contain_no_secrets_and_no_demo_content(monkeypatch):
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "AIzaSyTESTSECRETVALUE1234567890abcdef")
     blob = ""
     for n in ("ws.js", "ws.css"):
-        blob += open(os.path.join(ROOT, "webapp/static", n), encoding="utf-8").read()
+        blob += open(os.path.join(ROOT, "public/static", n), encoding="utf-8").read()
     blob += open(os.path.join(ROOT, "webapp/templates/workstation.html"), encoding="utf-8").read()
     assert config.GOOGLE_API_KEY not in blob
     assert not re.search(r"AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}", blob)
@@ -94,14 +94,14 @@ def test_static_assets_contain_no_secrets_and_no_demo_content(monkeypatch):
 
 
 def test_live_badge_is_only_produced_by_the_freshness_map():
-    js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
     occurrences = [m.start() for m in re.finditer(r"'Live'", js)]
     assert len(occurrences) == 1                                   # the single label in FRESH, driven by q.freshness
     assert "freshness || 'unavailable'" in js
 
 
 def test_no_innerhtml_in_ui_code():
-    js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
     js = re.sub(r"/\*.*?\*/", "", js, flags=re.S)          # comments may name the rule; code may not break it
     assert "innerHTML" not in js and "document.write" not in js and "eval(" not in js
 

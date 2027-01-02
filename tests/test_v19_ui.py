@@ -4,8 +4,8 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
-CSS = open(os.path.join(ROOT, "webapp/static/ws.css"), encoding="utf-8").read()
+JS = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
+CSS = open(os.path.join(ROOT, "public/static/ws.css"), encoding="utf-8").read()
 
 
 def test_forecast_is_drawn_in_its_own_slots_never_as_a_candle():

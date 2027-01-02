@@ -1059,11 +1059,10 @@ def test_research_reads_do_not_create_files_or_touch_the_portfolio(client, prov,
 
 # ================================================================================================= remediation (UI, deploy)
 def test_summary_tiles_never_show_raw_metric_ids():
-    js = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
     assert "m ? m.label : id" not in js and "const RW_TILES" in js
     block = js[js.index("const RW_TILES"):js.index("};", js.index("const RW_TILES"))]
     assert all(label[0].isupper() for label in re.findall(r"\['\w+', '([^']+)'\]", block))
-    assert js == open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
 
 
 def test_pages_declare_an_inline_icon_allowed_by_the_csp():
@@ -1079,9 +1078,8 @@ def test_deploy_parity_script_compares_git_blobs(monkeypatch, capsys):
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import verify_deploy_parity as vdp
     blobs = {"public/index.html": b"<html>", "public/static/ws.js": b"js", "public/static/ws.css": b"css",
-             "public/static/theme-init.js": b"ti", "webapp/static/ws.js": b"js", "webapp/static/ws.css": b"css",
-             "webapp/static/theme-init.js": b"ti", "public/wake/wake.js": b"wk",
-             **{f"{d}/static/cosmic.{e}": b"cz" for d in ("public", "webapp") for e in ("js", "css")}}
+             "public/static/theme-init.js": b"ti", "public/wake/wake.js": b"wk",
+             **{f"public/static/cosmic.{e}": b"cz" for e in ("js", "css")}}
     served = {"/": b"<html>", "/static/ws.js": b"js", "/static/ws.css": b"css", "/static/theme-init.js": b"ti",
               "/static/cosmic.js": b"cz", "/static/cosmic.css": b"cz", "/wake/wake.js": b"wk", "/api/health": b'{"status": "ok"}',
               "/api/v2/auth/status": b'{"auth_enabled": false, "authenticated": true, "csrf_token": "tok"}',

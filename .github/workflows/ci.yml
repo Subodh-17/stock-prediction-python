@@ -40,7 +40,7 @@ jobs:
           ruff check .
 
       - name: Lint the website's JavaScript
-        run: npx --yes eslint@10.17.0 --max-warnings 0 webapp/static
+        run: npx --yes eslint@10.17.0 --max-warnings 0 public/static
 
       - name: Run security, hardening and route tests
         run: |

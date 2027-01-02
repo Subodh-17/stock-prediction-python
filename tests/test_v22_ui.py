@@ -9,8 +9,8 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CSS = open(os.path.join(ROOT, "webapp/static/ws.css"), encoding="utf-8").read()
-JS = open(os.path.join(ROOT, "webapp/static/ws.js"), encoding="utf-8").read()
+CSS = open(os.path.join(ROOT, "public/static/ws.css"), encoding="utf-8").read()
+JS = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
 HTML = open(os.path.join(ROOT, "webapp/templates/workstation.html"), encoding="utf-8").read()
 
 
