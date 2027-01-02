@@ -90,7 +90,7 @@ pip install -r requirements-dev.txt -c requirements-constraints-py311.txt   # to
 cp .env.example .env                      # Windows: Copy-Item .env.example .env
 ```
 
-`requirements-constraints-py311.txt` pins the verified Python 3.11 runtime/CI constraint set used by both Render (`render.yaml`) and GitHub Actions (`.github/workflows/ci.yml`). `requirements-lock.txt` / `requirements-dev-lock.txt` remain for CPython 3.12 / Linux (`numpy==2.5.4`, which requires Python >=3.12); `requirements-lock-windows-py311-legacy.txt` is the legacy V16 Windows snapshot.
+`requirements-constraints-py311.txt` pins the verified Python 3.11 runtime/CI constraint set used by both Render (`render.yaml`) and GitHub Actions (`.github/workflows/ci.yml`). `requirements-lock.txt` / `requirements-dev-lock.txt` remain for CPython 3.12 / Linux (`numpy==2.5.4`, which requires Python >=3.12). (The unused legacy V16 Windows snapshot was removed to clear outdated dependency alerts.)
 
 ## Configuration
 
