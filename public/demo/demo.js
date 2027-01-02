@@ -1,5 +1,5 @@
 /* Static demo. There is no server: the app's /api/v2 calls are answered from data.json, which scripts/export_demo.py records.
-   Runs before ws.js, which is the same file the full application uses. */
+   Runs before the scripts in static/ws, which are the same files the full application uses. */
 (() => {
   'use strict';
   const PAGES = ['overview', 'research', 'forecast', 'evaluation', 'portfolio'];

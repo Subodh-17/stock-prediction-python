@@ -6,14 +6,15 @@ import pytest
 from werkzeug.exceptions import MethodNotAllowed, NotFound
 
 import webapp.app as webapp_app
+from tests.ui_source import WS_FILES
 
 STATIC = Path(webapp_app.app.static_folder)
 CALL = re.compile(r"\b(api|downloadFrom|apiUrl|fetchT|fetch)\((['`])(/.*?)\2(.*)")
 
 
 def _calls():
-    for name in ("ws.js", "cosmic.js", "job_poll.js"):
-        for line in (STATIC / name).read_text(encoding="utf-8").splitlines():
+    for path in (*WS_FILES, STATIC / "cosmic.js", STATIC / "job_poll.js"):
+        for line in path.read_text(encoding="utf-8").splitlines():
             for m in CALL.finditer(line):
                 fn, path, rest = m[1], m[3], m[4]
                 path = re.sub(r"\$\{(?:[^{}]|\{[^{}]*\})*\}", "1", path.split("?")[0].split("${force")[0])

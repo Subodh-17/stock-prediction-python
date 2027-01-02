@@ -6,6 +6,10 @@
   "cleanUrls": false,
   "routes": [
     {
+      "src": "^/static/ws\\.js$",
+      "dest": "https://stock-prediction-python-api-wxbu.onrender.com/static/ws.js"
+    },
+    {
       "src": "^/static/(.+)$",
       "headers": {
         "Cache-Control": "public, max-age=0, must-revalidate",

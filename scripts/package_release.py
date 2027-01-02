@@ -45,7 +45,7 @@ REQUIRED = [
     "reports/V23_BASELINE_AUDIT.md", "reports/V23_DEFECT_REGISTER.md", "reports/V23_TEST_REPORT.md",
     "reports/V23_RUNTIME_ACCEPTANCE.md", "reports/V23_RELEASE_REPORT.md", "reports/V23_1_RELEASE_REPORT.md",
     "tests/test_v23_audit_repairs.py",
-    "wsgi.py", "render.yaml", "vercel.json", "public/index.html", "public/static/ws.js",
+    "wsgi.py", "render.yaml", "vercel.json", "public/index.html", "public/static/ws/core.js", "public/static/ws/shell.js",
     "requirements-constraints-py311.txt", "docs/DEPLOYMENT_AND_RECOVERY.md", "docs/USER_GUIDE.md",
     "scripts/restore_drill.py", "scripts/verify_deploy_parity.py",
     "scripts/release_gate.py", "scripts/package_release.py"

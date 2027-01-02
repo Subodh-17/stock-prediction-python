@@ -18,9 +18,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from tests.ui_source import ws_source  # noqa: E402
 
 PAGES = [ROOT / "public" / "index.html", ROOT / "webapp" / "templates" / "workstation.html"]
-JS = (ROOT / "public" / "static" / "ws.js").read_text(encoding="utf-8")
+JS = ws_source()
 
 
 def _fn(name: str) -> str:

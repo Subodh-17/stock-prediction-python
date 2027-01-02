@@ -18,9 +18,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from tests.ui_source import WS_FILES, ws_source  # noqa: E402
 
 PAGES = [ROOT / "public" / "index.html", ROOT / "webapp" / "templates" / "workstation.html"]
-WS_JS = ROOT / "public" / "static" / "ws.js"
 
 
 def _read(p: Path) -> str:
@@ -30,9 +30,13 @@ def _read(p: Path) -> str:
 def test_flask_serves_the_same_files_as_vercel():
     # One copy only (V24 T2, AC-FE-01): Vercel serves public/static itself, and Flask must read that folder, not one of its own.
     import webapp.app as webapp_app
+    from scripts import verify_deploy_parity
     assert Path(webapp_app.app.static_folder) == ROOT / "public" / "static"
     assert not (ROOT / "webapp" / "static").exists()
-    assert webapp_app.app.test_client().get("/static/ws.js").data == WS_JS.read_bytes()
+    for p in WS_FILES:
+        assert webapp_app.app.test_client().get(f"/static/ws/{p.name}").data == p.read_bytes()
+    assert [p.name for p in WS_FILES] == list(verify_deploy_parity.WS)   # the release check covers every script of the page
+    assert sorted(p.name for p in WS_FILES) == sorted(p.name for p in (ROOT / "public" / "static" / "ws").iterdir())
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
@@ -64,14 +68,14 @@ def test_served_workstation_page_is_csp_compliant():
 
 @pytest.mark.parametrize("path", [
     ROOT / "public" / "index.html", ROOT / "webapp" / "templates" / "workstation.html",
-    ROOT / "public" / "static" / "ws.js", ROOT / "public" / "static" / "ws.css", ROOT / "public" / "static" / "style.css",
+    *WS_FILES, ROOT / "public" / "static" / "ws.css", ROOT / "public" / "static" / "style.css",
 ], ids=lambda p: p.name)
 def test_ui_does_not_borrow_a_third_party_brand(path):
     assert "bloomberg" not in _read(path).lower()
 
 
 def test_interval_coverage_is_never_hard_coded():
-    js = _read(WS_JS)
+    js = ws_source()
     # The only "80%" allowed is inside the comment that explains the rule.
     hits = [ln for ln in js.splitlines() if "80%" in ln and not ln.lstrip().startswith("//")]
     assert not hits, hits
@@ -79,14 +83,14 @@ def test_interval_coverage_is_never_hard_coded():
 
 
 def test_prediction_interval_is_drawn_as_a_range_not_one_point_series():
-    js = _read(WS_JS)
+    js = ws_source()
     assert "Interval Low" not in js and "Interval High" not in js
     assert re.search(r"lineChart\(chartBox,\s*\{[^}]*\branges\b", js, re.S), "forecast chart must pass the interval as `ranges`"
     assert "for (const r of ranges)" in js, "lineChart must draw ranges"
 
 
 def test_unspecified_exchange_is_not_shown_as_a_symbol_prefix():
-    js = _read(WS_JS)
+    js = ws_source()
     assert "${q.exchange || ''}:" not in js, "use symLabel(q): US/UNSPECIFIED must not render as 'US/UNSPECIFIED:AAPL'"
     assert "for ${hist.instrument.key}`" not in js, "chart data-table caption must use symLabel(hist.instrument)"
     assert "const symLabel" in js and "const exchLabel" in js
@@ -144,11 +148,11 @@ def test_ws_css_respects_11px_typography_floor():
 
 def test_stage22c_landmarks_inline_confirm_and_bridges():
     # UX-05: SPA panels/cards must not nest additional <header>/<footer> tags under <header class="top">
-    js = _read(WS_JS)
+    js = ws_source()
     css = _read(ROOT / "public" / "static" / "ws.css")
     assert "h('header'" not in js and "h('footer'" not in js
     assert ".pan > .pan-hd" in css and ".pan > .pan-ft" in css
-    # UX-14: no blocking browser window.confirm() calls in ws.js
+    # UX-14: no blocking browser window.confirm() calls in the scripts
     assert not re.search(r"(?<![.\w:])confirm\s*\(", js)
     # UX-04: predict_wait.html bridges back to Forecast Lab
     wait_html = _read(ROOT / "webapp" / "templates" / "predict_wait.html")
@@ -162,7 +166,7 @@ def test_stage22c_landmarks_inline_confirm_and_bridges():
 
 def test_stage22d_form_ergonomics_prochart_and_status_slots():
     # Stage 2.2D static contracts: Screener sticky CTA/disclosures, Alerts wide grid, Backtest 3 groups, Settings file UI, AI & Health ergonomics.
-    js = _read(WS_JS)
+    js = ws_source()
     css = _read(ROOT / "public" / "static" / "ws.css")
     assert ".scr-cta-bar" in css and ".scr-sum" in css
     assert ".al-fld-wide" in css and ".bt-grid" in css
@@ -176,7 +180,7 @@ def test_stage22d_form_ergonomics_prochart_and_status_slots():
 
 def test_stage22e_mobile_drawer_and_touch_contracts():
     # Stage 2.2E static contracts: accessible mobile nav drawer, backdrop, Controls collapse & 40-44px touch rules.
-    js = _read(WS_JS)
+    js = ws_source()
     css = _read(ROOT / "public" / "static" / "ws.css")
     tpl = _read(ROOT / "webapp" / "templates" / "workstation.html")
     pub = _read(ROOT / "public" / "index.html")

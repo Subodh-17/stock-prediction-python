@@ -7,10 +7,11 @@
 """
 import os
 import re
+from tests.ui_source import ws_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSS = open(os.path.join(ROOT, "public/static/ws.css"), encoding="utf-8").read()
-JS = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
+JS = ws_source()
 HTML = open(os.path.join(ROOT, "webapp/templates/workstation.html"), encoding="utf-8").read()
 
 
@@ -79,4 +80,4 @@ def test_no_innerhtml_or_eval_in_v22_code():
 
 def test_live_badge_is_strictly_singular_in_js():
     occurrences = [m.start() for m in re.finditer(r"'Live'", JS)]
-    assert len(occurrences) == 1, f"Found 'Live' {len(occurrences)} times in ws.js"
+    assert len(occurrences) == 1, f"Found 'Live' {len(occurrences)} times in the scripts"

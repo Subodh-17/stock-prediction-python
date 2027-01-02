@@ -1,5 +1,5 @@
 /* Astrology Stock Insights page: entertainment only. Talks to /api/v2/cosmic and nothing else, and shares no state with the
-   forecast, risk or trading code. ws.js registers it and passes its helpers in; all text goes through textContent. */
+   forecast, risk or trading code. ws/shell.js registers it and passes its helpers in; all text goes through textContent. */
 (() => {
   'use strict';
   // Shown even when the server cannot be reached. Must match cosmic.DISCLAIMER (tests/test_v25_cosmic.py).

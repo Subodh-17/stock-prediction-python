@@ -2,10 +2,11 @@
 The real-browser audit (axe-core, Chromium) is scripts/browser_audit.py -- it is NOT run by pytest."""
 import os
 import re
+from tests.ui_source import ws_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSS = open(os.path.join(ROOT, "public/static/ws.css"), encoding="utf-8").read()
-JS = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
+JS = ws_source()
 VARS = dict(re.findall(r"--([\w-]+):(#[0-9a-fA-F]{6})", CSS.split("}")[0]))
 
 
@@ -48,13 +49,13 @@ def test_every_chart_has_a_keyboard_reachable_table_equivalent():
 
 
 def test_scrollable_table_wrappers_are_focusable_and_named():
-    m = re.search(r"return h\('div', \{ class: 'tw'[^}]*\}", JS)
+    m = re.search(r"return h\(\s*'div',\s*\{ class: 'tw'[^}]*\}", JS)
     assert m and "tabindex: '0'" in m.group(0) and "aria-label" in m.group(0)
 
 
 def test_direction_is_never_conveyed_by_colour_alone():
     assert "'▲'" in JS and "'▼'" in JS and "'■'" in JS
-    assert "const dir = v => v > 0 ? ['up', '▲']" in JS
+    assert "const dir = v => (v > 0 ? ['up', '▲']" in JS
     assert "mock_verified" in JS and "TEST DOUBLE" in JS                         # a test double can never look verified
 
 

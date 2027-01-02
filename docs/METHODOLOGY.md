@@ -721,7 +721,7 @@ own README. It does not place real orders (see that README for why).
 
 ## Interactive chart: candles, indicators and benchmark comparison
 
-Code: `chart_data.py` (data layer), `indicators.py` (`sma_strict`, `ema_seeded`, `bollinger`, `rsi`), `public/static/ws.js`
+Code: `chart_data.py` (data layer), `indicators.py` (`sma_strict`, `ema_seeded`, `bollinger`, `rsi`), `public/static/ws/charts.js`
 (`proChart`, Instrument Research view). Tests: `tests/test_chart_analytics.py`, `tests/test_chart_e2e.py`.
 
 ### Candle normalisation (never repairs, never fills)
@@ -787,7 +787,7 @@ empty); no currency conversion is applied.
 ## Watchlists and market screener
 
 Code: `watchlists.py`, `screener.py` (reusing `market_data.get_candles`, `chart_data.normalize_candles` /
-`last_bar_partial` and `indicators.py`), `public/static/ws.js` (`VIEWS.watchlists`, `VIEWS.screener`). Tests:
+`last_bar_partial` and `indicators.py`), `public/static/ws/watchlists.js`, `public/static/ws/screener.js`. Tests:
 `tests/test_screener_watchlists.py`, `tests/test_screener_e2e.py`.
 
 ### Universe (bounded, documented, not the whole market)

@@ -166,7 +166,7 @@ def test_every_response_has_a_request_id_and_one_log_line_without_the_query(clie
     logger.addHandler(handler)
     try:
         r = client.get("/api/health?token=private-value")
-        client.get("/static/ws.js").close()
+        client.get("/static/ws/core.js").close()
     finally:
         logger.removeHandler(handler)
     rid = r.headers["X-Request-ID"]

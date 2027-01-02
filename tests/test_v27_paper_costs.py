@@ -18,6 +18,7 @@ from tests.test_v24_p2_remediation import _buy_ensemble, _sell_ensemble, _setup_
 from trading import trade_log
 from trading.brokers.paper_broker import PaperBroker
 from trading.trade_executor import execute_trade_decision
+from tests.ui_source import ws_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -225,7 +226,7 @@ def test_command_line_sell_on_holiday_counts_as_closed(monkeypatch, tmp_path):
 def test_the_page_shows_the_cost_before_ordering():
     c = webapp_app.app.test_client()
     assert c.get("/api/v2/portfolio").get_json()["cost_pct"] == 0.1
-    js = (ROOT / "public/static/ws.js").read_text(encoding="utf-8")
+    js = ws_source()
     assert "p.cost_pct" in js and "costs_paid" in js
 
 

@@ -6,9 +6,10 @@ import pytest
 import config
 import universe_eval as ue
 from tests.test_v19_universe import universe                      # noqa: F401  (fixture)
+from tests.ui_source import ws_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS = open(os.path.join(ROOT, "public/static/ws.js"), encoding="utf-8").read()
+JS = ws_source()
 
 
 def test_summary_separates_nominal_wins_from_statistically_supported_ones(universe):
