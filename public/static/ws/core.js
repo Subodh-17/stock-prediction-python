@@ -108,8 +108,8 @@ const store = {
   set: (k, v) => {
     try {
       localStorage.setItem(k, JSON.stringify(v));
-    } catch {
-      /* private mode */
+    } catch (error) {
+      console.warn('This setting will not be remembered', error);
     }
   },
 };
@@ -130,8 +130,8 @@ function getTheme() {
 function setTheme(t) {
   try {
     localStorage.setItem('ws.theme', t);
-  } catch {
-    /* private mode */
+  } catch (error) {
+    console.warn('The theme will not be remembered', error);
   }
   applyTheme(t);
 }
@@ -272,8 +272,8 @@ function renderRailAuth() {
           clearActiveJob();
           try {
             await api('/auth/logout', {});
-          } catch {
-            /* clear local state anyway */
+          } catch (error) {
+            console.warn('The server did not confirm the sign-out', error);
           }
           S.auth = { auth_enabled: true, authenticated: false, user: null };
           S.meta = null;

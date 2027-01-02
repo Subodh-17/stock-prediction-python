@@ -100,8 +100,8 @@ async function loadTape() {
     const { quotes } = await api('/quotes?symbols=' + encodeURIComponent(syms.join(',')));
     buildTickerTape(quotes.filter(q => q.price != null));
     rememberQuotes('tape', quotes);
-  } catch {
-    /* non-critical, tape stays static */
+  } catch (error) {
+    console.warn('The moving price line was not updated', error);
   }
 }
 // Rail footer: every value comes from /api/v2/meta or the current quote. Until /meta answers it says so,

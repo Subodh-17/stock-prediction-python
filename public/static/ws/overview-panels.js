@@ -408,8 +408,8 @@ async function loadWatchQuotes(reloadList) {
                   e.target.disabled = true;
                   try {
                     await wlRemove(w.id, q._sym);
-                  } catch {
-                    /* redraw shows the real state */
+                  } catch (error) {
+                    return $('#wl')?.replaceChildren(wlErr(error, loadWatchQuotes));
                   }
                   loadWatchQuotes();
                 },

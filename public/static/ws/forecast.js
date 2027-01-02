@@ -9,8 +9,8 @@ function getActiveJob() {
       S.activeJob = raw;
       return raw;
     }
-  } catch {
-    /* ignore */
+  } catch (error) {
+    console.warn('The running forecast could not be read back', error);
   }
   return null;
 }
@@ -19,8 +19,8 @@ function setActiveJob(job) {
   try {
     if (job) sessionStorage.setItem('ws.activeJob', JSON.stringify(job));
     else sessionStorage.removeItem('ws.activeJob');
-  } catch {
-    /* ignore */
+  } catch (error) {
+    console.warn('The running forecast will not be remembered after a reload', error);
   }
 }
 function clearActiveJob(expectedId) {
@@ -183,8 +183,8 @@ VIEWS.forecast = async root => {
     status.replaceChildren();
     try {
       sessionStorage.setItem('ws.fkey', JSON.stringify({ symbol: reqSym, key: S.fkey }));
-    } catch {
-      /* private mode */
+    } catch (error) {
+      console.warn('The forecast will not be remembered after a reload', error);
     }
     if (cur() === 'forecast') {
       if (out.isConnected) renderForecast(out, S.forecast);

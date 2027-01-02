@@ -868,8 +868,8 @@ def _compute_legacy_predict(p: dict) -> str:
             try:
                 bt = backtest_mod.backtest_from_pipeline_result(result, model=model_name)
                 backtest_results[model_name] = bt.to_dict()
-            except ValueError:
-                pass  # not enough overlapping data for this model -- skip it quietly
+            except ValueError as exc:
+                log.info("a model had too little data for a backtest (%s)", type(exc).__name__)  # not enough overlapping data for this model -- skip it quietly
 
     import visualize   # loads matplotlib
     chart_comparison = _fig_to_base64(

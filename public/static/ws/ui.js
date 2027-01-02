@@ -202,8 +202,8 @@ async function hydrateTopPills() {
   try {
     if (!WL.data) WL.data = await api('/watchlists', undefined, undefined, { silent: true });
     updateTopPills();
-  } catch {
-    /* fallback defaults stay rendered */
+  } catch (error) {
+    console.warn('The watchlists were not loaded; the default symbols stay', error);
   }
 }
 function syncQuoteTabindex() {

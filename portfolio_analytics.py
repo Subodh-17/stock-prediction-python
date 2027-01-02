@@ -39,9 +39,12 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 import chart_data
+import logging_utils
 import config
 import market_data
 import screener
+
+log = logging_utils.get_logger("portfolio_analytics")
 
 TRADING_DAYS = config.TRADING_DAYS_PER_YEAR          # 252
 MIN_OBS = 60                                         # minimum aligned daily returns for any risk statistic
@@ -192,8 +195,8 @@ def fetch_held_quote_currencies(
         if qheld > 0 and not _same_holding(sym, excluded, target_yahoo_symbol):
             try:
                 held_quotes[sym] = svc.get_quote(sym).to_dict()
-            except Exception:  # noqa: BLE001 - no quote: currency resolves without one, or stays unknown
-                pass
+            except Exception as exc:  # noqa: BLE001 - no quote: currency resolves without one, or stays unknown
+                log.warning("no quote for a holding; its currency may stay unknown (%s)", type(exc).__name__)
     return held_quotes
 
 

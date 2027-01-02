@@ -390,8 +390,8 @@ async function drawWorkstationData(box) {
   const refreshStatus = async () => {
     try {
       renderStatus(await api('/workstation/storage'));
-    } catch {
-      /* keep visible messages intact */
+    } catch (error) {
+      console.warn('The storage status was not refreshed', error);
     }
   };
   const showWarn = text => warnBox.replaceChildren(text ? note('warn', text) : '');

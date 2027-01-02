@@ -740,8 +740,8 @@ VIEWS.screener = async root => {
       if (c.id) {
         try {
           await api(`/jobs/${enc(c.id)}/cancel`, {});
-        } catch {
-          /* the scan finishes on its own */
+        } catch (error) {
+          console.warn('The scan was not cancelled and finishes on its own', error);
         }
       }
     };

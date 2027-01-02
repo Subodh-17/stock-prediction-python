@@ -32,9 +32,12 @@ from urllib.parse import urlencode, urlparse, parse_qs
 import pandas as pd
 import requests
 
+import logging_utils
 import config
 import security
 from .base import standardize_dataframe, period_to_daterange, DataSourceError
+
+log = logging_utils.get_logger("upstox")
 
 TOKEN_CACHE_PATH = os.path.join(os.path.dirname(__file__), "..", ".upstox_token_cache.json")
 INSTRUMENT_CACHE_PATH = os.path.join(os.path.dirname(__file__), "..", ".upstox_instruments_cache.json")
@@ -55,8 +58,8 @@ def _load_cached_token() -> str:
             cache = json.load(f)
         if cache.get("date") == date.today().isoformat():
             return cache.get("access_token")
-    except (json.JSONDecodeError, OSError):
-        pass
+    except (json.JSONDecodeError, OSError) as exc:
+        log.warning("the saved Upstox sign-in could not be read (%s)", type(exc).__name__)
     return None
 
 

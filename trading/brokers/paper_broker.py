@@ -47,8 +47,11 @@ import time
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
+import logging_utils
 import config
 from .base_broker import BaseBroker
+
+log = logging_utils.get_logger("paper_broker")
 
 # Guards every read/write of paper portfolio files in this process (all paths; contention is negligible).
 _STATE_LOCK = threading.RLock()
@@ -116,8 +119,8 @@ def _atomic_write(path: str, data: bytes) -> None:
     except BaseException:
         try:
             os.remove(tmp)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.warning("a temporary file could not be removed (%s)", type(exc).__name__)
         raise
 
 
