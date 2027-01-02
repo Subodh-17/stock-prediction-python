@@ -1311,3 +1311,10 @@ textarea.inp.rw-wide { resize: vertical; line-height: 1.45; }
 .ov-quote .kv { margin-top: 8px; }
 @media (max-width: 1160px) { .ov-indices { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 16px; } .ov-index:nth-child(4) { border-left: 0; padding-left: 2px; } }
 @media (max-width: 860px) { .ov-indices { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ov-index { border-left: 0; padding: 0 2px; } }
+@media (max-width: 520px) {
+  #ov-movers .ov-list li { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+  #ov-movers .ov-list li > :nth-child(1) { grid-area: 1 / 1; overflow-wrap: anywhere; }
+  #ov-movers .ov-list li > :nth-child(4) { grid-area: 1 / 2; text-align: right; white-space: nowrap; }
+  #ov-movers .ov-list li > :nth-child(3) { grid-area: 2 / 1; font-size: 13px; }
+  #ov-movers .ov-list li > :nth-child(2) { grid-area: 2 / 2; text-align: right; white-space: nowrap; }
+}
